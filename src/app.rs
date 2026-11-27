@@ -1986,6 +1986,19 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                 let items       = help_menu_items(sort_available, has_headers, show_axis_menu, show_scale);
                                 let item_count  = items.len();
 
+                                // Hotkeys for items that only open a dialog: select the row and
+                                // reuse its Enter action so key and menu always behave the same.
+                                let hotkey_item = match code {
+                                    KeyCode::Char('y') => Some(HelpItem::SetScale),
+                                    KeyCode::Char('c') => Some(HelpItem::ToggleExtraStats),
+                                    KeyCode::Char('a') => Some(HelpItem::AxisMenu),
+                                    _ => None,
+                                };
+                                let code = match hotkey_item.and_then(|h| items.iter().position(|it| *it == h)) {
+                                    Some(pos) => { *cursor = pos; KeyCode::Enter }
+                                    None => code,
+                                };
+
                                 match code {
                                     KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => { dialog = DialogMode::None; }
                                     KeyCode::Up => {
