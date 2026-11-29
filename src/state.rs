@@ -3,8 +3,7 @@
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// the Free Software Foundation, version 3 of the License.
 //
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -46,6 +45,12 @@ pub struct GraphColCache {
     pub drain_count: usize,        // total left-column evictions; used for stable drop-marker parity
 }
 
+impl Default for GraphColCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GraphColCache {
     pub fn new() -> Self {
         Self { cols: Vec::new(), data_end: 0, frac: 0.0, push_count: 0, out_cols: 0, span_cols: 0, drain_count: 0 }
@@ -69,6 +74,12 @@ pub struct SparklineColCache {
     pub span_cols:    usize,
     pub val_min:    f64,
     pub val_max:    f64,
+}
+
+impl Default for SparklineColCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SparklineColCache {

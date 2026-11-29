@@ -3,8 +3,7 @@
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// the Free Software Foundation, version 3 of the License.
 //
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -504,12 +503,12 @@ fn current_rtt_value_spans(s: &TargetState, cw: &ColWidths, theme: &Theme) -> Ve
             ]
         } else {
             vec![
-                Span::styled(format!("{:>w$}", &sv, w = col.int_w), lat_style),
+                Span::styled(format!("{:>w$}", sv, w = col.int_w), lat_style),
                 Span::styled(" ".repeat(col.frac_w), frac_style),
             ]
         }
     } else {
-        let full = format!("{:>w$}", &sv, w = col.compact);
+        let full = format!("{:>w$}", sv, w = col.compact);
         if let Some(dot) = full.find('.') {
             vec![
                 Span::styled(full[..dot].to_string(), lat_style),
@@ -719,11 +718,11 @@ pub fn build_stats_line<'a>(
                 spans.push(Span::styled(format!("{:>w$}", &sv[..dot], w = col.int_w), int_style));
                 spans.push(Span::styled(format!("{:<w$}", &sv[dot..], w = col.frac_w), frac_style));
             } else {
-                spans.push(Span::styled(format!("{:>w$}", &sv, w = col.int_w), int_style));
+                spans.push(Span::styled(format!("{:>w$}", sv, w = col.int_w), int_style));
                 spans.push(Span::styled(format!("{:w$}", "", w = col.frac_w), frac_style));
             }
         } else {
-            let full = format!("{:>w$}", &sv, w = col.compact);
+            let full = format!("{:>w$}", sv, w = col.compact);
             if let Some(dot) = full.find('.') {
                 spans.push(Span::styled(full[..dot].to_string(), int_style));
                 spans.push(Span::styled(full[dot..].to_string(), frac_style));
@@ -829,7 +828,7 @@ pub fn build_stats_line<'a>(
     if !hide_b(&BaseStat::Range) {
         let push_range_val = |spans: &mut Vec<Span<'static>>, val: f64| {
             let sv = fmt_rtt_nodec(val);
-            spans.push(Span::styled(format!("{:>w$}", &sv, w = cw.range_compact), bright));
+            spans.push(Span::styled(format!("{:>w$}", sv, w = cw.range_compact), bright));
         };
         spans.push(Span::raw(" ".repeat(gap)));
         spans.push(Span::styled(sym("r", "\u{21D5}", "range"), dim));

@@ -3,8 +3,7 @@
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// the Free Software Foundation, version 3 of the License.
 //
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -2180,7 +2179,7 @@ fn about_lines(command: &str, files: &[crate::cli::InputFile], dialog_w: u16, as
 /// (e.g. a long URL target) so nothing is clipped at the dialog edge.
 fn wrap_hard(s: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
-    for line in crate::session::wrap_text(s, width) {
+    for line in crate::ui::labels::wrap_text(s, width) {
         let chars: Vec<char> = line.chars().collect();
         if chars.is_empty() { out.push(String::new()); continue; }
         for chunk in chars.chunks(width.max(1)) {
@@ -2618,6 +2617,8 @@ const SCALE_WHEEL_REACH: usize = 2;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScaleMode { Auto, Preset, Custom }
 
+// Only reached through `handle_key`, which needs crossterm (native feature).
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 impl ScaleMode {
     const ALL: [ScaleMode; 3] = [ScaleMode::Auto, ScaleMode::Preset, ScaleMode::Custom];
     fn label(self) -> &'static str {
@@ -2673,6 +2674,8 @@ pub fn parse_scale_input(s: &str) -> Option<f64> {
     (v.is_finite() && (SCALE_CUSTOM_MIN..=SCALE_CUSTOM_MAX).contains(&v)).then_some(v)
 }
 
+// Only reached through `handle_key`, which needs crossterm (native feature).
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
 impl ScalePicker {
     pub fn new(current: Option<f64>, auto_now: f64) -> Self {
         let (mode, wheel, input) = match current {
@@ -2713,6 +2716,7 @@ impl ScalePicker {
         self.set_mode(ScaleMode::Preset)
     }
 
+    #[cfg(feature = "native")]
     pub fn handle_key(&mut self, code: crossterm::event::KeyCode) -> ScaleOutcome {
         use crossterm::event::KeyCode;
         let stay = ScaleOutcome { set: None, close: false };
@@ -2855,7 +2859,7 @@ pub fn draw_scale_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 mod scale_picker_tests {
     use super::*;
     use crossterm::event::KeyCode;

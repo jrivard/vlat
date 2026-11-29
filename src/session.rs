@@ -3,8 +3,7 @@
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// the Free Software Foundation, version 3 of the License.
 //
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -312,7 +311,7 @@ fn rotate_unnamed() {
         })
         .collect();
     if unnamed.len() <= SESSION_MAX_UNNAMED { return; }
-    unnamed.sort_by(|a, b| b.0.cmp(&a.0)); // newest first
+    unnamed.sort_by_key(|e| std::cmp::Reverse(e.0)); // newest first
     for (_, p) in unnamed.drain(SESSION_MAX_UNNAMED..) {
         let _ = std::fs::remove_file(p);
     }
@@ -442,7 +441,7 @@ pub fn list_sessions() -> Vec<(PathBuf, SessionFile)> {
             Some((p, s))
         })
         .collect();
-    out.sort_by(|a, b| b.1.saved_at_ms().cmp(&a.1.saved_at_ms()));
+    out.sort_by_key(|e| std::cmp::Reverse(e.1.saved_at_ms()));
     out
 }
 
@@ -1121,27 +1120,6 @@ fn trunc_label(s: &str, w: usize) -> String {
     if s.chars().count() <= w { s.to_string() } else { s.chars().take(w.saturating_sub(1)).collect::<String>() + "…" }
 }
 
-/// Greedy word-wrap of `s` to `width` columns. Always returns at least one
-/// (possibly empty) line.
-pub(crate) fn wrap_text(s: &str, width: usize) -> Vec<String> {
-    if width == 0 { return vec![s.to_string()]; }
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for word in s.split(' ') {
-        if cur.is_empty() {
-            cur.push_str(word);
-        } else if cur.chars().count() + 1 + word.chars().count() <= width {
-            cur.push(' ');
-            cur.push_str(word);
-        } else {
-            lines.push(std::mem::take(&mut cur));
-            cur.push_str(word);
-        }
-    }
-    lines.push(cur);
-    lines
-}
-
 /// One condensed stats line for a saved target: avg RTT, loss %, avg jitter, samples sent.
 fn condensed_stat_line(d: &TargetData) -> String {
     let replies = d.total_sent.saturating_sub(d.drops as u64);
@@ -1220,7 +1198,7 @@ fn build_detail_lines(sess: &SessionFile, dialog_w: usize, flash: Option<&(Strin
     body.push(Line::from(Span::styled(sep("cli"), hint)));
     let cmd = restart_command(sess);
     let wrap_w = dialog_w.saturating_sub(4).max(10);
-    let cmd_lines = wrap_text(&cmd, wrap_w);
+    let cmd_lines = crate::ui::labels::wrap_text(&cmd, wrap_w);
     for line in &cmd_lines {
         body.push(Line::from(Span::styled(format!("  {}", line), key)));
     }

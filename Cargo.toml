@@ -8,7 +8,7 @@ description = "A modern terminal latency monitor with multiple probe protocols a
 repository = "https://github.com/jrivard/vlat"
 keywords = ["ping", "latency", "network", "monitoring", "tui"]
 categories = ["command-line-utilities", "network-programming"]
-rust-version = "1.88"
+rust-version = "1.89"
 # Ship only what the crate needs; screenshots and local test files stay in git.
 include = ["src/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
 
@@ -77,3 +77,8 @@ libc = { version = "0.2", optional = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"], optional = true }
 
+
+[lints.clippy]
+# Deliberate style choices; revisit if these signatures are refactored.
+result_unit_err     = "allow"
+too_many_arguments  = "allow"

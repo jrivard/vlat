@@ -45,7 +45,7 @@
 
 ## Build
 
-Requires Rust 1.70+ and Cargo.
+Requires Rust 1.89+ and Cargo.
 
 ```sh
 cargo build --release
@@ -288,4 +288,4 @@ Use `--explain` to explain all statistics and views.
 
 ## License
 
-GPLv3. See [LICENSE](LICENSE) for details.
+GPL-3.0-only. See [LICENSE](LICENSE) for details.

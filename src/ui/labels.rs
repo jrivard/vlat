@@ -15,6 +15,27 @@
 
 const SEPARATORS: [char; 3] = ['-', '_', '.'];
 
+/// Greedy word-wrap of `s` to `width` columns. Always returns at least one
+/// (possibly empty) line.
+pub(crate) fn wrap_text(s: &str, width: usize) -> Vec<String> {
+    if width == 0 { return vec![s.to_string()]; }
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in s.split(' ') {
+        if cur.is_empty() {
+            cur.push_str(word);
+        } else if cur.chars().count() + 1 + word.chars().count() <= width {
+            cur.push(' ');
+            cur.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut cur));
+            cur.push_str(word);
+        }
+    }
+    lines.push(cur);
+    lines
+}
+
 /// Byte spans of the word-tokens in `label` (runs of non-separator chars).
 fn word_spans(label: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();

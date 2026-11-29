@@ -3,8 +3,7 @@
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// the Free Software Foundation, version 3 of the License.
 //
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -205,7 +204,7 @@ fn icmp_unavailable_lines(reason: &str, icmp_targets: &[(String, String)], width
     let mut out = Vec::new();
     let prose = |out: &mut Vec<String>, first: &str, rest: &str, text: &str| {
         let avail = width.saturating_sub(first.chars().count()).max(20);
-        for (i, l) in crate::session::wrap_text(text, avail).into_iter().enumerate() {
+        for (i, l) in crate::ui::labels::wrap_text(text, avail).into_iter().enumerate() {
             out.push(format!("{}{}", if i == 0 { first } else { rest }, l));
         }
     };
@@ -241,7 +240,7 @@ fn icmp_unavailable_lines(reason: &str, icmp_targets: &[(String, String)], width
                 out.push(format!("    {:<w$}   # {}", cmd, note, w = cmd_w));
             } else {
                 let avail = width.saturating_sub(6).max(20);
-                for l in crate::session::wrap_text(note, avail) {
+                for l in crate::ui::labels::wrap_text(note, avail) {
                     out.push(format!("    # {}", l));
                 }
                 out.push(format!("    {}", cmd));
@@ -3064,9 +3063,9 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                 (type_ord, display, ip_num)
                             };
                             if rev {
-                                sort_order.sort_by(|&a, &b| name_key(b).cmp(&name_key(a)));
+                                sort_order.sort_by_key(|&a| std::cmp::Reverse(name_key(a)));
                             } else {
-                                sort_order.sort_by(|&a, &b| name_key(a).cmp(&name_key(b)));
+                                sort_order.sort_by_key(|&a| name_key(a));
                             }
                         }
                         SortMode::Seen => {
