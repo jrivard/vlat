@@ -1237,21 +1237,6 @@ pub fn build_range_bar_spans(s: &TargetState, ascii: bool, scale_max: f64, theme
     let dim    = Style::default().add_modifier(Modifier::DIM);
     let bright = Style::default().fg(Color::White);
 
-    // Suppress the bar during calibration - same behaviour as the fullscreen graph.
-    if s.calibrating.map(|(_, u)| u > crate::time::Instant::now()).unwrap_or(false) {
-        let placeholder: String = if ascii { "-".repeat(BAR_WIDTH) } else { "\u{2500}".repeat(BAR_WIDTH) };
-        return vec![
-            Span::styled("range", dim),
-            Span::styled("  ", dim),
-            Span::styled("0", dim),
-            Span::styled("ms [", dim),
-            Span::styled(placeholder, dim),
-            Span::styled("] ", dim),
-            Span::styled(format!("{}", scale_max as u64), dim),
-            Span::styled("ms", dim),
-        ];
-    }
-
     // "Never responded" and "sustained drop after alarm flash" show a blank dark-red bar.
     // last_rtt/bar_ema are only set on successful probes, so both <= 0 means no hit ever.
     // For the drop check we find the last *resolved* (non-pending) probe to avoid the
@@ -1299,13 +1284,13 @@ pub fn build_range_bar_spans(s: &TargetState, ascii: bool, scale_max: f64, theme
         const BAR_ANIM_STEPS: usize = 40;
         let elapsed = s.bar_anim_start.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
         let steps_done = ((elapsed / BAR_ANIM_SECS * BAR_ANIM_STEPS as f64) as usize).min(BAR_ANIM_STEPS);
-        let old_scale  = if s.scale_anim_old > 0.0 { s.scale_anim_old } else { scale_max };
+        let old_scale  = if s.bar_anim_old > 0.0 { s.bar_anim_old } else { scale_max };
 
         // Build the travelling label string (arrows on both sides + new scale value)
         let label_str: String = if ascii {
-            if s.scale_anim_up { format!("->{}->", scale_max as u64) }
+            if s.bar_anim_up { format!("->{}->", scale_max as u64) }
             else               { format!("<-{}<-", scale_max as u64) }
-        } else if s.scale_anim_up {
+        } else if s.bar_anim_up {
             format!("\u{2192}{}\u{2192}", scale_max as u64)
         } else {
             format!("\u{2190}{}\u{2190}", scale_max as u64)
@@ -1317,7 +1302,7 @@ pub fn build_range_bar_spans(s: &TargetState, ascii: bool, scale_max: f64, theme
         // Scale-up:   travels from -(label_len-1) to BAR_WIDTH-1 over 8 steps
         //             so at step 5/5 the label's right edge is at BAR_WIDTH-1
         // Scale-down: travels from BAR_WIDTH to 0 (right→left), label trails left
-        let wavefront: isize = if s.scale_anim_up {
+        let wavefront: isize = if s.bar_anim_up {
             // label right-edge reaches BAR_WIDTH-1 at step 5
             let right_edge = ((steps_done * BAR_WIDTH) / 40) as isize - 1;
             right_edge - label_len as isize + 1
@@ -1330,7 +1315,7 @@ pub fn build_range_bar_spans(s: &TargetState, ascii: bool, scale_max: f64, theme
         // boundary: the column just past the label where old/new scale split
         // Everything behind the wavefront (already swept) = new scale.
         // Everything ahead = old scale.
-        let boundary: usize = if s.scale_anim_up {
+        let boundary: usize = if s.bar_anim_up {
             // new region is to the LEFT of wavefront
             wavefront.max(0) as usize
         } else {
@@ -1339,7 +1324,7 @@ pub fn build_range_bar_spans(s: &TargetState, ascii: bool, scale_max: f64, theme
         };
 
         let scale_for = |pos: usize| -> f64 {
-            let in_new = if s.scale_anim_up { pos < boundary } else { pos >= boundary };
+            let in_new = if s.bar_anim_up { pos < boundary } else { pos >= boundary };
             if in_new { scale_max } else { old_scale }
         };
 
@@ -1586,9 +1571,9 @@ pub fn build_key_scale_anim_spans(
     let elapsed = s.bar_anim_start.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
     let steps_done = ((elapsed / BAR_ANIM_SECS * BAR_ANIM_STEPS as f64) as usize).min(BAR_ANIM_STEPS);
     let label_str: String = if ascii {
-        if s.scale_anim_up { format!("->{}->", scale_max as u64) }
+        if s.bar_anim_up { format!("->{}->", scale_max as u64) }
         else               { format!("<-{}<-", scale_max as u64) }
-    } else if s.scale_anim_up {
+    } else if s.bar_anim_up {
         format!("\u{2192}{}\u{2192}", scale_max as u64)
     } else {
         format!("\u{2190}{}\u{2190}", scale_max as u64)
@@ -1597,11 +1582,11 @@ pub fn build_key_scale_anim_spans(
     let label_len = label_chars.len();
     // Background scale = old value (before this transition); sweep paints over it as needed.
     // Only reverts to scale_max after animation ends (static path in inline_range_key).
-    let bg_scale  = if s.scale_anim_old > 0.0 { s.scale_anim_old } else { scale_max };
+    let bg_scale  = if s.bar_anim_old > 0.0 { s.bar_anim_old } else { scale_max };
     let scale_str = format!("{}", bg_scale as u64);
     let scale_chars: Vec<char> = scale_str.chars().collect();
     let scale_start = bar_w.saturating_sub(scale_chars.len()); // first pos covered by scale number
-    let wavefront: isize = if s.scale_anim_up {
+    let wavefront: isize = if s.bar_anim_up {
         let right_edge = ((steps_done * bar_w) / 40) as isize - 1;
         right_edge - label_len as isize + 1
     } else {
@@ -1781,8 +1766,10 @@ mod recent_sparkline_tests {
             s.record_sent(i);
             s.record_result(i, Ok(10.0 + i as f64), 0, false);
         }
-        // Simulate an in-flight rescale animation exactly as trigger_scale_anim would.
+        // Simulate an in-flight range-bar sweep exactly as start_scale_anim would.
         s.bar_anim_start  = Some(crate::time::Instant::now() - Duration::from_millis(50));
+        s.bar_anim_old    = 20.0;
+        s.bar_anim_up     = true;
         s.scale_anim_old  = 20.0;
         s.scale_anim_new  = 50.0;
         s.scale_anim_up   = true;
@@ -2111,6 +2098,10 @@ struct GraphLayout {
     grid_lines:     Vec<(usize, usize, u64)>, // (sub_row, cell_row, ms_value)
     grid_sub_rows:  Vec<usize>,
     effective_scale:   f64,
+    /// The scale actually on screen this frame: eased blend from
+    /// `anim_old_scale` to `effective_scale` while animating, else `effective_scale`.
+    /// Everything plotted against the y axis must use this, or it jumps.
+    lerped_scale:      f64,
     anim_lerp_t:       f64,
     anim_lerp_eased:   f64,
     anim_old_scale:    f64,
@@ -2125,8 +2116,9 @@ fn compute_graph_layout(
     let effective_scale = if scale > 0.0 { scale } else { 1.0 };
 
     // Find a state that has an active animation to use as the baseline for shared layout.
-    // In multi-target mode, animations are synced across all states.
-    let anim_s = states.iter().find(|s| !s.waiting && s.graph_anim_start.is_some());
+    // Animations are started on every state at once (waiting ones included, so a
+    // waiting single target's axis still animates), so any one will do.
+    let anim_s = states.iter().find(|s| s.graph_anim_start.is_some());
 
     let (anim_old_scale, anim_lerp_t, anim_is_up) = if let Some(s) = anim_s {
         let lerp_t = (s.graph_anim_start.unwrap().elapsed().as_secs_f64() / GRAPH_ANIM_SECS).min(1.0);
@@ -2140,6 +2132,7 @@ fn compute_graph_layout(
         let t = anim_lerp_t;
         t * t * (3.0 - 2.0 * t)
     };
+    let lerped_scale = anim_old_scale + (effective_scale - anim_old_scale) * anim_lerp_eased;
 
     // The graph always fills the full area; lerped_scale drives line movement.
     // Animating graph_h independently caused lines to jump at animation start/end.
@@ -2209,7 +2202,7 @@ fn compute_graph_layout(
         graph_h, blank_top_rows, sub_rows,
         bg_start, bg_end, bg_opacity,
         grid_lines, grid_sub_rows,
-        effective_scale, anim_lerp_t, anim_lerp_eased, anim_old_scale, anim_is_up,
+        effective_scale, lerped_scale, anim_lerp_t, anim_lerp_eased, anim_old_scale, anim_is_up,
     }
 }
 
@@ -2226,8 +2219,8 @@ fn render_y_axis_label(
     let sub_to_cell = |sr: usize| -> usize {
         if sr >= layout.sub_rows { 0 } else { layout.graph_h - 1 - sr / 4 }
     };
-    let avg_cell = avg_ms.map(|ms| sub_to_cell(((ms / layout.effective_scale).clamp(0.0, 1.0) * layout.sub_rows as f64).round() as usize)).unwrap_or(usize::MAX);
-    let p95_cell = p95_ms.map(|ms| sub_to_cell(((ms / layout.effective_scale).clamp(0.0, 1.0) * layout.sub_rows as f64).round() as usize)).unwrap_or(usize::MAX);
+    let avg_cell = avg_ms.map(|ms| sub_to_cell(((ms / layout.lerped_scale).clamp(0.0, 1.0) * layout.sub_rows as f64).round() as usize)).unwrap_or(usize::MAX);
+    let p95_cell = p95_ms.map(|ms| sub_to_cell(((ms / layout.lerped_scale).clamp(0.0, 1.0) * layout.sub_rows as f64).round() as usize)).unwrap_or(usize::MAX);
 
     let is_avg_row = avg_ms.is_some() && cell_row == avg_cell;
     let is_p95_row = p95_ms.is_some() && cell_row == p95_cell && p95_cell != avg_cell;
@@ -2352,8 +2345,7 @@ pub fn render_area_graph(
     };
 
     // Heights use the eased lerped scale so the step-line moves with the animation.
-    let lerped_scale = layout.anim_old_scale + (layout.effective_scale - layout.anim_old_scale) * layout.anim_lerp_eased;
-    let (col_heights, col_is_pending) = build_heights(lerped_scale);
+    let (col_heights, col_is_pending) = build_heights(layout.lerped_scale);
     let zone_heights: &[Option<usize>] = &col_heights;
 
     // For each column, the cell_row of the most recent hit (used to place ✕ on drop columns)
@@ -2397,7 +2389,7 @@ pub fn render_area_graph(
     let has_ref = avg_ms > 0.0;
 
     let ms_to_sub = |ms: f64| -> usize {
-        ((ms / layout.effective_scale).clamp(0.0, 1.0) * layout.sub_rows as f64).round() as usize
+        ((ms / layout.lerped_scale).clamp(0.0, 1.0) * layout.sub_rows as f64).round() as usize
     };
     let avg_sub = if has_ref { ms_to_sub(avg_ms) } else { usize::MAX };
     let p95_sub = if has_ref { ms_to_sub(p95_ms) } else { usize::MAX };
@@ -2667,7 +2659,9 @@ pub fn render_area_graph_multi(
     let label_col  = captions && show_tags;
     let total_cols = if label_col { graph_w.saturating_sub(1) } else { graph_w };
     let span_cols  = args.graph_span_cols();
-    let render_scale    = layout.effective_scale;
+    // Plot against the on-screen (animated) scale so the lines move with the
+    // axis.  The column cache is keyed on it, so it rebuilds each animation frame.
+    let render_scale    = layout.lerped_scale;
     let cache_key_scale = render_scale.to_bits();
 
     let mut targets: Vec<MultiTargetInfo> = Vec::new();

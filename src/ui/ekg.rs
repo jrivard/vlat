@@ -24,14 +24,13 @@
 //! one-character-per-sample ASCII mode.
 
 use std::collections::VecDeque;
-use crate::time::Instant;
 use crate::constants::GRAPH_ANIM_SECS;
 use crate::types::Sample;
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
-    widgets::{Block, Paragraph},
+    widgets::Block,
 };
 use crate::state::TargetState;
 use super::ViewCtx;
@@ -191,7 +190,7 @@ pub fn draw_ekg(
     if trace_w == 0 || ekg_area.height == 0 { return; }
 
     // Compute a per-frame lerped scale for smooth rescale animation.
-    // Reuses the same graph_anim_start / scale_anim_old/new that trigger_scale_anim sets.
+    // Reuses the same graph_anim_start / scale_anim_old/new that start_scale_anim sets.
     let lerped_scale: f64 = {
         let anim = states.iter().find(|s| !s.waiting && s.graph_anim_start.is_some());
         match anim {
@@ -448,40 +447,6 @@ pub fn draw_ekg(
                 let cell = &mut buf[(cx, band_top)];
                 cell.set_symbol(&ch.to_string());
                 cell.set_style(label_style);
-            }
-        }
-    }
-
-    // ── calibrating overlay ───────────────────────────────────────────────────
-    {
-        let now = Instant::now();
-        if let Some((start, until)) = states.iter()
-            .filter_map(|s| s.calibrating)
-            .max_by_key(|&(_, u)| u)
-        {
-            if until > now {
-                use ratatui::text::{Line, Span};
-                use super::layout::loading_message;
-                let total_ms   = until.duration_since(start).as_millis().max(1) as f64;
-                let elapsed_ms = now.duration_since(start).as_millis() as f64;
-                let progress   = (elapsed_ms / total_ms).clamp(0.0, 1.0);
-                let secs_left  = until.duration_since(now).as_secs() + 1;
-                const BAR_W: usize = 16;
-                let filled = (progress * BAR_W as f64).round() as usize;
-                let bar    = "█".repeat(filled) + &"░".repeat(BAR_W - filled);
-                let text   = format!("{}  {}  {}s", loading_message(), bar, secs_left);
-                let tw     = text.chars().count() as u16;
-                let ox     = ekg_area.x + (ekg_area.width.saturating_sub(tw)) / 2;
-                let oy     = ekg_area.y + ekg_area.height / 2;
-                let rect   = ratatui::layout::Rect::new(ox, oy, tw.min(ekg_area.width), 1);
-                let br = 140u8;
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        text,
-                        Style::default().fg(Color::Rgb(br, br, br)).add_modifier(Modifier::ITALIC),
-                    ))),
-                    rect,
-                );
             }
         }
     }

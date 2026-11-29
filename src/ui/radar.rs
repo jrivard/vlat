@@ -20,7 +20,7 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
-    text::{Line, Span},
+    text::Span,
     widgets::{Block, Paragraph},
 };
 use crate::cli::Args;
@@ -29,7 +29,7 @@ use super::{AxisMetric, ViewCtx};
 use super::{
     compute_no_data,
     dialogs::{DialogMode, draw_metric_picker_dialog},
-    layout::{loading_message, render_window_label, render_dialogs},
+    layout::{render_window_label, render_dialogs},
     scatter::axis_scale_max,
 };
 
@@ -347,11 +347,7 @@ pub fn draw_radar(
 
     {
         let buf = frame.buffer_mut();
-        let any_calibrating = states.iter()
-            .any(|s| s.calibrating.map(|(_, u)| u > Instant::now()).unwrap_or(false));
-        if !any_calibrating {
-            render_radar_field(buf, radar_area, radar.angle, &radar.blips, &radar.target_angles, args);
-        }
+        render_radar_field(buf, radar_area, radar.angle, &radar.blips, &radar.target_angles, args);
     }
 
     // ── target labels just outside the radar circle ───────────────────────────
@@ -421,42 +417,6 @@ pub fn draw_radar(
                         Style::default().fg(Color::Rgb(REF_COL.0, REF_COL.1, REF_COL.2)),
                     )),
                     Rect::new(lcol as u16, lrow as u16, llen, 1),
-                );
-            }
-        }
-    }
-
-    // ── calibrating overlay (same as worm) ────────────────────────────────────
-    {
-        let now = Instant::now();
-        if let Some((start, until)) = states.iter()
-            .filter_map(|s| s.calibrating)
-            .max_by_key(|&(_, u)| u)
-        {
-            if until > now {
-                let br         = 140u8;
-                let total_ms   = until.duration_since(start).as_millis().max(1) as f64;
-                let elapsed_ms = now.duration_since(start).as_millis() as f64;
-                let progress   = (elapsed_ms / total_ms).clamp(0.0, 1.0);
-                let secs_left  = until.duration_since(now).as_secs() + 1;
-
-                const BAR_W: usize = 16;
-                let filled = (progress * BAR_W as f64).round() as usize;
-                let bar: String = "█".repeat(filled) + &"░".repeat(BAR_W - filled);
-
-                let text = format!("{}  {}  {}s", loading_message(), bar, secs_left);
-                let tw   = text.chars().count() as u16;
-                let ox   = radar_area.x + (radar_area.width.saturating_sub(tw)) / 2;
-                let oy   = radar_area.y + radar_area.height / 2;
-                let rect = Rect::new(ox, oy, tw.min(radar_area.width), 1);
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        text,
-                        Style::default()
-                            .fg(Color::Rgb(br, br, br))
-                            .add_modifier(Modifier::ITALIC),
-                    ))),
-                    rect,
                 );
             }
         }

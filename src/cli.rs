@@ -1077,7 +1077,7 @@ pub enum ExtraStat {
     /// What happened in the last 30s, as glyphs that fade with age: ✕ drop,
     /// ✕✕ repeated drops, ✕✕✕ outage, ✕✕⤴ recovered from one, ⇄ new IP;
     /// ↘ ↗ latency+loss trend changed; otherwise · when steady (including an
-    /// outage older than 30s), or ◷ during the brief graph warm-up  (!)
+    /// outage older than 30s), or ◷ until the first reply  (!)
     Events,
 }
 

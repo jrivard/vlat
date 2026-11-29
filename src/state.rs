@@ -138,14 +138,22 @@ pub struct TargetState {
     pub color_score:    f64,
     pub warning_streak: u32,
     pub last_scale:     f64,
-    pub scale_anim:     Option<u8>,
-    pub scale_anim_old: f64,   // scale we're transitioning FROM
-    pub scale_anim_new: f64,   // scale we're transitioning TO (locked for animation duration)
-    pub scale_anim_up:  bool,  // true = scaling up (sweep L→R), false = scaling down (sweep R→L)
+    // Scale animation.  The graph-family fields (scale_anim_old/new/up +
+    // graph_anim_start) describe one complete A→B transition: while it runs
+    // (GRAPH_ANIM_SECS) the shared scale is locked to scale_anim_new, and any
+    // scale change needed meanwhile waits for it to finish and then starts a
+    // fresh animation.  Range bars sweep on their own longer clock
+    // (BAR_ANIM_SECS) with their own start point (bar_anim_old/up), so a new
+    // transition can begin while a sweep is still running without the bar jumping.
+    pub scale_anim:     Option<u8>, // range-bar sweep active (1 Hz countdown)
+    pub scale_anim_old: f64,   // graph: scale we're transitioning FROM
+    pub scale_anim_new: f64,   // graph: scale we're transitioning TO (locked for animation duration)
+    pub scale_anim_up:  bool,  // graph: true = scaling up, false = scaling down
+    pub bar_anim_old:   f64,   // range bar: scale the current sweep started FROM
+    pub bar_anim_up:    bool,  // range bar: true = sweep L→R, false = sweep R→L
     pub bar_anim_start: Option<Instant>, // wall-clock start of range-bar sweep animation
-    pub graph_anim_start: Option<Instant>, // wall-clock start of dissolve animation
+    pub graph_anim_start: Option<Instant>, // wall-clock start of graph rescale animation (the scale lock)
     pub waiting:        bool,
-    pub calibrating:    Option<(Instant, Instant)>, // (start, until) - collecting samples, overlay shown
     pub last_was_drop:  bool,
     pub graph_interval_max: f64,              // peak RTT hit since last flush_to_graph; 0 = no hit yet
     pub graph_interval_drop: bool,            // any drop since last flush_to_graph
@@ -391,10 +399,11 @@ impl TargetState {
             scale_anim_old: 0.0,
             scale_anim_new: 0.0,
             scale_anim_up:  true,
+            bar_anim_old:   0.0,
+            bar_anim_up:    true,
             bar_anim_start: None,
             graph_anim_start: None,
             waiting:        true,
-            calibrating:    None,
             last_was_drop:  false,
             graph_interval_max: 0.0,
             graph_interval_drop: false,
@@ -1016,7 +1025,7 @@ impl TargetState {
 
     /// Resize the rolling window to a new duration, preserving existing data that fits.
     /// Trims timestamps-based collections to the new window; trims graph_history to the new cap.
-    /// Resets animation state but does NOT set calibrating — caller does that if needed.
+    /// Resets animation state.
     pub fn resize_window(&mut self, new_window_secs: u64, graph_max_entries: usize) {
         let now = Instant::now();
         self.expire_window(now, new_window_secs);

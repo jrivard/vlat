@@ -1130,11 +1130,6 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     let sort_interval_ms: u64 = (args.interval * 5)
         .max(args.window * 1_000 / 20)
         .clamp(2_000, 30_000);
-    // Graph calibration wait: collect this many ms of samples before drawing the graph,
-    // so the initial scale is stable and no animation cascade fires at startup/reset.
-    // 5 probe intervals, clamped to [1 s, 10 s].
-    let graph_wait_ms: u64 = (args.interval * 5).clamp(1_000, 10_000);
-
     // Reset every view's state and args flag; the enter_* macros below then
     // re-create the single view they activate.
     macro_rules! close_all_views {
@@ -1484,9 +1479,10 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     let mut key_stream = EventStream::new();
     let mut last_drawn_scale:      f64             = 0.0;
     let mut suppress_scale_anim:   bool            = false;
-    // Set when the 'y' scale picker changes --max-range: the next frame animates
-    // straight to the new scale (from wherever an in-flight animation is), with
-    // no shrink hold - that hold only exists to keep auto-scaling from wobbling.
+    // Set when the 'y' scale picker changes --max-range: the next scale
+    // animation goes to the new scale with no shrink hold - that hold only
+    // exists to keep auto-scaling from wobbling.  Like any other scale change it
+    // waits for an in-flight animation to finish first.
     let mut scale_user_changed:    bool            = false;
     let mut scale_decrease_since:  Option<Instant> = None;
     let mut col_widths_stabilizer = ColWidthsStabilizer::new();
@@ -1532,17 +1528,19 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
         }};
     }
 
-    // Single source of truth for the chart scale.  While a scale animation is
-    // running the scale is locked to the animation target so consecutive
-    // frames (and all views) agree; otherwise it is computed from the data.
+    // Single source of truth for the chart scale: the scale draw_frame! last
+    // settled on (the target of any in-flight animation, which is locked for
+    // the animation's whole duration), so consecutive frames and all views
+    // agree.  Before the first frame it falls back to the data-derived scale.
     macro_rules! current_scale {
         ($states:expr) => {{
-            let global_p95 = $states.iter().filter(|s| !s.waiting)
-                .map(|s| s.win_p95()).fold(f64::MIN, f64::max);
-            $states.iter()
-                .find(|s| !s.waiting && s.scale_anim.is_some() && s.scale_anim_new > 0.0)
-                .map(|s| s.scale_anim_new)
-                .unwrap_or_else(|| compute_scale(&args, global_p95))
+            if last_drawn_scale > 0.0 {
+                last_drawn_scale
+            } else {
+                let global_p95 = $states.iter().filter(|s| !s.waiting)
+                    .map(|s| s.win_p95()).fold(f64::MIN, f64::max);
+                compute_scale(&args, global_p95)
+            }
         }}
     }
 
@@ -1557,45 +1555,52 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     // dispatches to whichever view is active.
     macro_rules! draw_frame {
         () => {{
+            // While frozen the scale stays wherever it was (last_drawn_scale is
+            // only advanced on live frames).  Live: one scale transition at a
+            // time - a change needed while an animation is running waits for it
+            // to finish, then starts its own fresh animation.
             let shared_scale = if frozen {
                 current_scale!(&states_snapshot)
             } else {
-                if scale_user_changed {
+                let global_p95 = states.iter().filter(|st| !st.waiting)
+                    .map(|st| st.win_p95()).fold(f64::MIN, f64::max);
+                let true_s = compute_scale(&args, global_p95);
+                if suppress_scale_anim {
+                    // Deliberate instant jump (stats window changed; resize_window
+                    // has already cleared every state's animation).
+                    last_drawn_scale     = true_s;
+                    suppress_scale_anim  = false;
                     scale_user_changed   = false;
                     scale_decrease_since = None;
-                    let global_p95 = states.iter().filter(|st| !st.waiting)
-                        .map(|st| st.win_p95()).fold(f64::MIN, f64::max);
-                    retarget_scale_anim(&mut states, compute_scale(&args, global_p95), &mut last_drawn_scale);
-                }
-                let s = current_scale!(&states);
-                if suppress_scale_anim {
-                    last_drawn_scale    = s;
-                    suppress_scale_anim = false;
-                    scale_decrease_since = None;
                 } else {
-                    // Always derive the true data-required scale (ignoring any
-                    // animation lock) so trigger_scale_anim can detect when new
-                    // probe data exceeds the current in-flight animation target.
-                    let global_p95 = states.iter().filter(|st| !st.waiting)
-                        .map(|st| st.win_p95()).fold(f64::MIN, f64::max);
-                    let true_s = compute_scale(&args, global_p95);
-                    let effective_s = if last_drawn_scale > 0.0 && true_s < last_drawn_scale {
-                        if scale_decrease_since.is_none() {
-                            scale_decrease_since = Some(Instant::now());
-                        }
-                        if scale_decrease_since.map_or(false, |t| t.elapsed().as_secs_f64() >= SCALE_DECREASE_HOLD_SECS) {
-                            scale_decrease_since = None;
-                            true_s
-                        } else {
-                            last_drawn_scale
-                        }
+                    // The shrink-hold clock runs whether or not an animation is in
+                    // flight, so a long animation doesn't extend the hold.
+                    if last_drawn_scale > 0.0 && true_s < last_drawn_scale {
+                        scale_decrease_since.get_or_insert_with(Instant::now);
                     } else {
                         scale_decrease_since = None;
-                        true_s
-                    };
-                    trigger_scale_anim(&mut states, effective_s, &mut last_drawn_scale);
+                    }
+                    if !scale_anim_running(&states) {
+                        if last_drawn_scale <= 0.0 {
+                            last_drawn_scale = true_s; // first frame: nothing on screen to animate from
+                        } else {
+                            let hold_done = scale_decrease_since
+                                .is_some_and(|t| t.elapsed().as_secs_f64() >= SCALE_DECREASE_HOLD_SECS);
+                            let target = if true_s > last_drawn_scale || scale_user_changed || hold_done {
+                                true_s
+                            } else {
+                                last_drawn_scale
+                            };
+                            if target != last_drawn_scale {
+                                start_scale_anim(&mut states, last_drawn_scale, target);
+                                last_drawn_scale     = target;
+                                scale_decrease_since = None;
+                            }
+                        }
+                        scale_user_changed = false;
+                    }
                 }
-                s
+                last_drawn_scale
             };
             let disp: &[TargetState] = if frozen { &states_snapshot[..] } else { &states[..] };
             let col_widths = col_widths_stabilizer.apply(compute_col_widths(disp, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval));
@@ -2818,23 +2823,11 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                 };
 
                 let was_drop    = msg.outcome.is_err();
-                let was_waiting = states[slot].waiting;
                 if !was_drop { session_packets_received += 1; }
                 session_bytes_sent     += msg.bytes_sent;
                 session_bytes_received += msg.bytes_received;
                 states[slot].warn_rtt = args.warn_rtt; // for the `slow` status grade
                 states[slot].record_result(msg.seq, msg.outcome, args.window, msg.dup);
-                // First result: start the calibration window so the graph draws at a
-                // stable scale instead of cascading through early scale animations.
-                // Skip calibration for drops - they don't affect the Y-axis scale, so
-                // there's nothing to stabilize. This prevents a late timeout from an
-                // unresponsive target from re-triggering the overlay after the graph
-                // has already been shown for responsive targets.
-                if was_waiting && !states[slot].waiting && !was_drop {
-                    let now = Instant::now();
-                    states[slot].calibrating = Some((now, now + Duration::from_millis(graph_wait_ms)));
-                }
-
                 if was_drop && args.alert { print!("\x07"); }
 
                 if let Some(ref mut f) = output_file {
@@ -2998,15 +2991,11 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                 }
                 sync_and_tick_scale_anim(&mut states);
 
-                // Expire any calibration windows that have elapsed, and age samples
-                // out of the stats window even when no results are arriving (a
-                // target that's down only produces a drop per timeout).
+                // Age samples out of the stats window even when no results are
+                // arriving (a target that's down only produces a drop per timeout).
                 {
                     let now = Instant::now();
                     for s in states.iter_mut() {
-                        if let Some((_, until)) = s.calibrating {
-                            if until <= now { s.calibrating = None; }
-                        }
                         s.expire_window_and_regrade(now, args.window);
                     }
                 }
@@ -3180,6 +3169,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                 fullscreen_logo.tick();
                 // Expire the graph dissolve animation in every view, so the flag
                 // can't stay armed (and pin the fast cadence) in screensaver modes.
+                // The frame this tick requests (below) is what starts a scale
+                // change that was queued behind the animation that just ended.
                 if !frozen { tick_graph_anim(&mut states); }
 
                 // Advance whichever screensaver is active; rendering happens in
@@ -3396,70 +3387,42 @@ fn sync_and_tick_scale_anim(states: &mut [TargetState]) {
     }
 }
 
-fn trigger_scale_anim(states: &mut [TargetState], shared_scale: f64, last_drawn: &mut f64) {
-    let no_anim = !states.iter().any(|s| !s.waiting && s.scale_anim.is_some());
-    if no_anim && *last_drawn > 0.0 && shared_scale != *last_drawn {
-        let scale_up = shared_scale > *last_drawn;
-        for s in states.iter_mut() {
-            if !s.waiting {
-                s.scale_anim_old  = *last_drawn;
-                s.scale_anim_new  = shared_scale;
-                s.scale_anim_up   = scale_up;
-                s.scale_anim      = Some(8);
-                s.bar_anim_start  = Some(Instant::now());
-                s.graph_anim_start = Some(Instant::now());
-            }
-        }
-    } else if !no_anim {
-        // Animation in progress: if the new scale is higher than the current
-        // target, retarget the in-flight animation rather than blocking it.
-        // Capture the current interpolated position as the new start so the
-        // bar continues smoothly from where it is toward the higher target.
-        let needs_retarget = states.iter()
-            .any(|s| !s.waiting && s.scale_anim.is_some() && shared_scale > s.scale_anim_new);
-        if needs_retarget {
-            let now = Instant::now();
-            for s in states.iter_mut() {
-                if !s.waiting && s.scale_anim.is_some() {
-                    let elapsed = s.bar_anim_start.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-                    let frac    = (elapsed / crate::constants::BAR_ANIM_SECS).clamp(0.0, 1.0);
-                    s.scale_anim_old = s.scale_anim_old + (s.scale_anim_new - s.scale_anim_old) * frac;
-                    s.scale_anim_new = shared_scale;
-                    s.scale_anim_up  = true;
-                    s.scale_anim     = Some(8);
-                    s.bar_anim_start = Some(now);
-                    // graph_anim_start intentionally not reset
-                }
-            }
-        }
-    }
-    *last_drawn = shared_scale;
+/// True while a scale animation is on screen.  This is the scale lock: no new
+/// scale transition may start until it ends (GRAPH_ANIM_SECS after it began).
+fn scale_anim_running(states: &[TargetState]) -> bool {
+    let duration = Duration::from_secs_f64(crate::constants::GRAPH_ANIM_SECS);
+    states.iter().any(|s| s.graph_anim_start.is_some_and(|t| t.elapsed() < duration))
 }
 
-/// Animate straight to a scale the user just picked: from wherever the
-/// on-screen scale is now (mid-animation included) toward `target`, in either
-/// direction. `trigger_scale_anim` only ever retargets upward, which would
-/// leave a downward wheel turn waiting out the current animation.
-fn retarget_scale_anim(states: &mut [TargetState], target: f64, last_drawn: &mut f64) {
-    let from = states.iter().find(|s| !s.waiting && s.scale_anim.is_some())
-        .map(|s| {
-            let elapsed = s.bar_anim_start.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-            let frac    = (elapsed / crate::constants::BAR_ANIM_SECS).clamp(0.0, 1.0);
-            s.scale_anim_old + (s.scale_anim_new - s.scale_anim_old) * frac
-        })
-        .unwrap_or(*last_drawn);
-    if from > 0.0 && from != target {
-        let now = Instant::now();
-        for s in states.iter_mut().filter(|s| !s.waiting) {
-            s.scale_anim_old   = from;
-            s.scale_anim_new   = target;
-            s.scale_anim_up    = target > from;
-            s.scale_anim       = Some(8);
-            s.bar_anim_start   = Some(now);
-            s.graph_anim_start = Some(now);
+/// Start one complete scale transition `from` → `to` on every target.  Only
+/// called when `scale_anim_running` is false, so the graph always animates
+/// from exactly what is on screen.  The range-bar sweep runs on its own longer
+/// clock (BAR_ANIM_SECS); if the previous sweep is still going, the new one
+/// starts from the bar's current blended scale so it continues without a jump.
+fn start_scale_anim(states: &mut [TargetState], from: f64, to: f64) {
+    let now = Instant::now();
+    for s in states.iter_mut() {
+        // Graph family (area graphs, sparklines, ekg): set on waiting targets too,
+        // so their axes animate along with everyone else's.
+        s.scale_anim_old   = from;
+        s.scale_anim_new   = to;
+        s.scale_anim_up    = to > from;
+        s.graph_anim_start = Some(now);
+
+        if !s.waiting {
+            let bar_from = match (s.scale_anim, s.bar_anim_start) {
+                (Some(_), Some(start)) if s.bar_anim_old > 0.0 => {
+                    let frac = (start.elapsed().as_secs_f64() / crate::constants::BAR_ANIM_SECS).clamp(0.0, 1.0);
+                    s.bar_anim_old + (from - s.bar_anim_old) * frac
+                }
+                _ => from,
+            };
+            s.bar_anim_old   = bar_from;
+            s.bar_anim_up    = to > bar_from;
+            s.scale_anim     = Some(8);
+            s.bar_anim_start = Some(now);
         }
     }
-    *last_drawn = target;
 }
 
 fn tick_graph_anim(states: &mut [TargetState]) {
@@ -4339,5 +4302,58 @@ mod defaults_file_scale_tests {
         std::fs::write(&path, "--max-range=300\n").unwrap();
         assert_eq!(read_defaults_file(&path).scale, Some(300.0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod scale_anim_tests {
+    use super::*;
+
+    fn target() -> TargetState {
+        let mut s = TargetState::new("127.0.0.1".to_string());
+        s.waiting = false;
+        s
+    }
+
+    #[test]
+    fn lock_holds_for_graph_anim_duration_only() {
+        let mut states = vec![target()];
+        assert!(!scale_anim_running(&states));
+        start_scale_anim(&mut states, 100.0, 300.0);
+        assert!(scale_anim_running(&states));
+        // Past GRAPH_ANIM_SECS the lock releases even though the slower
+        // range-bar sweep (scale_anim) is still going.
+        let past = Duration::from_secs_f64(crate::constants::GRAPH_ANIM_SECS + 0.1);
+        states[0].graph_anim_start = Some(Instant::now() - past);
+        assert!(!scale_anim_running(&states));
+        assert!(states[0].scale_anim.is_some());
+    }
+
+    #[test]
+    fn new_anim_starts_graph_from_screen_and_bar_from_its_blend() {
+        let mut states = vec![target()];
+        start_scale_anim(&mut states, 100.0, 500.0);
+        // Halfway through the 6 s bar sweep, the graph's 1.5 s animation is done.
+        let half_bar = Duration::from_secs_f64(crate::constants::BAR_ANIM_SECS / 2.0);
+        states[0].bar_anim_start   = Some(Instant::now() - half_bar);
+        states[0].graph_anim_start = Some(Instant::now() - half_bar);
+
+        start_scale_anim(&mut states, 500.0, 200.0);
+        let s = &states[0];
+        // Graph: a fresh A→B from exactly what was on screen (the old target).
+        assert_eq!((s.scale_anim_old, s.scale_anim_new, s.scale_anim_up), (500.0, 200.0, false));
+        // Bar: continues from where its sweep had reached (~300), no jump.
+        assert!((s.bar_anim_old - 300.0).abs() < 5.0, "bar_anim_old = {}", s.bar_anim_old);
+        assert!(!s.bar_anim_up);
+    }
+
+    #[test]
+    fn waiting_targets_get_graph_anim_but_not_bar_sweep() {
+        let mut w = target();
+        w.waiting = true;
+        let mut states = vec![w];
+        start_scale_anim(&mut states, 100.0, 200.0);
+        assert!(states[0].graph_anim_start.is_some());
+        assert!(states[0].scale_anim.is_none() && states[0].bar_anim_start.is_none());
     }
 }

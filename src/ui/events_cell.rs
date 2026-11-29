@@ -36,8 +36,8 @@
 //! back now). With nothing to report it shows a steady-state `·`, or the MTR
 //! trend arrow (`↘ ↗`, bold when steep) for `EVENTS_EVENT_SECS` after the trend
 //! changes. An outage that has outlasted `EVENTS_EVENT_SECS` is steady too: the
-//! UP column already says it is down. `◷` (`.` in ASCII) shows only during the
-//! same short warm-up as the fullscreen graph (its calibration window).
+//! UP column already says it is down. `◷` (`.` in ASCII) shows only until the
+//! target's first result.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
@@ -152,10 +152,8 @@ pub fn events_cell(s: &TargetState, now: Instant, trend: MtrTrend, ascii: bool) 
         t.is_some_and(|t| now.saturating_duration_since(t).as_secs_f64() < span)
     };
 
-    // Warm-up matches the plot views: until the first result, then the same
-    // calibration window the fullscreen graph waits out.
-    let calibrating = s.calibrating.is_some_and(|(_, until)| until > now);
-    if calibrating || s.history.iter().all(|x| x.is_pending()) {
+    // Warm-up matches the plot views: nothing to report until the first result.
+    if s.history.iter().all(|x| x.is_pending()) {
         return EventsCell { parts: vec![Part::Empty], ascii };
     }
 
@@ -311,14 +309,12 @@ mod tests {
     }
 
     #[test]
-    fn clock_only_until_the_first_result_and_through_calibration() {
+    fn clock_only_until_the_first_result() {
         let s = TargetState::new("t".into());
         assert_eq!(events_cell(&s, Instant::now(), MtrTrend::Flat, false).text(), "\u{25f7}");
-        let (mut s, now) = run("....");
-        s.calibrating = Some((now, now + Duration::from_secs(5)));
-        assert_eq!(events_cell(&s, now, MtrTrend::WarmingUp, false).text(), "\u{25f7}");
-        // Past calibration, a trend still warming up is just steady.
-        assert_eq!(events_cell(&s, now + Duration::from_secs(6), MtrTrend::WarmingUp, false).text(), "\u{00b7}");
+        // Once results arrive, a trend still warming up is just steady.
+        let (s, now) = run("....");
+        assert_eq!(events_cell(&s, now, MtrTrend::WarmingUp, false).text(), "\u{00b7}");
     }
 
     #[test]

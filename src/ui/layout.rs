@@ -13,7 +13,6 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use std::sync::atomic::{AtomicU8, Ordering};
 use crate::time::{Instant, SystemTime, UNIX_EPOCH};
 use ratatui::{
     Frame,
@@ -50,44 +49,6 @@ use super::{
 };
 
 /// Truncate a `Line`'s spans so the total visible character count ≤ `max_cols`.
-const LOADING_MSGS: &[&str] = &[
-    "gathering data",        // index 0 - weight 60, default
-    "reticulating splines",  // index 1 - weight 20
-    "herding packets",       // index 2 - weight 15
-    "counting electrons",    // index 3 - weight 10
-    "sensing the ether",   // index 4 - weight  7
-    "bending spacetime",        // index 5 - weight  5
-    "staring into the jitter", // index 6 - weight  3
-];
-const LOADING_WEIGHTS: &[u32] = &[60, 20, 15, 10, 7, 5, 3];
-
-// 0 = not yet chosen; 1..=N = index+1 into LOADING_MSGS.
-// Cleared only on user-triggered window reset via clear_loading_message().
-static LOADING_MSG_IDX: AtomicU8 = AtomicU8::new(0);
-
-
-
-pub fn loading_message() -> &'static str {
-    let stored = LOADING_MSG_IDX.load(Ordering::Relaxed);
-    if stored != 0 {
-        return LOADING_MSGS[(stored - 1) as usize];
-    }
-    // Pick once using wall-clock nanos as entropy - called at most once per cycle.
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let total: u32 = LOADING_WEIGHTS.iter().sum();
-    let mut roll = nanos % total;
-    let mut chosen = 0u8;
-    for (i, &w) in LOADING_WEIGHTS.iter().enumerate() {
-        if roll < w { chosen = i as u8; break; }
-        roll -= w;
-    }
-    LOADING_MSG_IDX.store(chosen + 1, Ordering::Relaxed);
-    LOADING_MSGS[chosen as usize]
-}
-
 pub fn truncate_line(line: Line<'static>, max_cols: usize) -> Line<'static> {
     if max_cols == 0 { return Line::from(""); }
     let mut remaining = max_cols;
@@ -482,10 +443,10 @@ fn render_single_target_history(
         let bar_w = (content_w - RTT_W - GAP).min(max_bar_w);
 
         let (ref sample, tier) = recent[row];
-        let effective_scale = if state.scale_anim.is_some() && state.scale_anim_old > 0.0 {
+        let effective_scale = if state.scale_anim.is_some() && state.bar_anim_old > 0.0 {
             let elapsed = state.bar_anim_start.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
             let frac = (elapsed / BAR_ANIM_SECS).clamp(0.0, 1.0);
-            state.scale_anim_old + (shared_scale - state.scale_anim_old) * frac
+            state.bar_anim_old + (shared_scale - state.bar_anim_old) * frac
         } else {
             shared_scale
         };
@@ -509,7 +470,7 @@ fn render_single_target_history(
 
         let label_col    = dim_color(base_color, brightness);
         let bar_col      = dim_color(base_color, brightness * 0.8);
-        let is_animating = state.scale_anim.is_some() && state.scale_anim_old > 0.0;
+        let is_animating = state.scale_anim.is_some() && state.bar_anim_old > 0.0;
 
         // Avg RTT for the ⋮ marker — non-zero only for Hit samples.
         let avg_rtt: f64 = if matches!(sample, Sample::Hit(_)) {
@@ -538,7 +499,7 @@ fn render_single_target_history(
             let fill_n = (fill_ratio * bar_w as f64).round() as usize;
             if is_animating {
                 // Border arrows at the outermost columns; fill renders in inner_w columns.
-                let (left_arrow, right_arrow) = if state.scale_anim_up { (">", ">") } else { ("<", "<") };
+                let (left_arrow, right_arrow) = if state.bar_anim_up { (">", ">") } else { ("<", "<") };
                 spans.push(Span::styled(left_arrow, Style::default().fg(label_col)));
                 let inner_w = bar_w.saturating_sub(2);
                 if inner_w > 0 {
@@ -594,7 +555,7 @@ fn render_single_target_history(
             let empty        = bar_w - full - if half { 1 } else { 0 };
             if is_animating {
                 // Border arrows at the outermost columns; fill renders in inner_w columns.
-                let (left_arrow, right_arrow) = if state.scale_anim_up {
+                let (left_arrow, right_arrow) = if state.bar_anim_up {
                     ("\u{25b6}", "\u{25b6}")
                 } else {
                     ("\u{25c0}", "\u{25c0}")
@@ -1304,14 +1265,7 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
     // chunks: [0]=key_names [1]=key_rule [2]=hdr [3]=graph [4]=x_axis [5]=range_bar
     let graph_area = chunks[3];
     {
-        let now = Instant::now();
-
-        // Suppress the graph during calibration - it's noisy at an unstable scale.
-        // It will appear cleanly once calibration ends and the scale is locked in.
-        let is_calibrating = s.calibrating.map(|(_, u)| u > now).unwrap_or(false);
-        if !is_calibrating {
-            render_area_graph(f, graph_area, s, args, shared_scale);
-        }
+        render_area_graph(f, graph_area, s, args, shared_scale);
 
         // Waiting overlay (tick-based breathing, ~8 s cycle at 1 Hz probe rate).
         let br_tick: u8 = match tick % 8 {
@@ -1333,43 +1287,11 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
                     .add_modifier(Modifier::ITALIC),
             ));
             f.render_widget(Paragraph::new(wait_line), wait_rect);
-        } else if let Some((start, until)) = s.calibrating {
-            if until > now {
-                let br = 140u8;
-
-                // Progress through the calibration window (0.0 → 1.0).
-                let total_ms   = until.duration_since(start).as_millis().max(1) as f64;
-                let elapsed_ms = now.duration_since(start).as_millis() as f64;
-                let progress   = (elapsed_ms / total_ms).clamp(0.0, 1.0);
-
-                // Countdown: ceiling so it reads "5s … 1s" then disappears.
-                let secs_left  = until.duration_since(now).as_secs() + 1;
-
-                // Progress bar: 16 block chars
-                const BAR_W: usize = 16;
-                let filled = (progress * BAR_W as f64).round() as usize;
-                let bar: String = "█".repeat(filled) + &"░".repeat(BAR_W - filled);
-
-                let text = format!("{}  {}  {}s", loading_message(), bar, secs_left);
-                let tw   = text.chars().count() as u16;
-                let ox   = graph_area.x + (graph_area.width.saturating_sub(tw)) / 2;
-                let oy   = graph_area.y + graph_area.height / 2;
-                let rect = Rect::new(ox, oy, tw.min(graph_area.width), 1);
-                let line = Line::from(Span::styled(
-                    text,
-                    Style::default()
-                        .fg(Color::Rgb(br, br, br))
-                        .add_modifier(Modifier::ITALIC),
-                ));
-                f.render_widget(Paragraph::new(line), rect);
-            }
         }
 
-        // X-axis time labels - suppressed while the gathering-data overlay is shown
-        if !is_calibrating {
-            let xaxis_line = build_xaxis_line(s, args, graph_area.width as usize);
-            f.render_widget(Paragraph::new(xaxis_line), chunks[4]);
-        }
+        // X-axis time labels
+        let xaxis_line = build_xaxis_line(s, args, graph_area.width as usize);
+        f.render_widget(Paragraph::new(xaxis_line), chunks[4]);
     }
 
     // Range bar
@@ -1529,59 +1451,17 @@ pub fn draw_fullscreen_multi_ui(f: &mut Frame, states: &[TargetState], ctx: &Vie
 
     // Graph
     {
-        let now = Instant::now();
-
-        // Suppress the graph while any target is still calibrating.
-        let any_calibrating = states.iter().any(|s| s.calibrating.map(|(_, u)| u > now).unwrap_or(false));
-        if !any_calibrating {
-            render_area_graph_multi(f, chunks[graph_chunk_idx], states, args, shared_scale, sort_order, show_headers);
-            if no_data_row {
-                let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("graph", show_headers);
-                let avoid = args.is_window().then(|| window_label_rect(area, states, args, sort_mode, stat_cols_shown));
-                super::no_data::render_no_data_row(f.buffer_mut(), chunks[xaxis_chunk_idx + 1], states, sort_order, args, tick, avoid);
-            }
+        render_area_graph_multi(f, chunks[graph_chunk_idx], states, args, shared_scale, sort_order, show_headers);
+        if no_data_row {
+            let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("graph", show_headers);
+            let avoid = args.is_window().then(|| window_label_rect(area, states, args, sort_mode, stat_cols_shown));
+            super::no_data::render_no_data_row(f.buffer_mut(), chunks[xaxis_chunk_idx + 1], states, sort_order, args, tick, avoid);
         }
 
-        // Calibrating overlay - shown while any target is still in its calibration window.
-        // Use the latest-expiring window so the countdown reflects when all targets are ready.
-        if let Some((start, until)) = states.iter()
-            .filter_map(|s| s.calibrating)
-            .max_by_key(|&(_, u)| u)
-        {
-            if until > now {
-                let br = 140u8;
-
-                let total_ms   = until.duration_since(start).as_millis().max(1) as f64;
-                let elapsed_ms = now.duration_since(start).as_millis() as f64;
-                let progress   = (elapsed_ms / total_ms).clamp(0.0, 1.0);
-                let secs_left  = until.duration_since(now).as_secs() + 1;
-
-                const BAR_W: usize = 16;
-                let filled = (progress * BAR_W as f64).round() as usize;
-                let bar: String = "█".repeat(filled) + &"░".repeat(BAR_W - filled);
-
-                let graph_area = chunks[graph_chunk_idx];
-                let text = format!("{}  {}  {}s", loading_message(), bar, secs_left);
-                let tw   = text.chars().count() as u16;
-                let ox   = graph_area.x + (graph_area.width.saturating_sub(tw)) / 2;
-                let oy   = graph_area.y + graph_area.height / 2;
-                let rect = Rect::new(ox, oy, tw.min(graph_area.width), 1);
-                let line = Line::from(Span::styled(
-                    text,
-                    Style::default()
-                        .fg(Color::Rgb(br, br, br))
-                        .add_modifier(Modifier::ITALIC),
-                ));
-                f.render_widget(Paragraph::new(line), rect);
-            }
-        }
-
-        // X-axis: suppressed while the gathering-data overlay is shown
-        if !any_calibrating {
-            let ref_state = states.iter().find(|s| !s.waiting).unwrap_or(&states[0]);
-            let xaxis_line = build_xaxis_line(ref_state, args, chunks[graph_chunk_idx].width as usize);
-            f.render_widget(Paragraph::new(xaxis_line), chunks[xaxis_chunk_idx]);
-        }
+        // X-axis
+        let ref_state = states.iter().find(|s| !s.waiting).unwrap_or(&states[0]);
+        let xaxis_line = build_xaxis_line(ref_state, args, chunks[graph_chunk_idx].width as usize);
+        f.render_widget(Paragraph::new(xaxis_line), chunks[xaxis_chunk_idx]);
     }
 
     render_fullscreen_overlays(f, area, states, args, dialog, frozen, sort_mode, sort_mode_changed, true, tick, !log_fmt.is_empty(), space_hidden, show_col_keys, show_headers);

@@ -20,15 +20,14 @@ use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Paragraph},
+    widgets::Block,
 };
 use crate::state::TargetState;
 use super::{AxisMetric, ViewCtx};
 use super::{
     compute_no_data,
     dialogs::{DialogMode, draw_help_dialog, draw_explain_dialog, draw_about_dialog, draw_warning_dialog, draw_filename_dialog, draw_frozen_notice, draw_freeze_notice_dialog, draw_sort_notice_dialog, draw_sort_picker_dialog, draw_theme_notice_dialog, draw_theme_picker_dialog, draw_view_notice_dialog, draw_view_picker_dialog, draw_save_defaults_dialog, draw_window_input_dialog, draw_metric_picker_dialog},
-    layout::{loading_message, render_window_label},
+    layout::render_window_label,
 };
 
 // ── worm appearance ───────────────────────────────────────────────────────────
@@ -336,8 +335,7 @@ pub fn draw_worm(
     };
 
     // Draw tail-first so the head renders on top when worms overlap.
-    let any_calibrating = states.iter().any(|s| s.calibrating.map(|(_, u)| u > Instant::now()).unwrap_or(false));
-    if !any_calibrating {
+    {
         for (i, worm) in nw.worms.iter().enumerate() {
             if i >= states.len() { break; }
             // Waiting and no-data targets aren't drawn (see `no_data`).
@@ -370,42 +368,6 @@ pub fn draw_worm(
             }
         }
         draw_worm_labels(buf, worm_area, states, nw, args, show_headers, now_ms);
-    }
-
-    // ── calibrating overlay ───────────────────────────────────────────────────
-    {
-        let now = Instant::now();
-        if let Some((start, until)) = states.iter()
-            .filter_map(|s| s.calibrating)
-            .max_by_key(|&(_, u)| u)
-        {
-            if until > now {
-                let br = 140u8;
-                let total_ms   = until.duration_since(start).as_millis().max(1) as f64;
-                let elapsed_ms = now.duration_since(start).as_millis() as f64;
-                let progress   = (elapsed_ms / total_ms).clamp(0.0, 1.0);
-                let secs_left  = until.duration_since(now).as_secs() + 1;
-
-                const BAR_W: usize = 16;
-                let filled = (progress * BAR_W as f64).round() as usize;
-                let bar: String = "█".repeat(filled) + &"░".repeat(BAR_W - filled);
-
-                let text = format!("{}  {}  {}s", loading_message(), bar, secs_left);
-                let tw   = text.chars().count() as u16;
-                let ox   = worm_area.x + (worm_area.width.saturating_sub(tw)) / 2;
-                let oy   = worm_area.y + worm_area.height / 2;
-                let rect = Rect::new(ox, oy, tw.min(worm_area.width), 1);
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        text,
-                        Style::default()
-                            .fg(Color::Rgb(br, br, br))
-                            .add_modifier(Modifier::ITALIC),
-                    ))),
-                    rect,
-                );
-            }
-        }
     }
 
     // ── dialog overlay ────────────────────────────────────────────────────────
