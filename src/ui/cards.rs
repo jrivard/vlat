@@ -172,7 +172,7 @@ fn stat_cells(state: &TargetState, args: &Args, theme: &super::Theme) -> Vec<(&'
             }
             ExtraStat::Events => {
                 let cell = super::events_cell::events_cell(state, Instant::now(), state.mtr_trend(args.graph_interval), ascii);
-                v.push(("!", cell.text(), cell.lead_style(theme)));
+                v.push((super::events_cell::events_header(ascii), cell.text(), cell.lead_style(theme)));
             }
             // Recent / Bar are dedicated rows; identity / meta variants never appear here.
             _ => {}

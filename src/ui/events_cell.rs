@@ -58,6 +58,10 @@ use super::Theme;
 /// Widest the cell ever gets, in columns.
 pub const EVENTS_CELL_W: usize = 3;
 
+/// Column header: `Δ` ("change"; U+0394 is in WGL4, so virtually every
+/// console font has it), `ev` in ASCII mode.
+pub fn events_header(ascii: bool) -> &'static str { if ascii { "ev" } else { "\u{0394}" } }
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Part {
     /// No probe resolved yet, or the trend is still warming up.

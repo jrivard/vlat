@@ -565,7 +565,7 @@ pub fn build_stats_keys_line(
     show_rtt: bool,
     show_drp: bool,
     show_dup: bool,
-    _ascii:   bool,
+    ascii:    bool,
     theme:    &Theme,
 ) -> Line<'static> {
     let dim = Style::default().add_modifier(Modifier::DIM);
@@ -606,7 +606,7 @@ pub fn build_stats_keys_line(
     let rng_w = cw.range_compact;
 
     if show_rtt {
-        if let Some(st_w) = cw.events { spans.push(lab("!", st_w + 1)); }
+        if let Some(st_w) = cw.events { spans.push(lab(super::events_cell::events_header(ascii), st_w + 1)); }
         spans.push(lab("rtt", rtt_w));
     }
     if pfx.pings_gap > 0 { spans.push(sp(pfx.pings_gap)); }

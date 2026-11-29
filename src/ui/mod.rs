@@ -799,7 +799,7 @@ pub fn compute_col_widths(states: &[TargetState], stats_window: bool, extras: &[
     let mut quality_w = "quality".len(); // the header label is the widest fixed text
     let mut jitpct_w = 3usize;   // min: header "jit%" = glyph slot + 3
     let mut loss_w   = 4usize;   // min: header "loss%" = glyph slot + 4
-    let events_w      = "!".len().max(events_cell::EVENTS_CELL_W); // fixed: the cell never changes width
+    let events_w      = events_cell::EVENTS_CELL_W.max(events_cell::events_header(false).chars().count()); // fixed: the cell never changes width (headers Δ / ev fit inside it)
     let now = Instant::now();
     for s in states {
         // name column: custom label, or hostname (non-IP host string), or blank for pure IP targets
