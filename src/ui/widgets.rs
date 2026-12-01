@@ -94,7 +94,9 @@ fn resample_to_cols(hist: &[Sample], span_cols: usize, out_cols: usize) -> (Vec<
     let take = span_cols.min(hist.len());
 
     // ── Compression: bucket-aggregate take samples into out_cols cols, peak per bucket.
-    if take > out_cols {
+    // Only with a full span of history: less must not stretch over the whole
+    // width, or it would be drawn (and labelled) as covering the full span.
+    if take == span_cols && take > out_cols {
         let src   = &hist[hist.len() - take..];
         let mut v = vec![Sample::Pending; out_cols];
         for (col, slot) in v.iter_mut().enumerate() {
@@ -214,6 +216,7 @@ fn update_col_cache(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn build_header_line<'a>(
     s: &TargetState,
     args: &Args,
@@ -678,6 +681,7 @@ pub fn render_col_key_rule(frame: &mut Frame, hdr: Line<'_>, hdr_area: Rect, rul
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn build_stats_line<'a>(
     s: &TargetState,
     ascii: bool,
@@ -1046,6 +1050,7 @@ pub fn build_stats_line<'a>(
 /// One-row combined line for multi-target fullscreen (used when width >= 120):
 ///   [label padded]  [stats]  [mode  spinner/changes]
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn build_combined_row_line<'a>(
     s:               &TargetState,
     args:            &Args,
@@ -1232,6 +1237,7 @@ pub fn latency_style(pct: f64, theme: &Theme) -> Style {
     }
 }
 
+#[expect(clippy::too_many_lines)]
 pub fn build_range_bar_spans(s: &TargetState, ascii: bool, scale_max: f64, theme: &Theme, bar_width: usize, show_col_keys: bool) -> Vec<Span<'static>> {
     #[allow(non_snake_case)] let BAR_WIDTH = bar_width;
     let dim    = Style::default().add_modifier(Modifier::DIM);
@@ -2298,6 +2304,7 @@ fn render_scale_annotation(
 }
 
 /// Render a filled-area braille graph into `area`.
+#[expect(clippy::too_many_lines)]
 pub fn render_area_graph(
     f:     &mut Frame,
     area:  Rect,
@@ -2637,6 +2644,7 @@ fn render_multi_column(
 }
 
 /// Render an overlaid step-line graph for multiple targets.
+#[expect(clippy::too_many_lines)]
 pub fn render_area_graph_multi(
     f:          &mut Frame,
     area:       Rect,
@@ -3301,6 +3309,24 @@ mod cache_tests {
             hist.push(s.clone());
             *push_count += 1;
             update_col_cache(cache, hist, *push_count, span_cols, out_cols);
+        }
+    }
+
+    #[test]
+    fn resample_keeps_the_time_scale_when_history_is_shorter_than_the_span() {
+        // 600 samples of a 3600-sample span fill 1/6 of the width, even though
+        // there are more samples than columns (zooming out with 'x').
+        let hist = vec![hit(10.0); 600];
+        let (cols, data_end) = resample_to_cols(&hist, 3600, 120);
+        assert_eq!(data_end, 20);
+        assert!(cols[..20].iter().all(|c| c == &hit(10.0)));
+        assert!(cols[20..].iter().all(Sample::is_pending));
+        // Every sample still lands in some bucket, so no spike is lost.
+        for i in 0..hist.len() {
+            let mut spiky = hist.clone();
+            spiky[i] = hit(500.0);
+            let (cols, _) = resample_to_cols(&spiky, 3600, 120);
+            assert!(cols.contains(&hit(500.0)), "spike at {i} lost");
         }
     }
 

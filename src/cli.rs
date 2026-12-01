@@ -181,10 +181,12 @@ LIVE KEYS (while running):
   i         toggle target headers  (graph / worm / radar / ekg / bubble views)
   k         toggle column key header
   c         show / hide columns (dialog)
-  w         set stats window (dialog; 0 = lifetime)
+  w         stats window (dialog): lifetime, preset dial, or a typed window; Enter applies
   y         chart scale (dialog): auto, preset wheel, or a typed max
+  x         graph time axis (dialog): auto, preset dial, or a typed span up to the window
+  arrows    graph view: Up/Down chart scale, Left/Right time axis (next preset)
   s         cycle sort order  (multi-target): mtr → avg → none → name
-  d         save current view / theme / sort / scale as defaults
+  d         save current settings as defaults
   r         re-resolve DNS for all hostnames now
   l         start/stop CSV / JSON logging
   Space     freeze display (probes continue in background)
@@ -198,6 +200,8 @@ TIME FORMAT:
     1.5s    seconds (decimal)
     5m      minutes
     1h      hours
+    1h30m   combined whole units
+  --span and --resolve-interval take the same format.
   Examples: -i 500ms   -t 2s   -w 1h
 
 AUTHOR:
@@ -213,9 +217,16 @@ pub fn vlat_styles() -> clap::builder::styling::Styles {
         .placeholder(AnsiColor::White.on_default() | Effects::BOLD)
 }
 
-/// Parse a duration string: plain number = seconds, or suffix with ms/s/m.
-/// Returns milliseconds as u64.  Examples: `1`, `0.5`, `1s`, `500ms`, `2m`
+/// Parse a duration string: plain number = seconds, or suffix with ms/s/m/h,
+/// or whole h/m/s units combined (what `format_window_hms` writes).
+/// Returns milliseconds as u64.  Examples: `1`, `0.5`, `1s`, `500ms`, `2m`, `1h30m`
 pub fn parse_duration_ms(s: &str) -> Result<u64, String> {
+    parse_single_unit_ms(s).or_else(|e| {
+        parse_window_input_secs(s).and_then(|secs| secs.checked_mul(1000)).ok_or(e)
+    })
+}
+
+fn parse_single_unit_ms(s: &str) -> Result<u64, String> {
     let err = || format!("invalid duration '{}' - examples: 500ms, 1s, 5m, 1h", s);
     if let Some(ms) = s.strip_suffix("ms") {
         ms.parse::<f64>().map(|v| v.round() as u64).map_err(|_| err())
@@ -266,6 +277,25 @@ fn parse_nonzero_window_secs(s: &str) -> Result<u64, String> {
     Ok(secs)
 }
 
+/// A flag value that can also be "auto" (`None`). The alias keeps clap's derive
+/// from giving `Option` its usual meaning, so one parser returns the whole value
+/// and a typed "auto" overrides the defaults file or a saved session.
+pub type OrAuto<T> = Option<T>;
+
+/// Used for --span.
+fn parse_span(s: &str) -> Result<OrAuto<u64>, String> {
+    if s == "auto" { return Ok(None); }
+    parse_nonzero_window_secs(s).map(Some)
+}
+
+/// Used for --max-range: same limits as the 'y' dialog.
+fn parse_max_range(s: &str) -> Result<OrAuto<f64>, String> {
+    use crate::ui::dialogs::{parse_scale_input, SCALE_CUSTOM_MAX, SCALE_CUSTOM_MIN};
+    if s == "auto" { return Ok(None); }
+    parse_scale_input(s).map(Some)
+        .ok_or_else(|| format!("must be auto, or {SCALE_CUSTOM_MIN}-{SCALE_CUSTOM_MAX} (ms)"))
+}
+
 /// Format seconds as a compact human-readable string (e.g. "2h3m10s", "5m", "30s").
 /// Returns "lifetime" for 0.
 pub fn format_window_hms(secs: u64) -> String {
@@ -291,7 +321,7 @@ pub fn parse_window_input_secs(s: &str) -> Option<u64> {
     for (suf, mult) in &[("h", 3600u64), ("m", 60), ("s", 1)] {
         if let Some(pos) = rem.find(suf) {
             if let Ok(n) = rem[..pos].parse::<u64>() {
-                total += n * mult;
+                total = total.checked_add(n.checked_mul(*mult)?)?;
                 rem = &rem[pos + suf.len()..];
                 found = true;
             } else {
@@ -595,6 +625,8 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_DES
     about = "Modern terminal latency monitor - run 'vlat --explain' for output legend",
     after_help = AFTER_HELP,
     styles = vlat_styles(),
+    // Later flags win, so the command line can override the defaults file.
+    args_override_self = true,
 )]
 pub struct Args {
     // ── Positional ────────────────────────────────────────────────────────────
@@ -713,13 +745,13 @@ pub struct Args {
     #[arg(long)]
     pub reverse_sort: bool,
 
-    /// Fix the maximum range for all charts (ms). Disables auto-scaling. Change it live with 'y'.
-    #[arg(long)]
-    pub max_range: Option<f64>,
+    /// Fix the maximum range for all charts (1-60000 ms), or auto to scale to the data. Change it live with 'y'.
+    #[arg(long, value_name = "MS|auto", default_value = "auto", value_parser = parse_max_range)]
+    pub max_range: OrAuto<f64>,
 
-    /// Time span shown by the graph (default: --window, or 5m when window is 0). Graph always fills terminal width; columns scale to fit.
-    #[arg(long, value_parser = parse_nonzero_window_secs)]
-    pub span: Option<u64>,
+    /// Time span shown by the graph, or auto (5m, or --window if shorter). The span always covers the full graph width. Change it live with 'x' (see TIME FORMAT).
+    #[arg(long, value_name = "DURATION|auto", default_value = "auto", value_parser = parse_span)]
+    pub span: OrAuto<u64>,
 
     /// Number of per-return history rows shown above the stats line in single view (default: 0; adjust with Up/Down)
     #[arg(long, default_value_t = crate::constants::SINGLE_HISTORY_ROWS)]
@@ -979,15 +1011,33 @@ impl Args {
     }
 
     fn effective_span_secs(&self) -> u64 {
-        if let Some(s) = self.span { return s; }
-        if self.window > 0 && self.window <= 300 { return self.window; }
-        300
+        self.span.unwrap_or_else(|| self.auto_span_secs())
+    }
+
+    /// The graph span used when `--span` isn't set: 5m, or the window if shorter.
+    pub fn auto_span_secs(&self) -> u64 {
+        if self.window > 0 { self.window.min(300) } else { 300 }
+    }
+
+    /// Longest span the 'x' picker offers: the stats window, or the `--span`
+    /// limit when the window is lifetime (0).
+    pub fn max_span_secs(&self) -> u64 {
+        if self.window > 0 { self.window } else { crate::constants::WINDOW_MAX_SECS }
+    }
+
+    /// Samples graph_history must keep to back both the window and the span.
+    /// A lifetime window (0) counts as 300s here.
+    pub fn graph_history_cap(&self) -> usize {
+        let window = if self.window == 0 { 300 } else { self.window };
+        let window_entries = ((window * 1000) / self.graph_interval.max(1) + 1) as usize;
+        window_entries.max(self.graph_span_cols())
     }
 
     /// Number of graph samples that represent the full --span duration.
     /// The graph always fills terminal width; this controls the time range shown.
+    /// At least 1, even when --graph-interval is longer than the span.
     pub fn graph_span_cols(&self) -> usize {
-        ((self.effective_span_secs() * 1000) / self.graph_interval.max(1)) as usize
+        ((self.effective_span_secs() * 1000) / self.graph_interval.max(1)).max(1) as usize
     }
 
     /// Span duration in milliseconds.
@@ -1206,6 +1256,69 @@ mod tests {
         use clap::Parser;
         let a = super::Args::parse_from(["vlat", "127.0.0.1"]);
         assert_eq!(a.window, crate::constants::DEFAULT_WINDOW_SECS);
+    }
+
+    #[test]
+    fn command_line_overrides_the_defaults_file() {
+        use clap::Parser;
+        // The defaults file's flags come first, the typed ones after.
+        let a = super::Args::try_parse_from([
+            "vlat", "--span=15m", "--max-range=100", "--window=30m", "--keys=true", "--ascii",
+            "127.0.0.1", "--span", "30m", "--max-range", "200", "-w", "2h", "--keys", "false", "--ascii",
+        ]).unwrap();
+        assert_eq!((a.span, a.max_range, a.window, a.keys, a.ascii), (Some(1800), Some(200.0), 7200, false, true));
+    }
+
+    #[test]
+    fn auto_overrides_an_earlier_value_and_counts_as_typed() {
+        use clap::{parser::ValueSource, CommandFactory, Parser};
+        let a = super::Args::try_parse_from([
+            "vlat", "--span=15m", "--max-range=100", "127.0.0.1", "--span", "auto", "--max-range", "auto",
+        ]).unwrap();
+        assert_eq!((a.span, a.max_range), (None, None));
+        // Session restore keeps saved values unless the flag was typed.
+        let m = super::Args::command().get_matches_from(["vlat", "--span", "auto", "127.0.0.1"]);
+        assert_eq!(m.value_source("span"), Some(ValueSource::CommandLine));
+        assert_eq!(m.value_source("max_range"), Some(ValueSource::DefaultValue));
+    }
+
+    #[test]
+    fn max_range_has_the_same_limits_as_the_y_dialog() {
+        for ok in ["1", "12.5", "200ms", "60000"] {
+            assert!(super::parse_max_range(ok).is_ok_and(|v| v.is_some()), "{ok}");
+        }
+        for bad in ["0", "0.5", "-5", "60001", "nan", "inf", "", "fast"] {
+            assert!(super::parse_max_range(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn saved_durations_parse_back() {
+        for secs in [10, 90, 300, 3600, 5400, 3661, 86_399, 86_400] {
+            let text = super::format_window_hms(secs);
+            assert_eq!(super::parse_duration_ms(&text), Ok(secs * 1000), "{text}");
+        }
+        assert!(super::parse_duration_ms("1m1h").is_err());
+        assert!(super::parse_duration_ms("9999999999999999999h1m").is_err());
+    }
+
+    #[test]
+    fn span_defaults_limits_and_history_cap() {
+        use clap::Parser;
+        let parse = |extra: &[&str]| {
+            super::Args::parse_from(["vlat", "127.0.0.1"].iter().chain(extra))
+        };
+        let a = parse(&[]);
+        assert_eq!((a.span_ms(), a.max_span_secs(), a.graph_history_cap()), (300_000, 3600, 3601));
+        let a = parse(&["-w", "2m"]);
+        assert_eq!((a.span_ms(), a.max_span_secs()), (120_000, 120));
+        // Lifetime window: the span may go up to the --span limit.
+        let mut a = parse(&["-w", "0"]);
+        assert_eq!((a.span_ms(), a.max_span_secs(), a.graph_history_cap()), (300_000, 86_400, 301));
+        a.span = Some(7200);
+        assert_eq!(a.graph_history_cap(), 7200);
+        // A sample interval longer than the span must not give a zero-sample graph.
+        assert_eq!(parse(&["--span", "10s", "--graph-interval", "60s"]).graph_span_cols(), 1);
     }
 
     #[test]

@@ -35,6 +35,7 @@ fn color_after_help(raw: &str) -> String {
     .join("\n")
 }
 
+#[expect(clippy::too_many_lines)]
 fn print_explain() {
     use std::io::IsTerminal;
     let color = std::io::stdout().is_terminal()
@@ -173,7 +174,8 @@ fn print_explain() {
     println!();
     println!("  {}   one line per target, no graph", bld("list   "));
     println!("  {}   detailed view for one target - only available with a single target", bld("single "));
-    println!("  {}   fullscreen area chart - Y-axis, gridlines, {} / {} reference lines  ({} sets the chart scale)", bld("graph  "), dim("avg"), dim("p95"), bld("y"));
+    println!("  {}   fullscreen area chart - Y-axis, gridlines, {} / {} reference lines  ({} sets the chart scale, {} the time axis)", bld("graph  "), dim("avg"), dim("p95"), bld("y"), bld("x"));
+    println!("           arrow keys adjust them directly: Up/Down scale, Left/Right time axis");
     println!("  {}   EKG monitor - scrolling latency trace", bld("ekg    "));
     println!("  {}   radar sweep - targets plotted by RTT", bld("radar  "));
     println!("  {}   vertical bar chart", bld("bars   "));
@@ -223,7 +225,7 @@ fn print_explain() {
     }
     println!();
     println!("  Press {} to set the window at runtime (0 = lifetime; resets the graph).", bld("w"));
-    println!("  Use {} to set the graph time-axis width, and {} to set the starting window.", bld("--span"), bld("-w"));
+    println!("  Use {} or {} to set the graph time axis, and {} to set the starting window.", bld("x"), bld("--span"), bld("-w"));
 
     // Sorting
     println!();
@@ -488,6 +490,7 @@ fn enable_vt_processing() {
 }
 
 #[tokio::main]
+#[expect(clippy::too_many_lines)]
 async fn main() {
     #[cfg(target_os = "windows")]
     enable_vt_processing();

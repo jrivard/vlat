@@ -49,6 +49,7 @@ pub enum HelpItem {
     ThemeMenu,
     SetWindow,
     SetScale,
+    SetSpan,
     SaveDefaults,
     ReResolve,
     LoggingMenu,
@@ -189,7 +190,10 @@ pub fn view_uses_scale(view: &str) -> bool {
     matches!(view, "list" | "single" | "graph" | "ekg" | "bars" | "cards" | "pong")
 }
 
-pub fn help_menu_items(sort_available: bool, has_headers: bool, show_axis_menu: bool, show_scale: bool) -> Vec<HelpItem> {
+/// Views with a time axis the 'x' picker can change.
+pub fn view_uses_span(view: &str) -> bool { view == "graph" }
+
+pub fn help_menu_items(sort_available: bool, has_headers: bool, show_axis_menu: bool, show_scale: bool, show_span: bool) -> Vec<HelpItem> {
     let _ = sort_available; // sort always present; used by caller for dimmed rendering
     let mut items = vec![
         HelpItem::ToggleHelp,
@@ -211,6 +215,7 @@ pub fn help_menu_items(sort_available: bool, has_headers: bool, show_axis_menu: 
         HelpItem::SetWindow,
     ]);
     if show_scale { items.push(HelpItem::SetScale); }
+    if show_span { items.push(HelpItem::SetSpan); }
     items.extend([
         HelpItem::Separator { label: "utilities", sec: Some(2) },
         HelpItem::SaveDefaults,
@@ -229,6 +234,8 @@ pub fn help_menu_items(sort_available: bool, has_headers: bool, show_axis_menu: 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AxisField { X, Y }
 
+// Only one dialog exists at a time, so the size of SaveDefaults doesn't matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(PartialEq)]
 pub enum DialogMode {
     None,
@@ -245,6 +252,8 @@ pub enum DialogMode {
     FreezeNotice { dismiss_at: crate::time::Instant, now_frozen: bool },
     SortNotice { dismiss_at: crate::time::Instant, sort_mode: SortMode },
     ThemeNotice { dismiss_at: crate::time::Instant, theme_name: &'static str },
+    /// Shown after an arrow key steps a graph axis.
+    AxisNotice { dismiss_at: crate::time::Instant, notice: AxisNotice },
     SortPicker  { cursor: usize },
     ThemePicker { cursor: usize },
     ViewPicker  { cursor: usize },
@@ -261,8 +270,11 @@ pub enum DialogMode {
     MetricPicker { cursor: usize },
     /// Chart-scale picker ('y'): auto, a preset off the wheel, or a typed max.
     ScalePicker(ScalePicker),
+    /// Graph time-axis picker ('x'): auto, a preset off the wheel, or a typed span.
+    SpanPicker(SpanPicker),
     ViewNotice  { dismiss_at: crate::time::Instant, view_name: &'static str, view_desc: &'static str },
-    WindowInput { input: String },
+    /// Stats-window picker ('w'): lifetime, a preset off the dial, or a typed window.
+    WindowPicker(WindowPicker),
     /// `identity` caches the effective on/off state of the 5 identity columns
     /// (mode, name, port, addr, resolve) - auto rules resolved when the dialog
     /// opens, then flipped to explicit on/off as the user toggles them.
@@ -278,11 +290,13 @@ pub enum DialogMode {
         save_keys:      Option<bool>,
         save_window:    Option<bool>,
         save_scale:     Option<bool>,
+        save_span:      Option<bool>,
         save_cols:      Option<bool>,
         cursor:         usize,
         keys_current:   bool,
         window_current: u64,
         scale_current:  Option<f64>,
+        span_current:   Option<u64>,
         cols_delta:     String,
         cols_cli:       String,
         file_view:      Option<String>,
@@ -291,6 +305,7 @@ pub enum DialogMode {
         file_keys:      Option<String>,
         file_window:    Option<String>,
         file_scale:     Option<f64>,
+        file_span:      Option<u64>,
         file_cols:      Option<String>,
     },
 }
@@ -383,37 +398,6 @@ pub fn draw_freeze_notice_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: 
     );
 }
 
-pub fn draw_window_input_dialog(f: &mut Frame, area: Rect, input: &str, current_secs: u64, theme: &Theme) {
-    let cur = crate::cli::format_window_hms(current_secs);
-    let default_hint = if current_secs == 0 { crate::cli::format_window_hms(crate::constants::DEFAULT_WINDOW_SECS) } else { "0".to_string() };
-    let title = " w \u{2014} set window ";
-    let body = vec![
-        Line::from(format!("  Current: {}  \u{2014}  Enter new value (e.g. 5m, 1h30m, 300).", cur)),
-        Line::from(format!("  Default on empty Enter: {}  (0 = lifetime, no expiry).", default_hint)),
-        Line::from("  Esc to cancel."),
-        Line::from(""),
-        Line::from(Span::styled(
-            format!("  Window: {}_", input),
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-    ];
-    let content_h = body.len() as u16;
-    let ideal_h   = content_h + 2;
-    let dialog_h  = ideal_h.min(area.height);
-    let dialog_w  = 58u16.min(area.width.saturating_sub(4));
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(Span::styled(title, Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD))))
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
-}
-
 pub fn draw_sort_notice_dialog(f: &mut Frame, area: Rect, _ascii: bool, theme: &Theme, sort_mode: &SortMode, secs_left: u64) {
     let name = sort_mode.as_str();
     let (mode_name, description) = HELP_SORTS.iter()
@@ -455,25 +439,48 @@ pub fn draw_sort_notice_dialog(f: &mut Frame, area: Rect, _ascii: bool, theme: &
 }
 
 pub fn draw_theme_notice_dialog(f: &mut Frame, area: Rect, _ascii: bool, theme: &Theme, theme_name: &str, secs_left: u64) {
+    draw_value_notice(f, area, theme, " t \u{2014} theme changed ", "theme", theme_name, "", None, secs_left);
+}
+
+pub fn draw_axis_notice_dialog(f: &mut Frame, area: Rect, theme: &Theme, n: &AxisNotice, secs_left: u64) {
+    draw_value_notice(f, area, theme, n.title, n.name, &n.value, n.limit, Some(n.key), secs_left);
+}
+
+/// Auto-dismissing notice showing one setting's new value, then an optional
+/// note. `key` adds a line naming the hotkey that opens the full dialog.
+#[allow(clippy::too_many_arguments)]
+fn draw_value_notice(
+    f: &mut Frame, area: Rect, theme: &Theme, title: &'static str,
+    name: &str, value: &str, note: &'static str, key: Option<&'static str>, secs_left: u64,
+) {
     let timer_str = if secs_left > 0 { format!(" {}s ", secs_left) } else { "    ".to_string() };
     let title = Line::from(vec![
         Span::styled(
-            " t \u{2014} theme changed ",
+            title,
             Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
         ),
         Span::styled(timer_str, Style::default().fg(theme.c(theme.dlg_timer))),
     ]);
-    let body = vec![
+    let mut body = vec![
         Line::raw(""),
         Line::from(vec![
-            Span::raw("  theme: "),
-            Span::styled(theme_name.to_owned(), Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::BOLD)),
+            Span::raw(format!("  {name}: ")),
+            Span::styled(value.to_owned(), Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::BOLD)),
             Span::raw("  "),
+            Span::raw(note),
         ]),
-        Line::raw(""),
     ];
+    if let Some(key) = key {
+        let label = Style::default().fg(theme.c(theme.dlg_help_label));
+        body.push(Line::from(vec![
+            Span::styled("  press ", label),
+            Span::styled(key, Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD)),
+            Span::styled(" for full settings", label),
+        ]));
+    }
+    body.push(Line::raw(""));
     let dialog_w   = 62u16.min(area.width.saturating_sub(4));
-    let dialog_h   = 5u16;
+    let dialog_h   = body.len() as u16 + 2;
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
     f.render_widget(Clear, dialog_area);
     f.render_widget(
@@ -1020,6 +1027,7 @@ pub fn draw_filename_dialog(f: &mut Frame, area: Rect, format: &OutputFormat, in
 
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn draw_help_dialog(
     f: &mut Frame,
     area: Rect,
@@ -1042,6 +1050,7 @@ pub fn draw_help_dialog(
     collapsed: &[bool; 3],
     target_count: usize,
     max_range: Option<f64>,
+    span_secs: Option<u64>,
 ) {
     let key   = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
     let label = Style::default().fg(theme.c(theme.dlg_help_label));
@@ -1181,8 +1190,14 @@ pub fn draw_help_dialog(
     let is_worm         = current_view == "worm";
     let is_radar        = current_view == "radar";
     let show_axis_menu  = is_scatter || is_worm || is_radar;
-    let items           = help_menu_items(has_sort, has_headers, show_axis_menu, view_uses_scale(current_view));
+    let items           = help_menu_items(has_sort, has_headers, show_axis_menu, view_uses_scale(current_view), view_uses_span(current_view));
     let cursor     = cursor.min(items.len().saturating_sub(1));
+    // In the graph view the arrow keys adjust both axes directly.
+    let (scale_arrows, span_arrows) = match (view_uses_span(current_view), ascii) {
+        (false, _)    => ("", ""),
+        (true, true)  => ("  or Up/Down", "  or Left/Right"),
+        (true, false) => ("  or \u{2191}\u{2193}", "  or \u{2190}\u{2192}"),
+    };
 
     // Every row below shares one fixed column layout - key(10, right-aligned)
     // | gap | checkbox(3) | gap | chevron(1) | gap | description - matching
@@ -1310,8 +1325,9 @@ pub fn draw_help_dialog(
             HelpItem::SortMenu        => help_row(is_sel, "s", None, true, value_desc("sort", sort_name), false),
             HelpItem::ThemeMenu       => help_row(is_sel, "t", None, true, value_desc("theme", theme.name), false),
             HelpItem::SetWindow       => help_row(is_sel, "w", None, true, value_desc("set window", &win_str), false),
-            HelpItem::SetScale        => help_row(is_sel, "y", None, true, value_desc("chart scale", &scale_setting_str(max_range)), false),
-            HelpItem::SaveDefaults    => help_row(is_sel, "d", None, true, "save view / theme / sort / scale defaults".into(), false),
+            HelpItem::SetScale        => help_row(is_sel, "y", None, true, value_desc("chart scale", &scale_setting_str(max_range)) + scale_arrows, false),
+            HelpItem::SetSpan         => help_row(is_sel, "x", None, true, value_desc("time axis", &span_setting_str(span_secs)) + span_arrows, false),
+            HelpItem::SaveDefaults    => help_row(is_sel, "d", None, true, "save current settings as defaults".into(), false),
             HelpItem::ReResolve       => help_row(is_sel, "r", None, false, "re-resolve DNS now".into(), false),
             HelpItem::LoggingMenu => {
                 if is_logging {
@@ -1439,6 +1455,7 @@ pub fn cv_vs_jitpct_notes(ascii: bool) -> Vec<(&'static str, String)> {
     ]
 }
 
+#[expect(clippy::too_many_lines)]
 pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     let hdr    = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
     let bld    = Style::default().add_modifier(Modifier::BOLD);
@@ -1725,7 +1742,8 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from("  0=list/single  1=graph  2=ekg  3=bars  4=cards  5=scatter  6=radar  7=worm  8=bubble"));
     lines.push(Line::from(""));
     lines.push(Line::from(vec![raw("  "), span("list   ", bld), raw("  one line per target, no graph - useful for many targets")]));
-    lines.push(Line::from(vec![raw("  "), span("graph  ", bld), raw("  fullscreen area chart with labelled Y-axis, gridlines, and "), span("avg", dim), raw(" / "), span("p95", dim), raw(" reference lines  ("), span("y", bld), raw(" sets the chart scale)")]));
+    lines.push(Line::from(vec![raw("  "), span("graph  ", bld), raw("  fullscreen area chart with labelled Y-axis, gridlines, and "), span("avg", dim), raw(" / "), span("p95", dim), raw(" reference lines  ("), span("y", bld), raw(" sets the chart scale, "), span("x", bld), raw(" the time axis)")]));
+    lines.push(Line::from("          arrow keys adjust them directly: Up/Down scale, Left/Right time axis"));
     lines.push(Line::from(vec![raw("  "), span("worm   ", bld), raw("  retro worm screensaver - classic CGA palette")]));
     lines.push(Line::from(vec![raw("  "), span("radar  ", bld), raw("  radar sweep - targets plotted by current RTT")]));
     lines.push(Line::from(vec![raw("  "), span("ekg    ", bld), raw("  EKG monitor - scrolling latency trace")] ));
@@ -1763,8 +1781,8 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     ]));
     lines.push(Line::from(vec![
         raw("  Use "),
-        span("--span", bld),
-        raw(" to set the graph time-axis width, and "),
+        span("x", bld), raw(" or "), span("--span", bld),
+        raw(" to set the graph time axis, and "),
         span("-w", bld),
         raw(" to set the starting window (default 1h; 0 = lifetime)."),
     ]));
@@ -1879,14 +1897,15 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
 }
 
 /// Full rendered height of the save-defaults dialog: nav hint, legend,
-/// config path, header, 6 setting rows, spacer and save button, plus
+/// config path, header, 8 setting rows, spacer and save button, plus
 /// surrounding blank lines and 2 border rows. Kept in sync with the body
 /// built in `draw_save_defaults_dialog` below - callers use this (instead of
 /// the generic `DIALOG_ROWS`) to reserve enough inline-viewport space before
 /// opening the dialog, so it isn't clipped in non-fullscreen views.
-pub const SAVE_DEFAULTS_DIALOG_H: u16 = 19;
+pub const SAVE_DEFAULTS_DIALOG_H: u16 = 20;
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn draw_save_defaults_dialog(
     f: &mut Frame,
     area: Rect,
@@ -1900,11 +1919,13 @@ pub fn draw_save_defaults_dialog(
     save_keys:       Option<bool>,
     save_window:     Option<bool>,
     save_scale:      Option<bool>,
+    save_span:       Option<bool>,
     save_cols:       Option<bool>,
     cursor:          usize,
     keys_current:    bool,
     window_current:  u64,
     scale_current:   Option<f64>,
+    span_current:    Option<u64>,
     cols_delta:      &str,
     file_view:       Option<&str>,
     file_theme:      Option<&str>,
@@ -1912,6 +1933,7 @@ pub fn draw_save_defaults_dialog(
     file_keys:       Option<&str>,
     file_window:     Option<&str>,
     file_scale:      Option<f64>,
+    file_span:       Option<u64>,
     file_cols:       Option<&str>,
     ascii:           bool,
     theme:           &Theme,
@@ -1997,6 +2019,8 @@ pub fn draw_save_defaults_dialog(
     let keys_str   = if keys_current { "on" } else { "off" };
     let window_str = crate::cli::format_window_hms(window_current);
     let scale_str  = scale_setting_str(scale_current);
+    let span_str   = span_setting_str(span_current);
+    let file_span  = file_span.map(|v| span_setting_str(Some(v)));
     let file_scale = file_scale.map(|v| scale_setting_str(Some(v)));
 
     let view_row = if let Some(vn) = view_name {
@@ -2018,9 +2042,10 @@ pub fn draw_save_defaults_dialog(
     let keys_row   = make_row("keys",    save_keys,   keys_str,      file_keys,   cursor == 3);
     let window_row = make_row("window",  save_window, &window_str,   file_window, cursor == 4);
     let scale_row  = make_row("scale",   save_scale,  &scale_str,    file_scale.as_deref(), cursor == 5);
-    let cols_row   = make_row("columns", save_cols,   cols_delta,    file_cols,   cursor == 6);
+    let span_row   = make_row("span",    save_span,   &span_str,     file_span.as_deref(), cursor == 6);
+    let cols_row   = make_row("columns", save_cols,   cols_delta,    file_cols,   cursor == 7);
 
-    let save_row = if cursor == 7 {
+    let save_row = if cursor == 8 {
         Line::from(vec![
             Span::styled("  [ Save ]  ", sel_fg),
             Span::raw("  "),
@@ -2068,6 +2093,7 @@ pub fn draw_save_defaults_dialog(
         keys_row,
         window_row,
         scale_row,
+        span_row,
         cols_row,
         action_rule,
         save_row,
@@ -2359,6 +2385,7 @@ fn dialog_section_sep(label: &str, ascii: bool, theme: &Theme) -> Line<'static> 
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn draw_stat_column_toggle_dialog(
     f: &mut Frame,
     area: Rect,
@@ -2647,11 +2674,12 @@ pub struct ScalePicker {
     pub auto_now: f64,
 }
 
-/// What a keypress asks the app to do.
+/// What a keypress in the scale, time-axis or window picker asks the app to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ScaleOutcome {
-    /// `Some(v)`: set the fixed max to `v` (`None` inside = auto).
-    pub set: Option<Option<f64>>,
+pub struct PickerOutcome<T> {
+    /// `Some(v)`: set the value to `v` (`None` inside = auto, or lifetime for
+    /// the window).
+    pub set: Option<Option<T>>,
     pub close: bool,
 }
 
@@ -2698,32 +2726,32 @@ impl ScalePicker {
         }
     }
 
-    fn set_mode(&mut self, mode: ScaleMode) -> ScaleOutcome {
+    fn set_mode(&mut self, mode: ScaleMode) -> PickerOutcome<f64> {
         self.mode = mode;
         self.invalid = false;
         if mode == ScaleMode::Custom && self.input.is_empty() {
             self.input = fmt_scale_ms(SCALE_PRESETS[self.wheel]);
             self.input_fresh = true;
         }
-        ScaleOutcome { set: self.value(), close: false }
+        PickerOutcome { set: self.value(), close: false }
     }
 
     /// Turn the wheel by `delta` steps (positive = larger max). Turning from
     /// any mode switches to preset.
-    fn turn(&mut self, delta: isize) -> ScaleOutcome {
+    fn turn(&mut self, delta: isize) -> PickerOutcome<f64> {
         let last = SCALE_PRESETS.len() as isize - 1;
         self.wheel = (self.wheel as isize + delta).clamp(0, last) as usize;
         self.set_mode(ScaleMode::Preset)
     }
 
     #[cfg(feature = "native")]
-    pub fn handle_key(&mut self, code: crossterm::event::KeyCode) -> ScaleOutcome {
+    pub fn handle_key(&mut self, code: crossterm::event::KeyCode) -> PickerOutcome<f64> {
         use crossterm::event::KeyCode;
-        let stay = ScaleOutcome { set: None, close: false };
+        let stay = PickerOutcome { set: None, close: false };
         match code {
-            KeyCode::Esc | KeyCode::Char('q') => ScaleOutcome { set: Some(self.prev), close: true },
+            KeyCode::Esc | KeyCode::Char('q') => PickerOutcome { set: Some(self.prev), close: true },
             KeyCode::Enter | KeyCode::Char('y') => match self.value() {
-                Some(v) => ScaleOutcome { set: Some(v), close: true },
+                Some(v) => PickerOutcome { set: Some(v), close: true },
                 None => { self.invalid = true; stay }
             },
             KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => {
@@ -2786,21 +2814,8 @@ pub fn draw_scale_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &
     if p.mode == ScaleMode::Custom {
         let pad = (wheel_rows - 1) / 2;
         body.extend(std::iter::repeat_n(Line::raw(""), pad - 1));
-        let field_style = if p.invalid { Style::default().fg(theme.dlg_warning).add_modifier(Modifier::BOLD) } else { key };
-        let cursor = if p.input_fresh { "" } else { "_" };
-        body.push(Line::from(vec![
-            Span::styled("      max: ", label),
-            Span::styled(format!("{}{}", p.input, cursor), field_style),
-            Span::styled(" ms", label),
-        ]));
-        body.push(if p.invalid {
-            Line::from(Span::styled(
-                format!("      enter {}-{} ms", fmt_scale_ms(SCALE_CUSTOM_MIN), fmt_scale_ms(SCALE_CUSTOM_MAX)),
-                Style::default().fg(theme.dlg_warning),
-            ))
-        } else {
-            Line::from(Span::styled("      type a value, Enter to apply", hint))
-        });
+        let error = p.invalid.then(|| format!("enter {}-{} ms", fmt_scale_ms(SCALE_CUSTOM_MIN), fmt_scale_ms(SCALE_CUSTOM_MAX)));
+        body.extend(custom_field_lines(theme, "max", &p.input, " ms", p.input_fresh, error, "type a value, Enter to apply"));
         body.extend(std::iter::repeat_n(Line::raw(""), wheel_rows - pad - 1));
     } else {
         let live = p.mode == ScaleMode::Preset;
@@ -2840,11 +2855,39 @@ pub fn draw_scale_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &
     };
     body.push(Line::from(Span::styled(nav, hint)));
 
+    draw_picker_frame(f, area, theme, " y \u{2014} chart scale ", body);
+}
+
+/// The custom-value field and the hint (or error) line under it, shared by the
+/// scale, time-axis and window pickers.
+fn custom_field_lines(
+    theme: &Theme, name: &str, input: &str, unit: &'static str, fresh: bool,
+    error: Option<String>, type_hint: &'static str,
+) -> [Line<'static>; 2] {
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let warn  = Style::default().fg(theme.dlg_warning);
+    let field = if error.is_some() { warn } else { Style::default().fg(theme.dlg_help_key) };
+    let cursor = if fresh { "" } else { "_" };
+    [
+        Line::from(vec![
+            Span::styled(format!("      {name}: "), label),
+            Span::styled(format!("{input}{cursor}"), field.add_modifier(Modifier::BOLD)),
+            Span::styled(unit, label),
+        ]),
+        match error {
+            Some(e) => Line::from(Span::styled(format!("      {e}"), warn)),
+            None => Line::from(Span::styled(format!("      {type_hint}"), label.add_modifier(Modifier::DIM))),
+        },
+    ]
+}
+
+/// Bordered, centered box shared by the scale, time-axis and window pickers.
+fn draw_picker_frame(f: &mut Frame, area: Rect, theme: &Theme, title: &'static str, body: Vec<Line>) {
     let dialog_h    = (body.len() as u16 + 2).min(area.height);
     let dialog_w    = 60u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
     let title = Line::from(Span::styled(
-        " y \u{2014} chart scale ",
+        title,
         Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
     ));
     f.render_widget(Clear, dialog_area);
@@ -2889,7 +2932,7 @@ mod scale_picker_tests {
     fn turning_the_wheel_applies_live_and_clamps() {
         let mut p = ScalePicker::new(None, 100.0);
         let out = p.handle_key(KeyCode::Up);
-        assert_eq!(out, ScaleOutcome { set: Some(Some(150.0)), close: false });
+        assert_eq!(out, PickerOutcome { set: Some(Some(150.0)), close: false });
         assert_eq!(p.mode, ScaleMode::Preset);
         assert_eq!(p.handle_key(KeyCode::Down).set, Some(Some(100.0)));
         assert_eq!(p.handle_key(KeyCode::Home).set, Some(Some(10.0)));
@@ -2912,11 +2955,11 @@ mod scale_picker_tests {
         let mut p = ScalePicker::new(None, 100.0);
         for c in "250".chars() { assert_eq!(p.handle_key(KeyCode::Char(c)).set, None); }
         assert_eq!(p.mode, ScaleMode::Custom);
-        assert_eq!(p.handle_key(KeyCode::Enter), ScaleOutcome { set: Some(Some(250.0)), close: true });
+        assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: Some(Some(250.0)), close: true });
 
         let mut p = ScalePicker::new(None, 100.0);
         p.handle_key(KeyCode::Char('0'));
-        assert_eq!(p.handle_key(KeyCode::Enter), ScaleOutcome { set: None, close: false });
+        assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: None, close: false });
         assert!(p.invalid);
         p.handle_key(KeyCode::Backspace);
         p.handle_key(KeyCode::Char('9'));
@@ -2939,7 +2982,7 @@ mod scale_picker_tests {
         let mut p = ScalePicker::new(Some(300.0), 50.0);
         p.handle_key(KeyCode::Up);
         p.handle_key(KeyCode::Char('a'));
-        assert_eq!(p.handle_key(KeyCode::Esc), ScaleOutcome { set: Some(Some(300.0)), close: true });
+        assert_eq!(p.handle_key(KeyCode::Esc), PickerOutcome { set: Some(Some(300.0)), close: true });
     }
 
     fn render(p: &ScalePicker, w: u16) -> String {
@@ -2962,6 +3005,737 @@ mod scale_picker_tests {
         assert_eq!(rows(&wheel), rows(&custom), "dialog height must not jump between modes");
         // Narrow terminals don't panic.
         render(&p, 10);
+    }
+}
+
+// ── Graph time-axis picker ('x') ──────────────────────────────────────────────
+
+/// Rows the time-axis picker needs (inline mode grows the viewport to fit).
+pub const SPAN_PICKER_H: u16 = 13;
+/// Preset graph spans and stats windows (seconds), up to the 24h limit both
+/// share. The span dial stops at the picker's `max` (see `SpanPicker::new`).
+const DURATION_PRESETS: &[u64] = &[
+    10, 30, 60, 120, 300, 600, 900, 1_800, 3_600,
+    7_200, 10_800, 21_600, 43_200, 86_400,
+];
+
+/// The presets below `max`, then `max` itself.
+fn span_presets(max: u64) -> Vec<u64> {
+    DURATION_PRESETS.iter().copied().filter(|&p| p < max).chain([max]).collect()
+}
+
+/// Text for a `--span` setting: "auto" or e.g. "15m".
+pub fn span_setting_str(span: Option<u64>) -> String {
+    span.map_or_else(|| "auto".to_string(), crate::cli::format_window_hms)
+}
+
+// ── Arrow keys in the graph view ──────────────────────────────────────────────
+
+/// The nearest preset strictly above (or below) `cur`, if any.
+fn next_preset<T: Copy + PartialOrd>(presets: &[T], cur: T, up: bool) -> Option<T> {
+    if up { presets.iter().copied().find(|&p| p > cur) }
+    else  { presets.iter().rev().copied().find(|&p| p < cur) }
+}
+
+/// What the notice shows after an arrow key steps an axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisNotice {
+    title: &'static str,
+    name:  &'static str,
+    value: String,
+    /// Set when the axis can't go any further that way.
+    limit: &'static str,
+    /// Hotkey of the axis's full dialog.
+    key: &'static str,
+}
+
+/// Move the chart scale one preset up or down. Auto starts from `drawn`, the
+/// scale on screen. Returns whether it changed (not at the end), and the notice.
+pub fn step_scale(args: &mut crate::cli::Args, drawn: f64, up: bool) -> (bool, AxisNotice) {
+    let next = next_preset(SCALE_PRESETS, args.max_range.unwrap_or(drawn), up);
+    if next.is_some() { args.max_range = next; }
+    let at_end = next_preset(SCALE_PRESETS, args.max_range.unwrap_or(drawn), up).is_none();
+    let limit = match (at_end, up) { (false, _) => "", (_, true) => "(max)", (_, false) => "(min)" };
+    let value = scale_setting_str(args.max_range);
+    (next.is_some(), AxisNotice { title: " y \u{2014} chart scale ", name: "scale", value, limit, key: "y" })
+}
+
+/// Same as `step_scale` for the time axis, up to the stats window.
+pub fn step_span(args: &mut crate::cli::Args, longer: bool) -> AxisNotice {
+    let presets = span_presets(args.max_span_secs());
+    let auto = args.auto_span_secs();
+    let next = next_preset(&presets, args.span.unwrap_or(auto), longer);
+    if next.is_some() { args.span = next; }
+    let at_end = next_preset(&presets, args.span.unwrap_or(auto), longer).is_none();
+    let limit = match (at_end, longer) {
+        (false, _) => "",
+        // A startup --span can be longer than the window.
+        (_, true) if args.span.is_some_and(|s| s > args.max_span_secs()) => "(longer than the current window)",
+        (_, true) if args.window > 0 => "(max: the current window setting)",
+        (_, true) => "(max)",
+        (_, false) => "(min)",
+    };
+    AxisNotice { title: " x \u{2014} time axis ", name: "span", value: span_setting_str(args.span), limit, key: "x" }
+}
+
+#[cfg(test)]
+mod axis_step_tests {
+    use super::*;
+    use clap::Parser;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn scale_steps_from_what_is_shown_to_the_next_preset() {
+        let mut a = crate::cli::Args::parse_from(["vlat", "127.0.0.1"]);
+        let (changed, n) = step_scale(&mut a, 100.0, true);
+        assert_eq!((changed, a.max_range, n.value.as_str(), n.limit), (true, Some(150.0), "150ms", ""));
+        // From a custom value, neither direction skips a preset.
+        a.max_range = Some(250.0);
+        step_scale(&mut a, 100.0, true);
+        assert_eq!(a.max_range, Some(300.0));
+        a.max_range = Some(250.0);
+        step_scale(&mut a, 100.0, false);
+        assert_eq!(a.max_range, Some(200.0));
+        // Nothing below the smallest preset: auto stays auto.
+        a.max_range = None;
+        let (changed, n) = step_scale(&mut a, 10.0, false);
+        assert_eq!((changed, a.max_range, n.value.as_str(), n.limit), (false, None, "auto", "(min)"));
+    }
+
+    #[test]
+    fn span_steps_up_to_the_window() {
+        let mut a = crate::cli::Args::parse_from(["vlat", "127.0.0.1", "-w", "12m"]);
+        let n = step_span(&mut a, true);
+        assert_eq!((a.span, n.value.as_str(), n.limit), (Some(600), "10m", ""));
+        for _ in 0..2 {
+            let n = step_span(&mut a, true);
+            assert_eq!((a.span, n.value.as_str(), n.limit), (Some(720), "12m", "(max: the current window setting)"));
+        }
+        // A startup span above the window isn't shortened by asking for more.
+        a.span = Some(7200);
+        let n = step_span(&mut a, true);
+        assert_eq!((a.span, n.limit), (Some(7200), "(longer than the current window)"));
+        step_span(&mut a, false);
+        assert_eq!(a.span, Some(720));
+    }
+
+    #[test]
+    fn notice_is_centered_and_shows_the_limit() {
+        let mut a = crate::cli::Args::parse_from(["vlat", "127.0.0.1", "-w", "10m"]);
+        let n = step_span(&mut a, true);
+        let mut term = Terminal::new(TestBackend::new(80, 22)).unwrap();
+        term.draw(|f| draw_axis_notice_dialog(f, f.area(), &Theme::default(), &n, 4)).unwrap();
+        let buf = term.backend().buffer();
+        let row = |y: u16| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert!(row(8).contains("x \u{2014} time axis") && row(8).contains("4s"), "{}", row(8));
+        assert!(row(10).contains("span: 10m  (max: the current window setting)"), "{}", row(10));
+        assert!(row(11).contains("press x for full settings"), "{}", row(11));
+        assert_eq!(step_scale(&mut a, 100.0, true).1.key, "y");
+    }
+}
+
+// ── Duration dial shared by the 'x' and 'w' pickers ───────────────────────────
+
+/// Dial steps shown to the left and right of the selected preset.
+const DIAL_REACH: isize = 2;
+
+/// What a key did to a `DurationDial`.
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+enum DialKey { Cancel, Accept, /** A different mode or preset is selected. */ Moved, Stay }
+
+/// Mode, horizontal preset dial and typed duration. Up/Down picks the mode,
+/// Left/Right turns the dial. The first mode (`ScaleMode::Auto`) is whatever
+/// the picker makes of it: auto for the span, lifetime for the window.
+#[derive(Clone, Debug, PartialEq)]
+struct DurationDial {
+    mode: ScaleMode,
+    presets: Vec<u64>,
+    /// Index into `presets`.
+    wheel: usize,
+    /// Custom text field: seconds, or a duration like "1h30m".
+    input: String,
+    /// The field still holds its prefilled text: the first digit typed replaces it.
+    input_fresh: bool,
+    /// The last Enter on the custom field was rejected.
+    invalid: bool,
+}
+
+// Only reached through `handle_key`, which needs crossterm (native feature).
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+impl DurationDial {
+    /// `current` is the setting (`None` = the first mode); the dial then opens
+    /// on `fallback`.
+    fn new(presets: Vec<u64>, current: Option<u64>, fallback: u64) -> Self {
+        let shown = current.unwrap_or(fallback);
+        let wheel = presets.iter().position(|&p| p >= shown).unwrap_or(presets.len() - 1);
+        let mode  = match current {
+            None => ScaleMode::Auto,
+            Some(v) if presets[wheel] == v => ScaleMode::Preset,
+            Some(_) => ScaleMode::Custom,
+        };
+        let input = current.map(crate::cli::format_window_hms).unwrap_or_default();
+        DurationDial { mode, presets, wheel, input, input_fresh: true, invalid: false }
+    }
+
+    fn preset(&self) -> u64 { self.presets[self.wheel] }
+
+    /// The selected value (`Some(None)` = the first mode; `None` = the custom
+    /// field doesn't parse). The picker checks its own limits.
+    fn choice(&self) -> Option<Option<u64>> {
+        match self.mode {
+            ScaleMode::Auto   => Some(None),
+            ScaleMode::Preset => Some(Some(self.preset())),
+            ScaleMode::Custom => crate::cli::parse_window_input_secs(&self.input).map(Some),
+        }
+    }
+
+    fn set_mode(&mut self, mode: ScaleMode) -> DialKey {
+        self.mode = mode;
+        self.invalid = false;
+        if mode == ScaleMode::Custom && self.input.is_empty() {
+            self.input = crate::cli::format_window_hms(self.preset());
+            self.input_fresh = true;
+        }
+        DialKey::Moved
+    }
+
+    /// Turn the wheel by `delta` steps (positive = longer). Turning from any
+    /// mode switches to preset.
+    fn turn(&mut self, delta: isize) -> DialKey {
+        let last = self.presets.len() as isize - 1;
+        self.wheel = (self.wheel as isize + delta).clamp(0, last) as usize;
+        self.set_mode(ScaleMode::Preset)
+    }
+
+    /// `hotkey` (the key that opens the dialog) accepts, like Enter.
+    #[cfg(feature = "native")]
+    fn handle_key(&mut self, code: crossterm::event::KeyCode, hotkey: char) -> DialKey {
+        use crossterm::event::KeyCode;
+        let typing = self.mode == ScaleMode::Custom && !self.input_fresh && !self.input.is_empty();
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => DialKey::Cancel,
+            KeyCode::Enter => DialKey::Accept,
+            KeyCode::Char(c) if c == hotkey => DialKey::Accept,
+            // Unit letters, once a number is being typed ('h' otherwise turns the dial).
+            KeyCode::Char(c @ ('h' | 'm' | 's')) if typing => {
+                self.invalid = false;
+                if self.input.len() < 9 { self.input.push(c); }
+                DialKey::Stay
+            }
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                self.set_mode(ScaleMode::ALL[self.mode.idx().saturating_sub(1)])
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                self.set_mode(ScaleMode::ALL[(self.mode.idx() + 1).min(ScaleMode::ALL.len() - 1)])
+            }
+            KeyCode::Char('a') => self.set_mode(ScaleMode::Auto),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('+') => self.turn(1),
+            KeyCode::Left  | KeyCode::Char('h') | KeyCode::Char('-') => self.turn(-1),
+            KeyCode::PageUp   => self.turn(3),
+            KeyCode::PageDown => self.turn(-3),
+            KeyCode::Home => self.turn(-(self.presets.len() as isize)),
+            KeyCode::End  => self.turn(self.presets.len() as isize),
+            KeyCode::Char(c) if c.is_ascii_digit() => {
+                if self.mode != ScaleMode::Custom || self.input_fresh {
+                    self.input.clear();
+                }
+                self.mode = ScaleMode::Custom;
+                self.input_fresh = false;
+                self.invalid = false;
+                if self.input.len() < 9 { self.input.push(c); }
+                DialKey::Stay // applies on Enter, like the scale picker
+            }
+            KeyCode::Backspace if self.mode == ScaleMode::Custom => {
+                if self.input_fresh { self.input.clear(); } else { self.input.pop(); }
+                self.input_fresh = false;
+                self.invalid = false;
+                DialKey::Stay
+            }
+            _ => DialKey::Stay,
+        }
+    }
+}
+
+/// The three modes, one per row: (label, what it stands for).
+fn dial_mode_lines(theme: &Theme, mode: ScaleMode, rows: [(&'static str, String); 3]) -> Vec<Line<'static>> {
+    let key    = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
+    let sel    = Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD);
+    let label  = Style::default().fg(theme.c(theme.dlg_help_label));
+    let hint   = label.add_modifier(Modifier::DIM);
+    let w = rows.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    ScaleMode::ALL.into_iter().zip(rows).map(|(m, (name, desc))| {
+        let on = m == mode;
+        Line::from(vec![
+            Span::raw("   "),
+            Span::styled(format!(" {name:<w$} "), if on { sel } else { key }),
+            Span::styled(format!("  {desc}"), if on { label } else { hint }),
+        ])
+    }).collect()
+}
+
+/// The dial (longer to the right) and the caption row under it. `tag` gives
+/// the caption for a preset, by index.
+fn dial_lines(theme: &Theme, ascii: bool, d: &DurationDial, tag: impl Fn(usize) -> &'static str) -> [Line<'static>; 2] {
+    let key    = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
+    let label  = Style::default().fg(theme.c(theme.dlg_help_label));
+    let hint   = label.add_modifier(Modifier::DIM);
+    let live = d.mode == ScaleMode::Preset;
+    let (l_mark, r_mark) = if ascii { (">", "<") } else { ("\u{25b8}", "\u{25c2}") };
+    let mut dial    = vec![Span::raw("   ")];
+    let mut caption = vec![Span::raw("   ")];
+    for off in -DIAL_REACH..=DIAL_REACH {
+        let i = usize::try_from(d.wheel as isize + off).ok().filter(|&i| i < d.presets.len());
+        let text = i.map_or_else(String::new, |i| crate::cli::format_window_hms(d.presets[i]));
+        let tag  = i.map_or("", &tag);
+        if off == 0 {
+            let (marks, style) = if live { (label, key) } else { (hint, hint) };
+            dial.extend([
+                Span::styled(format!("{l_mark} "), marks),
+                Span::styled(format!("{text:^9}"), style),
+                Span::styled(format!(" {r_mark}"), marks),
+            ]);
+            caption.push(Span::styled(format!("{tag:^13}"), label));
+        } else {
+            // Fade with distance from the selection, like a drum turning away.
+            let style = if off.abs() == 1 && live { label } else { hint };
+            dial.push(Span::styled(format!("{text:^10}"), style));
+            caption.push(Span::styled(format!("{tag:^10}"), hint));
+        }
+    }
+    [Line::from(dial), Line::from(caption)]
+}
+
+fn dial_nav_line(theme: &Theme, ascii: bool) -> Line<'static> {
+    let nav = if ascii {
+        "  Up/Down mode  </> turn  0-9 type  Enter ok  Esc cancel"
+    } else {
+        "  \u{2191}\u{2193} mode  \u{2190}\u{2192} turn  0-9 type  \u{23ce} ok  Esc cancel"
+    };
+    Line::from(Span::styled(nav, Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM)))
+}
+
+/// State of the time-axis dialog. Works like `ScalePicker` turned on its side
+/// to match the axis (see `DurationDial`). The mode and dial apply live, a
+/// typed span applies on Enter, Esc restores `prev`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpanPicker {
+    /// Presets up to `max`, ending with `max` itself.
+    dial: DurationDial,
+    /// `--span` when the dialog opened (restored on Esc). May be above `max`
+    /// when set on the command line; it stays valid until changed.
+    prev: Option<u64>,
+    /// The span auto mode uses.
+    auto_secs: u64,
+    /// Longest span that can be picked: the stats window, or the `--span`
+    /// limit when the window is lifetime.
+    max: u64,
+    /// The stats window is lifetime, so `max` isn't the window.
+    lifetime: bool,
+}
+
+// Only reached through `handle_key`, which needs crossterm (native feature).
+#[cfg_attr(not(feature = "native"), allow(dead_code))]
+impl SpanPicker {
+    pub fn new(current: Option<u64>, auto_secs: u64, max: u64, lifetime: bool) -> Self {
+        let dial = DurationDial::new(span_presets(max), current, auto_secs);
+        SpanPicker { dial, prev: current, auto_secs, max, lifetime }
+    }
+
+    /// Same meaning as `ScalePicker::value`.
+    fn value(&self) -> Option<Option<u64>> {
+        self.dial.choice().filter(|v| v.is_none_or(|secs| {
+            (crate::constants::WINDOW_MIN_SECS..=self.max).contains(&secs) || *v == self.prev
+        }))
+    }
+
+    #[cfg(feature = "native")]
+    pub fn handle_key(&mut self, code: crossterm::event::KeyCode) -> PickerOutcome<u64> {
+        match self.dial.handle_key(code, 'x') {
+            DialKey::Cancel => PickerOutcome { set: Some(self.prev), close: true },
+            DialKey::Accept => {
+                let set = self.value();
+                self.dial.invalid = set.is_none();
+                PickerOutcome { set, close: set.is_some() }
+            }
+            DialKey::Moved => PickerOutcome { set: self.value(), close: false },
+            DialKey::Stay  => PickerOutcome { set: None, close: false },
+        }
+    }
+}
+
+pub fn draw_span_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, p: &SpanPicker) {
+    let hms   = crate::cli::format_window_hms;
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let d     = &p.dial;
+
+    let mut body: Vec<Line> = vec![Line::raw("")];
+    body.extend(dial_mode_lines(theme, d.mode, [
+        ("auto",   format!("{} (5m, or the window if shorter)", hms(p.auto_secs))),
+        ("preset", hms(d.preset())),
+        ("custom", "type a span".to_string()),
+    ]));
+    body.push(Line::raw(""));
+
+    // Dial with its end stop captioned, or the custom field in its place: two
+    // rows either way.
+    if d.mode == ScaleMode::Custom {
+        let error = d.invalid.then(|| {
+            let why = if p.lifetime { "" } else { " (the current window)" };
+            format!("enter {} to {}{}", hms(crate::constants::WINDOW_MIN_SECS), hms(p.max), why)
+        });
+        body.extend(custom_field_lines(theme, "span", &d.input, "", d.input_fresh, error, "type e.g. 90s or 1h30m, Enter to apply"));
+    } else {
+        let end_tag = if p.lifetime { "limit" } else { "window" };
+        body.extend(dial_lines(theme, ascii, d, |i| if i == d.presets.len() - 1 { end_tag } else { "" }));
+    }
+
+    body.push(Line::raw(""));
+    let limit = if p.lifetime {
+        format!("   max: {} (the window setting is lifetime)", hms(p.max))
+    } else {
+        format!("   max: {} (the current window setting)", hms(p.max))
+    };
+    body.push(Line::from(Span::styled(limit, label)));
+    body.push(Line::raw(""));
+    body.push(dial_nav_line(theme, ascii));
+
+    draw_picker_frame(f, area, theme, " x \u{2014} time axis ", body);
+}
+
+#[cfg(all(test, feature = "native"))]
+mod span_picker_tests {
+    use super::*;
+    use crossterm::event::KeyCode;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn type_str(p: &mut SpanPicker, s: &str) {
+        for c in s.chars() { assert_eq!(p.handle_key(KeyCode::Char(c)).set, None, "{c}"); }
+    }
+
+    #[test]
+    fn opens_on_the_current_setting() {
+        let p = SpanPicker::new(None, 300, 3600, false);
+        assert_eq!((p.dial.mode, p.dial.preset()), (ScaleMode::Auto, 300));
+        let p = SpanPicker::new(Some(900), 300, 3600, false);
+        assert_eq!((p.dial.mode, p.dial.preset()), (ScaleMode::Preset, 900));
+        let p = SpanPicker::new(Some(450), 300, 3600, false);
+        assert_eq!((p.dial.mode, p.dial.input.as_str()), (ScaleMode::Custom, "7m30s"));
+    }
+
+    #[test]
+    fn wheel_applies_live_and_stops_at_the_window() {
+        let mut p = SpanPicker::new(None, 300, 2700, false);
+        assert_eq!(p.handle_key(KeyCode::Right), PickerOutcome { set: Some(Some(600)), close: false });
+        // 45m isn't a preset, but the full window is always the last step.
+        assert_eq!(p.handle_key(KeyCode::End).set, Some(Some(2700)));
+        assert_eq!(p.handle_key(KeyCode::Right).set, Some(Some(2700)));
+        assert_eq!(p.handle_key(KeyCode::Left).set, Some(Some(1800)));
+        // Up/Down moves through the modes instead.
+        assert_eq!(p.handle_key(KeyCode::Up).set, Some(None));
+        assert_eq!(p.handle_key(KeyCode::Down).set, Some(Some(1800)));
+        assert_eq!(p.handle_key(KeyCode::Home).set, Some(Some(10)));
+        assert_eq!(p.handle_key(KeyCode::Char('a')).set, Some(None));
+        // The smallest window leaves exactly one step.
+        assert_eq!(SpanPicker::new(None, 10, 10, false).dial.presets, [10]);
+    }
+
+    #[test]
+    fn typed_span_takes_units_and_is_limited_to_the_window() {
+        let mut p = SpanPicker::new(None, 300, 7200, false);
+        type_str(&mut p, "1h30m");
+        assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: Some(Some(5400)), close: true });
+        for bad in ["2h1s", "9", "1m1h"] {
+            let mut p = SpanPicker::new(None, 300, 7200, false);
+            type_str(&mut p, bad);
+            assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: None, close: false }, "{bad}");
+            assert!(p.dial.invalid);
+        }
+        // Before anything is typed, 'h' still turns the dial.
+        let mut p = SpanPicker::new(Some(450), 300, 3600, false);
+        p.handle_key(KeyCode::Char('h'));
+        assert_eq!(p.dial.mode, ScaleMode::Preset);
+    }
+
+    #[test]
+    fn a_startup_span_above_the_window_is_kept_until_changed() {
+        let mut p = SpanPicker::new(Some(7200), 300, 3600, false);
+        assert_eq!((p.dial.mode, p.value()), (ScaleMode::Custom, Some(Some(7200))));
+        assert_eq!(p.handle_key(KeyCode::End).set, Some(Some(3600)));
+        assert_eq!(p.handle_key(KeyCode::Esc), PickerOutcome { set: Some(Some(7200)), close: true });
+    }
+
+    fn render(p: &SpanPicker, w: u16, ascii: bool) -> String {
+        let mut term = Terminal::new(TestBackend::new(w, 20)).unwrap();
+        term.draw(|f| draw_span_picker_dialog(f, f.area(), ascii, &Theme::default(), p)).unwrap();
+        let buf = term.backend().buffer();
+        (0..20).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>() + "\n").collect()
+    }
+
+    #[test]
+    fn modes_are_stacked_and_the_dial_is_one_row() {
+        for ascii in [true, false] {
+            let p = SpanPicker::new(Some(900), 300, 3600, false);
+            let out = render(&p, 80, ascii);
+            let row = |needle: &str| out.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle:?} missing:\n{out}"));
+            assert_eq!((row(" preset "), row(" custom ")), (row(" auto ") + 1, row(" auto ") + 2), "{out}");
+            let dial = out.lines().nth(row("30m")).unwrap();
+            let at = |v: &str| dial.find(v).unwrap_or_else(|| panic!("{v:?} not on the dial: {dial}"));
+            assert!(at(" 5m") < at("10m") && at("10m") < at("15m") && at("15m") < at("30m") && at("30m") < at("1h"), "{dial}");
+            assert!(out.contains("max: 1h (the current window setting)"), "{out}");
+            assert!(out.contains("Esc cancel"), "{out}");
+            // The dial's end stop is tagged as the window, under its value.
+            let tag = out.lines().nth(row("30m") + 1).unwrap();
+            assert!(tag.contains("window"), "{out}");
+            assert_eq!(out.lines().filter(|l| l.contains('\u{2502}')).count() as u16 + 2, SPAN_PICKER_H);
+        }
+    }
+
+    #[test]
+    fn keeps_one_height_and_explains_the_limit_in_every_mode() {
+        let rows = |s: &str| s.lines().filter(|l| l.contains('\u{2502}')).count();
+        let mut p = SpanPicker::new(None, 300, 3600, false);
+        let auto = render(&p, 80, false);
+        type_str(&mut p, "2h");
+        p.handle_key(KeyCode::Enter);
+        let custom = render(&p, 80, false);
+        assert!(custom.contains("span: 2h_") && custom.contains("enter 10s to 1h (the current window)"), "{custom}");
+        assert!(custom.contains("max: 1h (the current window setting)"), "{custom}");
+        assert_eq!(rows(&auto), rows(&custom), "dialog height must not jump between modes");
+
+        // A lifetime window has no length to be the limit.
+        let mut p = SpanPicker::new(None, 300, 86_400, true);
+        p.handle_key(KeyCode::End);
+        let out = render(&p, 80, false);
+        assert!(out.contains("max: 24h (the window setting is lifetime)") && out.contains(" limit "), "{out}");
+        assert!(!out.contains("current window"), "{out}");
+
+        // The longest labels still fit, and narrow terminals don't panic.
+        let mut p = SpanPicker::new(None, 300, 86_399, false);
+        p.handle_key(KeyCode::End);
+        assert!(render(&p, 80, false).contains("\u{25b8} 23h59m59s \u{25c2}"));
+        render(&p, 10, false);
+    }
+}
+
+// ── Stats-window picker ('w') ─────────────────────────────────────────────────
+
+/// Rows the window picker needs (inline mode grows the viewport to fit).
+pub const WINDOW_PICKER_H: u16 = 15;
+
+/// State of the stats-window dialog. Same controls as `SpanPicker`, but nothing
+/// applies until Enter: a shorter window (or lifetime) throws samples away, so
+/// previewing one live couldn't be undone with Esc. The dialog says what Enter
+/// will do instead.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowPicker {
+    dial: DurationDial,
+    /// `--window` when the dialog opened (0 = lifetime).
+    current: u64,
+    /// `--span` when the dialog opened; a shorter window shortens it too.
+    span: Option<u64>,
+}
+
+impl WindowPicker {
+    pub fn new(current: u64, span: Option<u64>) -> Self {
+        let set = (current > 0).then_some(current);
+        let dial = DurationDial::new(DURATION_PRESETS.to_vec(), set, crate::constants::DEFAULT_WINDOW_SECS);
+        WindowPicker { dial, current, span }
+    }
+
+    /// The selected window in seconds (0 = lifetime, which can also be typed),
+    /// or `None` if the custom field isn't valid. Same limits as `--window`.
+    fn value(&self) -> Option<u64> {
+        use crate::constants::{WINDOW_MAX_SECS, WINDOW_MIN_SECS};
+        self.dial.choice().map(Option::unwrap_or_default)
+            .filter(|s| *s == 0 || (WINDOW_MIN_SECS..=WINDOW_MAX_SECS).contains(s))
+    }
+
+    /// What Enter will do: to the stats, and to the graph span ("" = nothing).
+    fn effects(&self) -> [String; 2] {
+        let hms = crate::cli::format_window_hms;
+        let Some(new) = self.value().filter(|&v| v != self.current) else { return Default::default() };
+        // A lifetime window only keeps this much to start a new window from.
+        let kept = crate::constants::GRADE_SPAN_SECS;
+        let stats = match (self.current, new) {
+            (cur, 0) if cur > kept => format!("covers the whole run; going back starts from only {}", hms(kept)),
+            (_, 0) => "covers the whole run".to_string(),
+            (0, n) if n > kept => format!("starts from the last {}, then fills up to {}", hms(kept), hms(n)),
+            (0, n) => format!("stats will cover the last {}", hms(n)),
+            (cur, n) if n < cur => format!("drops results older than {} (can't be undone)", hms(n)),
+            (_, n) => format!("fills up to {} as results arrive", hms(n)),
+        };
+        let span = match self.span {
+            Some(s) if new > 0 && s > new => format!("shortens the graph span from {} to {}", hms(s), hms(new)),
+            _ => String::new(),
+        };
+        [stats, span]
+    }
+
+    /// `set` is only ever filled in when a different window is accepted
+    /// (`None` inside = lifetime).
+    #[cfg(feature = "native")]
+    pub fn handle_key(&mut self, code: crossterm::event::KeyCode) -> PickerOutcome<u64> {
+        match self.dial.handle_key(code, 'w') {
+            DialKey::Cancel => PickerOutcome { set: None, close: true },
+            DialKey::Accept => {
+                let value = self.value();
+                self.dial.invalid = value.is_none();
+                let set = value.filter(|&v| v != self.current).map(|v| (v > 0).then_some(v));
+                PickerOutcome { set, close: value.is_some() }
+            }
+            DialKey::Moved | DialKey::Stay => PickerOutcome { set: None, close: false },
+        }
+    }
+}
+
+pub fn draw_window_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, p: &WindowPicker) {
+    use crate::constants::{DEFAULT_WINDOW_SECS, WINDOW_MAX_SECS, WINDOW_MIN_SECS};
+    let hms   = crate::cli::format_window_hms;
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let d     = &p.dial;
+
+    let mut body: Vec<Line> = vec![Line::raw("")];
+    body.extend(dial_mode_lines(theme, d.mode, [
+        ("lifetime", "the whole run, nothing expires".to_string()),
+        ("preset",   hms(d.preset())),
+        ("custom",   "type a window".to_string()),
+    ]));
+    body.push(Line::raw(""));
+
+    // Two rows either way, like the time-axis picker.
+    if d.mode == ScaleMode::Custom {
+        let error = d.invalid.then(|| format!("enter {} to {}, or 0 for lifetime", hms(WINDOW_MIN_SECS), hms(WINDOW_MAX_SECS)));
+        body.extend(custom_field_lines(theme, "window", &d.input, "", d.input_fresh, error, "type e.g. 90s or 1h30m, Enter to apply"));
+    } else {
+        body.extend(dial_lines(theme, ascii, d, |i| match d.presets[i] {
+            v if v == p.current     => "current",
+            DEFAULT_WINDOW_SECS     => "default",
+            WINDOW_MAX_SECS         => "limit",
+            _                       => "",
+        }));
+    }
+
+    body.push(Line::raw(""));
+    let current = if p.current == 0 { "lifetime".to_string() } else { hms(p.current) };
+    body.push(Line::from(Span::styled(format!("   current: {current}"), label)));
+    for effect in p.effects() {
+        body.push(Line::from(Span::styled(format!("   {effect}"), label)));
+    }
+    body.push(Line::raw(""));
+    body.push(dial_nav_line(theme, ascii));
+
+    draw_picker_frame(f, area, theme, " w \u{2014} stats window ", body);
+}
+
+#[cfg(all(test, feature = "native"))]
+mod window_picker_tests {
+    use super::*;
+    use crossterm::event::KeyCode;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    const STAY: PickerOutcome<u64> = PickerOutcome { set: None, close: false };
+    const CLOSE: PickerOutcome<u64> = PickerOutcome { set: None, close: true };
+
+    fn type_str(p: &mut WindowPicker, s: &str) {
+        for c in s.chars() { assert_eq!(p.handle_key(KeyCode::Char(c)), STAY, "{c}"); }
+    }
+
+    #[test]
+    fn opens_on_the_current_setting() {
+        let p = WindowPicker::new(0, None);
+        assert_eq!((p.dial.mode, p.dial.preset()), (ScaleMode::Auto, crate::constants::DEFAULT_WINDOW_SECS));
+        let p = WindowPicker::new(900, None);
+        assert_eq!((p.dial.mode, p.dial.preset()), (ScaleMode::Preset, 900));
+        let p = WindowPicker::new(5400, None);
+        assert_eq!((p.dial.mode, p.dial.input.as_str()), (ScaleMode::Custom, "1h30m"));
+    }
+
+    #[test]
+    fn nothing_applies_until_enter() {
+        // Trying out short windows, or lifetime, would throw samples away.
+        let keys = [KeyCode::Left, KeyCode::Home, KeyCode::Up, KeyCode::Down, KeyCode::End, KeyCode::Char('a')];
+        let mut p = WindowPicker::new(3600, None);
+        for k in keys { assert_eq!(p.handle_key(k), STAY, "{k:?}"); }
+        assert_eq!(p.handle_key(KeyCode::Esc), CLOSE);
+        // Accepting the window already in use changes nothing either.
+        assert_eq!(WindowPicker::new(3600, None).handle_key(KeyCode::Enter), CLOSE);
+        assert_eq!(WindowPicker::new(0, None).handle_key(KeyCode::Char('w')), CLOSE);
+
+        let mut p = WindowPicker::new(3600, None);
+        p.handle_key(KeyCode::Left);
+        assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: Some(Some(1800)), close: true });
+        let mut p = WindowPicker::new(3600, None);
+        p.handle_key(KeyCode::Up);
+        assert_eq!(p.handle_key(KeyCode::Char('w')), PickerOutcome { set: Some(None), close: true });
+    }
+
+    #[test]
+    fn typed_window_has_the_cli_limits_and_0_is_lifetime() {
+        for (text, want) in [("1h30m", Some(5400)), ("300", Some(300)), ("24h", Some(86_400)), ("0", None)] {
+            let mut p = WindowPicker::new(3600, None);
+            type_str(&mut p, text);
+            assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: Some(want), close: true }, "{text}");
+        }
+        for bad in ["9", "24h1s", "1m1h"] {
+            let mut p = WindowPicker::new(3600, None);
+            type_str(&mut p, bad);
+            assert_eq!(p.handle_key(KeyCode::Enter), STAY, "{bad}");
+            assert!(p.dial.invalid);
+        }
+    }
+
+    #[test]
+    fn says_what_enter_will_do() {
+        let effects = |current, span, typed: &str| {
+            let mut p = WindowPicker::new(current, span);
+            type_str(&mut p, typed);
+            p.effects()
+        };
+        assert_eq!(effects(3600, Some(1800), "10m"),
+            ["drops results older than 10m (can't be undone)", "shortens the graph span from 30m to 10m"]);
+        assert_eq!(effects(3600, Some(1800), "2h"), ["fills up to 2h as results arrive", ""]);
+        assert_eq!(effects(3600, Some(1800), "0"), ["covers the whole run; going back starts from only 5m", ""]);
+        assert_eq!(effects(300, None, "0"), ["covers the whole run", ""]);
+        assert_eq!(effects(0, None, "1h"), ["starts from the last 5m, then fills up to 1h", ""]);
+        assert_eq!(effects(0, None, "1m"), ["stats will cover the last 1m", ""]);
+        // Unchanged or invalid: nothing to say.
+        assert_eq!(effects(3600, Some(7200), "1h"), ["", ""]);
+        assert_eq!(effects(3600, Some(1800), "9"), ["", ""]);
+    }
+
+    fn render(p: &WindowPicker, w: u16, ascii: bool) -> String {
+        let mut term = Terminal::new(TestBackend::new(w, 20)).unwrap();
+        term.draw(|f| draw_window_picker_dialog(f, f.area(), ascii, &Theme::default(), p)).unwrap();
+        let buf = term.backend().buffer();
+        (0..20).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>() + "\n").collect()
+    }
+
+    #[test]
+    fn keeps_one_height_and_fits_in_every_mode() {
+        let rows = |s: &str| s.lines().filter(|l| l.contains('\u{2502}')).count() as u16 + 2;
+        for ascii in [true, false] {
+            let mut p = WindowPicker::new(7200, Some(86_399));
+            let preset = render(&p, 80, ascii);
+            for text in [" lifetime ", " preset ", " custom ", "current: 2h", "default", "Esc cancel"] {
+                assert!(preset.contains(text), "{text:?} missing:\n{preset}");
+            }
+            assert_eq!(rows(&preset), WINDOW_PICKER_H);
+            p.handle_key(KeyCode::Up);
+            let lifetime = render(&p, 80, ascii);
+            assert!(lifetime.contains("going back starts from only 5m"), "{lifetime}");
+            assert_eq!(rows(&lifetime), WINDOW_PICKER_H);
+            type_str(&mut p, "1h59m59s");
+            let custom = render(&p, 80, ascii);
+            assert!(custom.contains("window: 1h59m59s_"), "{custom}");
+            assert!(custom.contains("older than 1h59m59s (can't be undone)"), "{custom}");
+            assert!(custom.contains("from 23h59m59s to 1h59m59s"), "{custom}");
+            assert_eq!(rows(&custom), WINDOW_PICKER_H);
+            let mut p = WindowPicker::new(7200, None);
+            type_str(&mut p, "9");
+            p.handle_key(KeyCode::Enter);
+            assert!(render(&p, 80, ascii).contains("enter 10s to 24h, or 0 for lifetime"));
+            render(&p, 10, ascii);
+        }
     }
 }
 

@@ -31,6 +31,8 @@ pub mod exit_summary;
 pub mod worm;
 pub mod theme;
 pub mod widgets;
+#[cfg(test)]
+mod view_snapshots;
 
 pub use bars::{draw_bars, BarsState};
 pub use bubble::{draw_bubble, BubbleState};
@@ -181,6 +183,7 @@ fn pick_gaps(total: usize, cw: &ColWidths, show_drp: bool, show_dup: bool) -> (u
 /// `chunks` is the full layout slice returned by `Layout::split`; header rows
 /// are always the first `n * rows_per_target` entries.  `one_row` controls
 /// whether each target gets one combined row or two separate rows.
+#[expect(clippy::too_many_lines)]
 pub fn render_screensaver_headers(
     frame:        &mut Frame,
     states:       &[TargetState],
@@ -771,6 +774,7 @@ pub fn compute_no_data(states: &[TargetState], extras: &[ExtraStat], hidden_base
     mask
 }
 
+#[expect(clippy::too_many_lines)]
 pub fn compute_col_widths(states: &[TargetState], stats_window: bool, extras: &[ExtraStat], hidden_base: &[BaseStat], prefer_v6: bool, vis: &crate::cli::ColumnVis, interval_ms: u64) -> ColWidths {
     let want = |e: &ExtraStat| extras.contains(e);
     let show_name = vis.name != Some(false);

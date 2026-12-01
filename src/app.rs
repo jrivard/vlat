@@ -50,15 +50,22 @@ fn flush_console_input() {}
 
 use crate::{
     cli::{Args, OutputFormat, PingMode, SortMode, ThemeName, ViewMode},
-    constants::{DIALOG_ROWS, FAST_TICK_MS, FREEZE_NOTICE_SECS, HELP_DISMISS_SECS, SCALE_DECREASE_HOLD_SECS, SORT_NOTICE_SECS, THEME_NOTICE_SECS, VIEW_NOTICE_SECS, UI_TICK_MS, WARNING_DISMISS_SECS},
+    constants::{AXIS_NOTICE_SECS, DIALOG_ROWS, FAST_TICK_MS, FREEZE_NOTICE_SECS, HELP_DISMISS_SECS, SORT_NOTICE_SECS, THEME_NOTICE_SECS, VIEW_NOTICE_SECS, UI_TICK_MS, WARNING_DISMISS_SECS},
     output::{detect_format, open_csv, open_json, write_summary_json_snapshot, OutputFile},
     probe::{setup_icmp, spawn_demo_task, spawn_probe_task, IcmpDupTracker, TlsConfig, TlsVerify, TlsVersion},
     resolver::{parse_and_resolve, parse_target_spec, expand_target_specs, expand_dual_stack, fire_resolve, build_dns_resolver, resolve_ip, ip_prefs, DnsResolver},
     state::TargetState,
     types::{InitResolveResult, ProbeResult, ProbeStarted, ResolveResult},
-    ui::{compute_col_widths, compute_scale, draw_bars, draw_bubble, draw_ekg, draw_fullscreen_multi_ui, draw_fullscreen_ui, draw_cards, draw_pong, draw_radar, draw_list_ui, draw_single_ui, draw_scatter, draw_worm, explain_max_scroll, help_dialog_ideal_height, help_menu_items, min_size, pong_left_margin, render_ambient_logo, single_history_avail, AxisField, AxisMetric, BarsState, BubbleState, ColWidthsStabilizer, DialogMode, EkgState, HelpItem, HelpSubMenu, LogoAnim, CardsState, PongState, RadarState, ScatterState, WormState, ViewCtx, HELP_SORTS, HELP_THEMES, HELP_VIEWS, VIEW_DISPLAY_ORDER, VIEW_PICKER_ORDER},
+    ui::{compute_col_widths, compute_scale, draw_fullscreen_multi_ui, draw_fullscreen_ui, draw_list_ui, draw_single_ui, explain_max_scroll, help_dialog_ideal_height, help_menu_items, min_size, render_ambient_logo, single_history_avail, AxisField, AxisMetric, ColWidthsStabilizer, DialogMode, HelpItem, HelpSubMenu, LogoAnim, ViewCtx, HELP_SORTS, HELP_THEMES, HELP_VIEWS, VIEW_DISPLAY_ORDER, VIEW_PICKER_ORDER},
     ui::dialogs::{about_dialog_height, item_section, nav_skip},
 };
+
+mod scale;
+mod screensaver;
+mod targets;
+
+use screensaver::Screensaver;
+use targets::TargetConfig;
 
 fn term_size() -> (u16, u16) {
     terminal::size().unwrap_or((80, 24))
@@ -298,13 +305,13 @@ fn identity_column_states(
     args: &Args,
     states: &[crate::state::TargetState],
     mode_labels: &[String],
-    effective: &[(PingMode, u16)],
+    targets: &[TargetConfig],
 ) -> [bool; 5] {
     let vis = &args.column_vis;
     let auto_mode = !mode_labels.iter().all(|m| m == "icmp");
     let auto_name = states.iter().any(|s| s.custom_label || s.host.parse::<std::net::IpAddr>().is_err());
-    let auto_port = effective.iter()
-        .any(|(m, p)| mode_label_str_vis(m, *p, args, None).contains(':'));
+    let auto_port = targets.iter()
+        .any(|t| mode_label_str_vis(&t.mode, t.port, args, None).contains(':'));
     let auto_resolve = states.iter().any(|s| s.ip_changes > 1);
     [
         vis.mode.unwrap_or(auto_mode),
@@ -329,15 +336,16 @@ struct DefaultsFileData {
     keys:    Option<String>,
     window:  Option<String>,
     scale:   Option<f64>,
+    span:    Option<u64>,
     columns: Option<String>,
 }
 
 fn read_defaults_file(path: &std::path::Path) -> DefaultsFileData {
     let content = match std::fs::read_to_string(path) {
         Ok(s) => s,
-        Err(_) => return DefaultsFileData { view: None, theme: None, sort: None, keys: None, window: None, scale: None, columns: None },
+        Err(_) => return DefaultsFileData { view: None, theme: None, sort: None, keys: None, window: None, scale: None, span: None, columns: None },
     };
-    let mut d = DefaultsFileData { view: None, theme: None, sort: None, keys: None, window: None, scale: None, columns: None };
+    let mut d = DefaultsFileData { view: None, theme: None, sort: None, keys: None, window: None, scale: None, span: None, columns: None };
     for line in content.lines() {
         let trimmed = line.trim();
         let mut parts = trimmed.splitn(2, |c: char| c.is_whitespace() || c == '=');
@@ -349,7 +357,8 @@ fn read_defaults_file(path: &std::path::Path) -> DefaultsFileData {
             "--sort"    => { d.sort    = Some(val); }
             "--keys"    => { d.keys    = Some(val); }
             "--window"  => { d.window  = Some(val); }
-            "--max-range" => { d.scale = val.trim().parse().ok(); }
+            "--max-range" => { d.scale = crate::ui::dialogs::parse_scale_input(&val); }
+            "--span"    => { d.span = crate::cli::parse_duration_ms(val.trim()).ok().map(|ms| ms / 1000); }
             "--columns" => { d.columns = Some(val); }
             _ => {}
         }
@@ -366,6 +375,7 @@ fn write_defaults_file(
     keys:        bool,
     window:      u64,
     scale:       Option<f64>,
+    span:        Option<u64>,
     cols:        &str,
     save_view:   Option<bool>,
     save_theme:  Option<bool>,
@@ -373,10 +383,13 @@ fn write_defaults_file(
     save_keys:   Option<bool>,
     save_window: Option<bool>,
     save_scale:  Option<bool>,
+    save_span:   Option<bool>,
     save_cols:   Option<bool>,
 ) -> Result<(), String> {
-    // --max-range has no "auto" value: saving auto means taking the key out.
+    // Auto is the default for --max-range and --span: saving it means taking the key out.
     let save_scale = if save_scale == Some(true) && scale.is_none() { Some(false) } else { save_scale };
+    let save_span  = if save_span == Some(true) && span.is_none() { Some(false) } else { save_span };
+    let span_line  = |v: u64| format!("--span={}", crate::cli::format_window_hms(v));
     let scale_line = |v: f64| format!("--max-range={}", if v.fract() == 0.0 { format!("{:.0}", v) } else { v.to_string() });
     // Some(true) = write current value, None = leave unchanged, Some(false) = delete key
     let existing = if path.exists() {
@@ -393,6 +406,7 @@ fn write_defaults_file(
     let mut keys_written   = false;
     let mut window_written = false;
     let mut scale_written  = false;
+    let mut span_written   = false;
     let mut cols_written   = false;
 
     for ln in existing.lines() {
@@ -417,6 +431,7 @@ fn write_defaults_file(
             "--keys"    => handle_key!(save_keys,   keys_written,   format!("--keys={}", keys)),
             "--window"  => handle_key!(save_window, window_written, format!("--window={}", crate::cli::format_window_hms(window))),
             "--max-range" => handle_key!(save_scale, scale_written, scale_line(scale.unwrap_or(0.0))),
+            "--span"    => handle_key!(save_span,   span_written,   span_line(span.unwrap_or(0))),
             "--columns" => handle_key!(save_cols,   cols_written,   format!("--columns={}", cols)),
             _ => { new_lines.push(ln.to_string()); }
         }
@@ -428,6 +443,7 @@ fn write_defaults_file(
     if save_keys   == Some(true) && !keys_written   { new_lines.push(format!("--keys={}", keys)); }
     if save_window == Some(true) && !window_written { new_lines.push(format!("--window={}", crate::cli::format_window_hms(window))); }
     if save_scale  == Some(true) && !scale_written  { if let Some(v) = scale { new_lines.push(scale_line(v)); } }
+    if save_span   == Some(true) && !span_written   { if let Some(v) = span { new_lines.push(span_line(v)); } }
     if save_cols   == Some(true) && !cols_written   { new_lines.push(format!("--columns={}", cols)); }
 
     if let Some(parent) = path.parent() {
@@ -465,6 +481,7 @@ fn make_save_defaults_dialog(
     show_col_keys: bool,
     window_secs:   u64,
     max_range:     Option<f64>,
+    span_secs:     Option<u64>,
     extra_stats:   &[crate::cli::ExtraStat],
 ) -> crate::ui::dialogs::DialogMode {
     let config_path = writable_config_path();
@@ -508,11 +525,13 @@ fn make_save_defaults_dialog(
         save_keys:      None,
         save_window:    None,
         save_scale:     None,
+        save_span:      None,
         save_cols:      None,
         cursor:         if has_view { 0 } else { 1 },
         keys_current:   show_col_keys,
         window_current: window_secs,
         scale_current:  max_range,
+        span_current:   span_secs,
         cols_delta,
         cols_cli,
         file_view:      f.view,
@@ -521,10 +540,12 @@ fn make_save_defaults_dialog(
         file_keys:      f.keys,
         file_window:    f.window,
         file_scale:     f.scale,
+        file_span:      f.span,
         file_cols:      f.columns,
     }
 }
 
+#[expect(clippy::too_many_lines)]
 pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Result<(), Box<dyn std::error::Error>> {
     // Expand any IP range (`192.168.1.1-20`) or CIDR (`192.168.1.0/24`) target specs
     // into their individual hosts before anything else looks at args.targets.
@@ -598,20 +619,10 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     let is_multi = target_count > 1;
     let stagger_ms = if !is_multi { 0 } else { (args.interval / target_count as u64).min(100) };
 
-    let mut effective:   Vec<(PingMode, u16)>                  = Vec::with_capacity(target_count);
+    // Per-slot probe config and display state, index-aligned.
+    let mut targets:     Vec<TargetConfig>                     = Vec::with_capacity(target_count);
     let mut mode_labels: Vec<String>                           = Vec::with_capacity(target_count);
     let mut states:      Vec<TargetState>                      = Vec::with_capacity(target_count);
-    let mut ip_arcs:     Vec<Arc<Mutex<std::net::IpAddr>>>     = Vec::with_capacity(target_count);
-    // Hostname per slot for periodic DNS re-resolution (None for IP literals or unresolved).
-    let mut hostnames:   Vec<Option<String>>                   = Vec::with_capacity(target_count);
-    // Per-target effective interval/timeout/resolve_interval (from inline overrides or global).
-    let mut target_intervals:         Vec<u64>          = Vec::with_capacity(target_count);
-    let mut target_timeouts:          Vec<f64>          = Vec::with_capacity(target_count);
-    let mut target_resolve_intervals: Vec<u64>          = Vec::with_capacity(target_count);
-    let mut http_path_arcs:           Vec<Arc<String>>  = Vec::with_capacity(target_count);
-    let mut exec_cmd_arcs:            Vec<Arc<String>>  = Vec::with_capacity(target_count);
-    // Per-target (prefer_v4, prefer_v6) from the ip= override or the global -4/-6.
-    let mut target_ip_prefs:          Vec<(bool, bool)> = Vec::with_capacity(target_count);
 
     // Targets removed at runtime - kept for the end-of-session summary.
     let deleted_states:      Vec<TargetState> = Vec::new();
@@ -680,26 +691,27 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     // Allocate a task id and cancel channel, spawn the probe task for `slot`,
     // and register both in the bookkeeping maps.
     macro_rules! start_probe {
-        ($slot:expr, $mode:expr, $port:expr, $start_delay:expr) => {{
+        ($slot:expr, $start_delay:expr) => {{
             let slot = $slot;
+            let cfg  = &targets[slot];
             let tid  = next_task_id;
             next_task_id += 1;
             let (per_cancel_tx, per_cancel_rx) = watch::channel(false);
             spawn_probe_task(crate::probe::ProbeTask {
                 task_id:     tid,
-                ip_shared:   ip_arcs[slot].clone(),
-                interval:    target_intervals[slot],
-                timeout:     target_timeouts[slot],
-                mode:        $mode,
-                port:        $port,
+                ip_shared:   cfg.ip.clone(),
+                interval:    cfg.interval,
+                timeout:     cfg.timeout,
+                mode:        cfg.mode.clone(),
+                port:        cfg.port,
                 icmp4:       icmp4_arc.clone(),
                 icmp6:       icmp6_arc.clone(),
                 bind_ip,
-                hostname:    hostnames[slot].as_ref().map(|h| Arc::new(h.clone())),
+                hostname:    cfg.hostname.as_ref().map(|h| Arc::new(h.clone())),
                 dns_query:   dns_query_arc.clone(),
                 tls_config:  tls_config_arc.clone(),
-                http_path:   http_path_arcs[slot].clone(),
-                exec_cmd:    exec_cmd_arcs[slot].clone(),
+                http_path:   cfg.http_path.clone(),
+                exec_cmd:    cfg.exec_cmd.clone(),
                 tx:          probe_tx.clone(),
                 start_tx:    start_tx.clone(),
                 cancel:      per_cancel_rx,
@@ -730,22 +742,25 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
             let mut s = TargetState::new(dt.label.clone());
             s.host       = dt.addr.clone();
             s.current_ip = dt.addr.parse().ok();
-            effective.push((PingMode::Icmp, 0));
             mode_labels.push(dt.mode_tag.to_string());
-            ip_arcs.push(Arc::new(Mutex::new(s.current_ip.unwrap_or(placeholder_ip))));
-            hostnames.push(None);
-            target_intervals.push(args.interval);
-            target_timeouts.push(args.timeout);
-            target_resolve_intervals.push(0);
-            target_ip_prefs.push((false, false));
-            http_path_arcs.push(Arc::new(String::new()));
-            exec_cmd_arcs.push(Arc::new(String::new()));
+            targets.push(TargetConfig {
+                mode:             PingMode::Icmp,
+                port:             0,
+                ip:               Arc::new(Mutex::new(s.current_ip.unwrap_or(placeholder_ip))),
+                hostname:         None,
+                interval:         args.interval,
+                timeout:          args.timeout,
+                resolve_interval: 0,
+                ip_prefs:         (false, false),
+                http_path:        Arc::new(String::new()),
+                exec_cmd:         Arc::new(String::new()),
+            });
 
             let tid = next_task_id;
             next_task_id += 1;
             let (per_cancel_tx, per_cancel_rx) = watch::channel(false);
             spawn_demo_task(
-                tid, dt.profile, dt.script, target_intervals[slot],
+                tid, dt.profile, dt.script, targets[slot].interval,
                 probe_tx.clone(), start_tx.clone(), per_cancel_rx,
                 Duration::from_millis(stagger_ms * slot as u64),
                 args.count, probe_deadline,
@@ -800,19 +815,22 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
         s.current_ip   = Some(rt.ip);
         s.custom_label = rt.label_is_custom;
         if eff_mode == PingMode::Exec { s.exec_cmd = exec_cmd_str.clone(); }
-        effective.push((eff_mode.clone(), eff_port));
         mode_labels.push(mode_label);
-        ip_arcs.push(Arc::new(Mutex::new(rt.ip)));
-        hostnames.push(rt.hostname.clone());
         states.push(s);
-        target_intervals.push(eff_interval(rt.interval, args.interval));
-        target_timeouts.push(eff_timeout(rt.timeout, args.timeout));
-        target_resolve_intervals.push(eff_resolve(args.no_dns_refresh, rt.resolve_interval, args.resolve_interval));
-        target_ip_prefs.push(ip_prefs(rt.ip_version, &args));
-        http_path_arcs.push(Arc::new(rt.http_path.unwrap_or_else(|| args.http_path.clone())));
-        exec_cmd_arcs.push(Arc::new(exec_cmd_str));
+        targets.push(TargetConfig {
+            mode:             eff_mode,
+            port:             eff_port,
+            ip:               Arc::new(Mutex::new(rt.ip)),
+            hostname:         rt.hostname.clone(),
+            interval:         eff_interval(rt.interval, args.interval),
+            timeout:          eff_timeout(rt.timeout, args.timeout),
+            resolve_interval: eff_resolve(args.no_dns_refresh, rt.resolve_interval, args.resolve_interval),
+            ip_prefs:         ip_prefs(rt.ip_version, &args),
+            http_path:        Arc::new(rt.http_path.unwrap_or_else(|| args.http_path.clone())),
+            exec_cmd:         Arc::new(exec_cmd_str),
+        });
 
-        start_probe!(0, eff_mode.clone(), eff_port, Duration::from_millis(0));
+        start_probe!(0, Duration::from_millis(0));
     } else {
         // Multi-target: parse specs, create states.  IP-literal targets are ready immediately;
         // hostname targets are grouped so one DNS query is shared across all slots with the
@@ -832,12 +850,6 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                     host
                 ).into());
             }
-            target_intervals.push(eff_interval(parsed.overrides.interval, args.interval));
-            target_timeouts.push(eff_timeout(parsed.overrides.timeout, args.timeout));
-            target_resolve_intervals.push(eff_resolve(args.no_dns_refresh, parsed.overrides.resolve_interval, args.resolve_interval));
-            target_ip_prefs.push(ip_prefs(parsed.overrides.ip_version, &args));
-            http_path_arcs.push(Arc::new(http_path_str));
-            exec_cmd_arcs.push(Arc::new(exec_cmd_str.clone()));
             let eff_mode = mode;
             let eff_port = port;
             let mode_label = mode_label_str(&eff_mode, eff_port, &args);
@@ -847,10 +859,10 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
             s.host         = host.to_string();
             s.custom_label = label_override.is_some();
             if eff_mode == PingMode::Exec { s.exec_cmd = exec_cmd_str.clone(); }
-            effective.push((eff_mode.clone(), eff_port));
             mode_labels.push(mode_label);
 
-            if input_is_ip || eff_mode == PingMode::Exec {
+            let ready_now = input_is_ip || eff_mode == PingMode::Exec;
+            let (ip, hostname) = if ready_now {
                 // IP literal or exec target - no DNS needed; start probe task immediately.
                 let ip: std::net::IpAddr = if input_is_ip {
                     host.parse().unwrap()
@@ -858,25 +870,30 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                     placeholder_ip
                 };
                 s.current_ip = Some(ip);
-                ip_arcs.push(Arc::new(Mutex::new(ip)));
                 // For exec targets the host string is a label, not a real hostname,
                 // but we still pass it so VLAT_HOST is set in the child environment.
-                let hostname_for_probe = if eff_mode == PingMode::Exec && !input_is_ip {
-                    Some(host.to_string())
-                } else {
-                    None
-                };
-                hostnames.push(hostname_for_probe.clone());
-                states.push(s);
-
-                start_probe!(slot, eff_mode.clone(), eff_port,
-                             Duration::from_millis(stagger_ms * slot as u64));
+                let hostname = (eff_mode == PingMode::Exec && !input_is_ip).then(|| host.to_string());
+                (ip, hostname)
             } else {
                 // Hostname - defer until DNS resolves (grouped with peers sharing the same name).
                 s.resolving = true;
-                ip_arcs.push(Arc::new(Mutex::new(placeholder_ip)));
-                hostnames.push(Some(host.to_string()));
-                states.push(s);
+                (placeholder_ip, Some(host.to_string()))
+            };
+            states.push(s);
+            targets.push(TargetConfig {
+                mode:             eff_mode,
+                port:             eff_port,
+                ip:               Arc::new(Mutex::new(ip)),
+                hostname,
+                interval:         eff_interval(parsed.overrides.interval, args.interval),
+                timeout:          eff_timeout(parsed.overrides.timeout, args.timeout),
+                resolve_interval: eff_resolve(args.no_dns_refresh, parsed.overrides.resolve_interval, args.resolve_interval),
+                ip_prefs:         ip_prefs(parsed.overrides.ip_version, &args),
+                http_path:        Arc::new(http_path_str),
+                exec_cmd:         Arc::new(exec_cmd_str),
+            });
+            if ready_now {
+                start_probe!(slot, Duration::from_millis(stagger_ms * slot as u64));
             }
         }
 
@@ -884,10 +901,10 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
         // per group - the family is part of the key so ip=4 and ip=6 copies of the same
         // name each get their own address.
         let mut hostname_groups: HashMap<(String, (bool, bool)), Vec<usize>> = HashMap::new();
-        for (slot, hostname) in hostnames.iter().enumerate() {
-            if effective[slot].0 == PingMode::Exec { continue; }
-            if let Some(h) = hostname {
-                hostname_groups.entry((h.clone(), target_ip_prefs[slot])).or_default().push(slot);
+        for (slot, cfg) in targets.iter().enumerate() {
+            if !cfg.uses_dns() { continue; }
+            if let Some(ref h) = cfg.hostname {
+                hostname_groups.entry((h.clone(), cfg.ip_prefs)).or_default().push(slot);
             }
         }
         for ((host_str, (prefer_v4, prefer_v6)), slots) in hostname_groups {
@@ -908,7 +925,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     }
     // Keep probe_tx alive so rx.recv() only returns None on cancel, not on task exit.
 
-    let has_exec_targets = effective.iter().any(|(m, _)| *m == PingMode::Exec);
+    let has_exec_targets = targets.iter().any(|t| t.mode == PingMode::Exec);
     if has_exec_targets && is_elevated() && !args.allow_elevated_exec {
         eprintln!("error: exec probes cannot run with elevated privileges (running as root or with CAP_NET_RAW).");
         eprintln!("       Shell commands from your config would execute with those privileges.");
@@ -992,47 +1009,9 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     terminal::enable_raw_mode()?;
     flush_console_input();
     let (term_w, term_h) = term_size();
-    let mut worm_state: Option<WormState> = if args.worm {
-        let nw_cell_w = (term_w / 80).clamp(1, 4);
-        Some(WormState::with_metric(target_count, term_w / nw_cell_w, term_h, args.worm_metric.to_axis_metric()))
-    } else {
-        None
-    };
-    let mut radar_state: Option<RadarState> = if args.radar {
-        Some(RadarState::with_metric(target_count, args.radar_metric.to_axis_metric()))
-    } else {
-        None
-    };
-    let mut ekg_state: Option<EkgState> = if args.ekg {
-        Some(EkgState::new(target_count))
-    } else {
-        None
-    };
-    let mut bars_state: Option<BarsState> = if args.bars {
-        Some(BarsState::new(target_count))
-    } else {
-        None
-    };
-    let mut cards_state: Option<CardsState> = if args.cards {
-        Some(CardsState::new(target_count))
-    } else {
-        None
-    };
-    let mut pong_state: Option<PongState> = if args.pong {
-        Some(PongState::new(target_count, term_w, pong_left_margin(&states)))
-    } else {
-        None
-    };
-    let mut bubble_state: Option<BubbleState> = if args.bubble {
-        Some(BubbleState::new(target_count, term_w, term_h))
-    } else {
-        None
-    };
-    let mut scatter_state: Option<ScatterState> = if args.scatter {
-        Some(ScatterState::with_axes(args.scatter_x.to_axis_metric(), args.scatter_y.to_axis_metric()))
-    } else {
-        None
-    };
+    // The active screensaver view (worm, radar, ...), if any - see `screensaver`.
+    let mut saver: Option<Screensaver> = Screensaver::view_from_args(&args)
+        .and_then(|v| Screensaver::new(v, &states, &args, (term_w, term_h)));
     if args.view == ViewMode::List { args.list = true; }
     if args.view == ViewMode::Single {
         if target_count == 1 { args.single = true; } else { args.single = false; args.list = true; }
@@ -1134,18 +1113,12 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     // re-create the single view they activate.
     macro_rules! close_all_views {
         () => {
-            // The enter_* macro that invoked this immediately re-creates one of
-            // these states, making that particular `None` a dead store.
+            // An enter_* macro that invokes this may immediately re-create the
+            // screensaver, making the `None` a dead store.
             #[allow(unused_assignments)]
             {
-            worm_state    = None; args.worm    = false;
-            radar_state   = None; args.radar   = false;
-            ekg_state     = None; args.ekg     = false;
-            bars_state    = None; args.bars    = false;
-            cards_state   = None; args.cards   = false;
-            pong_state    = None; args.pong    = false;
-            bubble_state  = None; args.bubble  = false;
-            scatter_state = None; args.scatter = false;
+            saver = None;
+            Screensaver::sync_flags(None, &mut args);
             args.list     = false;
             args.single   = false;
             }
@@ -1182,17 +1155,16 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     }
 
     // Enter a fullscreen screensaver view (worm/radar/ekg/bars/cards/bubble/scatter/pong):
-    // clear all views, then activate $state with the value of $new.
+    // clear all views, then activate a fresh state for it.
     // Switching from one screensaver to another skips the terminal.clear() -
     // screensavers repaint the whole frame, so clearing would only flicker.
     macro_rules! enter_screensaver {
-        ($variant:ident, $state:ident, $flag:ident, $new:expr) => {
-            fullscreen_view = FullscreenView::$variant;
+        ($variant:ident) => {
+            let new_view = FullscreenView::$variant;
+            fullscreen_view = new_view;
             used_other_view = true;
-            let from_other_screensaver = in_alternate_screen && $state.is_none()
-                && (worm_state.is_some() || radar_state.is_some() || ekg_state.is_some()
-                    || bars_state.is_some() || cards_state.is_some() || bubble_state.is_some()
-                    || scatter_state.is_some() || pong_state.is_some());
+            let from_other_screensaver = in_alternate_screen
+                && saver.as_ref().is_some_and(|s| s.view() != new_view);
             fullscreen_target = None;
             fullscreen_all    = false;
             args.fullscreen   = false;
@@ -1202,58 +1174,19 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
             } else if !from_other_screensaver {
                 terminal.clear()?;
             }
-            $state = Some($new);
-            args.$flag = true;
+            saver = Screensaver::new(new_view, &states, &args, term_size());
+            Screensaver::sync_flags(saver.as_ref(), &mut args);
         };
     }
 
-    macro_rules! enter_worm {
-        () => {
-            enter_screensaver!(Worm, worm_state, worm, {
-                let (w, h) = term_size();
-                let cell_w = (w / 80).clamp(1, 4);
-                WormState::with_metric(states.len(), w / cell_w, h, args.worm_metric.to_axis_metric())
-            });
-        };
-    }
-
-    macro_rules! enter_radar {
-        () => { enter_screensaver!(Radar, radar_state, radar, RadarState::with_metric(states.len(), args.radar_metric.to_axis_metric())); };
-    }
-
-    macro_rules! enter_ekg {
-        () => { enter_screensaver!(Ekg, ekg_state, ekg, EkgState::new(states.len())); };
-    }
-
-    macro_rules! enter_bars {
-        () => { enter_screensaver!(Bars, bars_state, bars, BarsState::new(states.len())); };
-    }
-
-    macro_rules! enter_cards {
-        () => { enter_screensaver!(Cards, cards_state, cards, CardsState::new(states.len())); };
-    }
-
-    macro_rules! enter_bubble {
-        () => {
-            enter_screensaver!(Bubble, bubble_state, bubble, {
-                let (w, h) = term_size();
-                BubbleState::new(states.len(), w, h)
-            });
-        };
-    }
-
-    macro_rules! enter_scatter {
-        () => { enter_screensaver!(Scatter, scatter_state, scatter, ScatterState::with_axes(args.scatter_x.to_axis_metric(), args.scatter_y.to_axis_metric())); };
-    }
-
-    macro_rules! enter_pong {
-        () => {
-            enter_screensaver!(Pong, pong_state, pong, {
-                let (w, _h) = term_size();
-                PongState::new(states.len(), w, pong_left_margin(&states))
-            });
-        };
-    }
+    macro_rules! enter_worm    { () => { enter_screensaver!(Worm);    }; }
+    macro_rules! enter_radar   { () => { enter_screensaver!(Radar);   }; }
+    macro_rules! enter_ekg     { () => { enter_screensaver!(Ekg);     }; }
+    macro_rules! enter_bars    { () => { enter_screensaver!(Bars);    }; }
+    macro_rules! enter_cards   { () => { enter_screensaver!(Cards);   }; }
+    macro_rules! enter_bubble  { () => { enter_screensaver!(Bubble);  }; }
+    macro_rules! enter_scatter { () => { enter_screensaver!(Scatter); }; }
+    macro_rules! enter_pong    { () => { enter_screensaver!(Pong);    }; }
 
     // Switch the terminal to all-targets fullscreen.
     // Uses the alternate screen so the previous inline view is restored on exit.
@@ -1391,10 +1324,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     // graph_history must hold enough samples to back the full --span display.
     // --window governs rolling stats; --span governs graph display; memory is
     // bounded by whichever is larger (--span is capped at 24h by the parser).
-    // When window=0 (lifetime) use 300s as the effective graph backing window.
-    let effective_window  = if args.window == 0 { 300 } else { args.window };
-    let window_entries    = ((effective_window * 1000) / args.graph_interval.max(1) + 1) as usize;
-    let mut graph_max_entries = window_entries.max(args.graph_span_cols());
+    let mut graph_max_entries = args.graph_history_cap();
     let mut graph_ticker = time::interval(Duration::from_millis(args.graph_interval));
     let mut stats_ticker = time::interval(Duration::from_secs(60));
     stats_ticker.tick().await;
@@ -1411,32 +1341,23 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     let mut session_re_resolves:    u64 = 0;
     let mut session_ui_updates:     u64 = 0;
     let mut states_snapshot   = states.clone();
-    let mut worm_snapshot     = worm_state.clone();
-    let mut radar_snapshot    = radar_state.clone();
-    let mut ekg_snapshot      = ekg_state.clone();
-    let mut bars_snapshot     = bars_state.clone();
-    let mut cards_snapshot    = cards_state.clone();
-    let mut pong_snapshot     = pong_state.clone();
-    let mut bubble_snapshot   = bubble_state.clone();
-    let mut scatter_snapshot  = scatter_state.clone();
+    let mut saver_snapshot    = saver.clone();
 
     macro_rules! fire_due_resolves {
         ($force:expr) => {{
             let now = std::time::Instant::now();
             // Group slots by hostname and address family so each unique pair gets one DNS query.
             let mut hostname_groups: HashMap<(String, (bool, bool)), Vec<usize>> = HashMap::new();
-            for i in 0..hostnames.len() {
-                if effective[i].0 == PingMode::Exec { continue; }
-                let Some(ref host) = hostnames[i] else { continue };
-                let ri = target_resolve_intervals.get(i).copied().unwrap_or(0);
-                if ri == 0 { continue; }
-                hostname_groups.entry((host.clone(), target_ip_prefs[i])).or_default().push(i);
+            for (i, cfg) in targets.iter().enumerate() {
+                if !cfg.uses_dns() || cfg.resolve_interval == 0 { continue; }
+                let Some(ref host) = cfg.hostname else { continue };
+                hostname_groups.entry((host.clone(), cfg.ip_prefs)).or_default().push(i);
             }
             for ((host, (prefer_v4, prefer_v6)), indices) in hostname_groups {
                 // Fire if forced or any slot in the group is past its resolve interval.
                 let any_due = $force || indices.iter().any(|&i| {
                     if states[i].resolving { return false; }
-                    let eff_interval = if never_resolved[i] { 5 } else { target_resolve_intervals[i] };
+                    let eff_interval = if never_resolved[i] { 5 } else { targets[i].resolve_interval };
                     now.duration_since(resolve_last[i]).as_secs() >= eff_interval
                 });
                 if !any_due { continue; }
@@ -1477,14 +1398,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     save_summary_json!();
 
     let mut key_stream = EventStream::new();
-    let mut last_drawn_scale:      f64             = 0.0;
-    let mut suppress_scale_anim:   bool            = false;
-    // Set when the 'y' scale picker changes --max-range: the next scale
-    // animation goes to the new scale with no shrink hold - that hold only
-    // exists to keep auto-scaling from wobbling.  Like any other scale change it
-    // waits for an in-flight animation to finish first.
-    let mut scale_user_changed:    bool            = false;
-    let mut scale_decrease_since:  Option<Instant> = None;
+    // The shared chart scale and its one-at-a-time animation schedule.
+    let mut scale = scale::ScaleController::new();
     let mut col_widths_stabilizer = ColWidthsStabilizer::new();
 
     // ── centralized frame scheduling ─────────────────────────────────────────
@@ -1500,10 +1415,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     // whenever this holds; the 1 Hz ticker only requests frames when it doesn't.
     macro_rules! fast_mode_active {
         () => {
-            worm_state.is_some()
-                || radar_state.is_some()
-                || ekg_state.is_some() || bars_state.is_some() || cards_state.is_some()
-                || pong_state.is_some() || bubble_state.is_some() || scatter_state.is_some()
+            saver.is_some()
                 || !matches!(dialog, DialogMode::None)
                 || fullscreen_logo.is_active()
                 || states.iter().any(|s| s.graph_anim_start.is_some())
@@ -1528,19 +1440,39 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
         }};
     }
 
+    // Open the 'x' time-axis picker (graph view only).
+    macro_rules! open_span_picker {
+        () => {{
+            if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
+                ensure_dialog_space!(crate::ui::dialogs::SPAN_PICKER_H);
+            }
+            dialog = DialogMode::SpanPicker(crate::ui::dialogs::SpanPicker::new(
+                args.span, args.auto_span_secs(), args.max_span_secs(), args.window == 0,
+            ));
+        }};
+    }
+
+    // Open the 'w' stats-window picker.
+    macro_rules! open_window_picker {
+        () => {{
+            if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
+                ensure_dialog_space!(crate::ui::dialogs::WINDOW_PICKER_H);
+            }
+            dialog = DialogMode::WindowPicker(crate::ui::dialogs::WindowPicker::new(args.window, args.span));
+        }};
+    }
+
     // Single source of truth for the chart scale: the scale draw_frame! last
     // settled on (the target of any in-flight animation, which is locked for
     // the animation's whole duration), so consecutive frames and all views
     // agree.  Before the first frame it falls back to the data-derived scale.
     macro_rules! current_scale {
         ($states:expr) => {{
-            if last_drawn_scale > 0.0 {
-                last_drawn_scale
-            } else {
+            scale.current_or(|| {
                 let global_p95 = $states.iter().filter(|s| !s.waiting)
                     .map(|s| s.win_p95()).fold(f64::MIN, f64::max);
                 compute_scale(&args, global_p95)
-            }
+            })
         }}
     }
 
@@ -1555,52 +1487,14 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     // dispatches to whichever view is active.
     macro_rules! draw_frame {
         () => {{
-            // While frozen the scale stays wherever it was (last_drawn_scale is
-            // only advanced on live frames).  Live: one scale transition at a
-            // time - a change needed while an animation is running waits for it
-            // to finish, then starts its own fresh animation.
+            // While frozen the scale stays wherever it was (the controller only
+            // advances on live frames).  See `scale` for the animation schedule.
             let shared_scale = if frozen {
                 current_scale!(&states_snapshot)
             } else {
                 let global_p95 = states.iter().filter(|st| !st.waiting)
                     .map(|st| st.win_p95()).fold(f64::MIN, f64::max);
-                let true_s = compute_scale(&args, global_p95);
-                if suppress_scale_anim {
-                    // Deliberate instant jump (stats window changed; resize_window
-                    // has already cleared every state's animation).
-                    last_drawn_scale     = true_s;
-                    suppress_scale_anim  = false;
-                    scale_user_changed   = false;
-                    scale_decrease_since = None;
-                } else {
-                    // The shrink-hold clock runs whether or not an animation is in
-                    // flight, so a long animation doesn't extend the hold.
-                    if last_drawn_scale > 0.0 && true_s < last_drawn_scale {
-                        scale_decrease_since.get_or_insert_with(Instant::now);
-                    } else {
-                        scale_decrease_since = None;
-                    }
-                    if !scale_anim_running(&states) {
-                        if last_drawn_scale <= 0.0 {
-                            last_drawn_scale = true_s; // first frame: nothing on screen to animate from
-                        } else {
-                            let hold_done = scale_decrease_since
-                                .is_some_and(|t| t.elapsed().as_secs_f64() >= SCALE_DECREASE_HOLD_SECS);
-                            let target = if true_s > last_drawn_scale || scale_user_changed || hold_done {
-                                true_s
-                            } else {
-                                last_drawn_scale
-                            };
-                            if target != last_drawn_scale {
-                                start_scale_anim(&mut states, last_drawn_scale, target);
-                                last_drawn_scale     = target;
-                                scale_decrease_since = None;
-                            }
-                        }
-                        scale_user_changed = false;
-                    }
-                }
-                last_drawn_scale
+                scale.update(&mut states, compute_scale(&args, global_p95), Instant::now())
             };
             let disp: &[TargetState] = if frozen { &states_snapshot[..] } else { &states[..] };
             let col_widths = col_widths_stabilizer.apply(compute_col_widths(disp, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval));
@@ -1622,43 +1516,15 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                 show_headers,
                 show_col_keys,
             };
-            // When frozen, draw from the freeze-time snapshot; otherwise the live state.
-            macro_rules! live_or_snap {
-                ($state:ident, $snap:ident, $as:ident) => {
-                    if frozen { $snap.$as() } else { None }.or($state.$as()).unwrap()
-                };
-            }
-            // Render one view frame; `logo` overlays the ambient cycling logo.
-            macro_rules! view_frame {
-                ($draw:ident, $vs:expr) => {
-                    terminal.draw(|f| { $draw(f, disp, $vs, &ctx); })?
-                };
-                ($draw:ident, $vs:expr, logo) => {
-                    terminal.draw(|f| {
-                        $draw(f, disp, $vs, &ctx);
-                        render_ambient_logo(f, disp.len(), show_headers, &fullscreen_logo, &args);
-                    })?
-                };
-            }
             // NB: this is an *expression* - each arm yields the CompletedFrame from
             // terminal.draw() so the final exit frame can be snapshotted (see capture_frame
-            // below).
-            let __completed = if worm_state.is_some() {
-                view_frame!(draw_worm, live_or_snap!(worm_state, worm_snapshot, as_ref), logo)
-            } else if radar_state.is_some() {
-                view_frame!(draw_radar, live_or_snap!(radar_state, radar_snapshot, as_ref), logo)
-            } else if ekg_state.is_some() {
-                view_frame!(draw_ekg, live_or_snap!(ekg_state, ekg_snapshot, as_mut), logo)
-            } else if bars_state.is_some() {
-                view_frame!(draw_bars, live_or_snap!(bars_state, bars_snapshot, as_mut), logo)
-            } else if cards_state.is_some() {
-                view_frame!(draw_cards, live_or_snap!(cards_state, cards_snapshot, as_mut))
-            } else if pong_state.is_some() {
-                view_frame!(draw_pong, live_or_snap!(pong_state, pong_snapshot, as_mut), logo)
-            } else if bubble_state.is_some() {
-                view_frame!(draw_bubble, live_or_snap!(bubble_state, bubble_snapshot, as_ref), logo)
-            } else if scatter_state.is_some() {
-                view_frame!(draw_scatter, live_or_snap!(scatter_state, scatter_snapshot, as_ref), logo)
+            // below).  While frozen, screensavers draw from the freeze-time snapshot.
+            let __completed = if let Some(sv) = screensaver::for_display(&mut saver, &mut saver_snapshot, frozen) {
+                terminal.draw(|f| {
+                    if sv.draw(f, disp, &ctx) {
+                        render_ambient_logo(f, disp.len(), show_headers, &fullscreen_logo, &args);
+                    }
+                })?
             } else {
                 terminal.draw(|f| {
                     if fullscreen_all || (args.fullscreen && disp.len() > 1) {
@@ -1735,7 +1601,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                 let Some(Ok(event)) = key_event else { continue };
                 // On terminal resize, clear old content and redraw immediately.
                 if let Event::Resize(new_w, _) = event {
-                    if in_alternate_screen || worm_state.is_some() || radar_state.is_some() || ekg_state.is_some() || bars_state.is_some() || pong_state.is_some() || bubble_state.is_some() || scatter_state.is_some() {
+                    if in_alternate_screen || saver.is_some() {
                         let _ = terminal.clear();
                     } else {
                         // In inline mode, when the terminal gets narrower the old rendered
@@ -1785,17 +1651,16 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                 }
                 // FreezeNotice and SortNotice are auto-dismissing toasts; any key clears them
                 // so the keypress is handled normally by the None arm below.
-                if matches!(dialog, DialogMode::FreezeNotice { .. } | DialogMode::SortNotice { .. } | DialogMode::ThemeNotice { .. } | DialogMode::ViewNotice { .. }) {
+                if matches!(dialog, DialogMode::FreezeNotice { .. } | DialogMode::SortNotice { .. } | DialogMode::ThemeNotice { .. } | DialogMode::AxisNotice { .. } | DialogMode::ViewNotice { .. }) {
                     dialog = DialogMode::None;
                 }
                 // Shift-T cycles the theme from anywhere, dialogs included - same
                 // "handled here, before dialog routing" pattern as Ctrl-C above, so
                 // it works identically from every dialog. The only exclusion is text
-                // entry (filename / window-duration input), where 'T' must stay a
-                // literal character. Remapping to Null (rather than an early
+                // entry (the filename), where 'T' must stay a literal character. Remapping to Null (rather than an early
                 // continue) lets the normal draw/scheduler tail below still run.
                 let code = if code == KeyCode::Char('T')
-                    && !matches!(dialog, DialogMode::FilenameInput { .. } | DialogMode::WindowInput { .. })
+                    && !matches!(dialog, DialogMode::FilenameInput { .. })
                 {
                     let n = HELP_THEMES.len();
                     let ti = HELP_THEMES.iter().position(|&n2| n2 == args.theme.name).unwrap_or(0);
@@ -1861,38 +1726,20 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                 _ => {}
                             }
                         }
-                        DialogMode::WindowInput { input } => {
-                            match code {
-                                KeyCode::Esc | KeyCode::Char('q') => {
-                                    dialog = DialogMode::None;
+                        DialogMode::WindowPicker(picker) => {
+                            let out = picker.handle_key(code);
+                            // Only set on Enter: resizing throws samples away.
+                            if let Some(v) = out.set {
+                                args.window = v.unwrap_or(0);
+                                // The graph span can't outlast the new window.
+                                args.span = args.span.map(|s| s.min(args.max_span_secs()));
+                                graph_max_entries = args.graph_history_cap();
+                                for s in states.iter_mut() {
+                                    s.resize_window(args.window, graph_max_entries);
                                 }
-                                KeyCode::Enter => {
-                                    let raw = input.trim().to_string();
-                                    let new_secs = if raw.is_empty() {
-                                        Some(if args.window == 0 { crate::constants::DEFAULT_WINDOW_SECS } else { 0 })
-                                    } else {
-                                        crate::cli::parse_window_input_secs(&raw).filter(|&s| {
-                                            s == 0 || s >= crate::constants::WINDOW_MIN_SECS
-                                        })
-                                    };
-                                    if let Some(secs) = new_secs {
-                                        args.window = secs;
-                                        let effective = if args.window == 0 { 300 } else { args.window };
-                                        let we = ((effective * 1000) / args.graph_interval.max(1) + 1) as usize;
-                                        graph_max_entries = we.max(args.graph_span_cols());
-                                        for s in states.iter_mut() {
-                                            s.resize_window(secs, graph_max_entries);
-                                        }
-                                        suppress_scale_anim = true;
-                                    }
-                                    dialog = DialogMode::None;
-                                }
-                                KeyCode::Backspace => { input.pop(); }
-                                KeyCode::Char(ch) if !mods.contains(KeyModifiers::CONTROL) => {
-                                    input.push(ch);
-                                }
-                                _ => {}
+                                scale.jump_next();
                             }
+                            if out.close { dialog = DialogMode::None; }
                         }
                         DialogMode::Help { dismiss_at, logo: _, cursor, sub_menu, collapsed, .. } => {
                             if let Some(ref mut sub) = sub_menu {
@@ -1987,13 +1834,15 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                 let has_headers = matches!(fullscreen_view, FullscreenView::Graph | FullscreenView::Worm | FullscreenView::Radar | FullscreenView::Ekg | FullscreenView::Bars | FullscreenView::Pong);
                                 let show_axis_menu = matches!(fullscreen_view, FullscreenView::Scatter | FullscreenView::Worm | FullscreenView::Radar);
                                 let show_scale = crate::ui::dialogs::view_uses_scale(view_cli_name(fullscreen_view));
-                                let items       = help_menu_items(sort_available, has_headers, show_axis_menu, show_scale);
+                                let show_span  = crate::ui::dialogs::view_uses_span(view_cli_name(fullscreen_view));
+                                let items       = help_menu_items(sort_available, has_headers, show_axis_menu, show_scale, show_span);
                                 let item_count  = items.len();
 
                                 // Hotkeys for items that only open a dialog: select the row and
                                 // reuse its Enter action so key and menu always behave the same.
                                 let hotkey_item = match code {
                                     KeyCode::Char('y') => Some(HelpItem::SetScale),
+                                    KeyCode::Char('x') => Some(HelpItem::SetSpan),
                                     KeyCode::Char('c') => Some(HelpItem::ToggleExtraStats),
                                     KeyCode::Char('a') => Some(HelpItem::AxisMenu),
                                     _ => None,
@@ -2055,7 +1904,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                                     }
                                                     dialog = DialogMode::StatColumnToggle {
                                                         cursor: 0,
-                                                        identity: identity_column_states(&args, &states, &mode_labels, &effective),
+                                                        identity: identity_column_states(&args, &states, &mode_labels, &targets),
                                                     };
                                                 }
                                                 HelpItem::Explain => {
@@ -2069,18 +1918,15 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                                     *sub_menu = Some(HelpSubMenu::View { cursor: view_idx(fullscreen_view) });
                                                 }
                                                 HelpItem::AxisMenu => {
-                                                    if let Some(nw) = worm_state.as_ref() {
-                                                        let cursor = AxisMetric::ALL.iter().position(|&m| m == nw.metric).unwrap_or(0);
-                                                        if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 6); }
-                                                        dialog = DialogMode::MetricPicker { cursor };
-                                                    } else if let Some(radar) = radar_state.as_ref() {
-                                                        let cursor = AxisMetric::ALL.iter().position(|&m| m == radar.metric).unwrap_or(0);
+                                                    if let Some(metric) = saver.as_ref().and_then(Screensaver::metric) {
+                                                        let cursor = AxisMetric::ALL.iter().position(|&m| m == metric).unwrap_or(0);
                                                         if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 6); }
                                                         dialog = DialogMode::MetricPicker { cursor };
                                                     } else {
-                                                        let axis_cursor = scatter_state.as_ref()
-                                                            .and_then(|sc| AxisMetric::ALL.iter().position(|&m| m == sc.x_axis))
-                                                            .unwrap_or(0);
+                                                        let axis_cursor = match &saver {
+                                                            Some(Screensaver::Scatter(sc)) => AxisMetric::ALL.iter().position(|&m| m == sc.x_axis),
+                                                            _ => None,
+                                                        }.unwrap_or(0);
                                                         if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 9); }
                                                         dialog = DialogMode::AxisPicker { cursor: axis_cursor, field: AxisField::X };
                                                     }
@@ -2090,12 +1936,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 }
                                                 HelpItem::SetScale => { open_scale_picker!(); }
-                                                HelpItem::SetWindow => {
-                                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                                        ensure_dialog_space!(dialog_rows);
-                                                    }
-                                                    dialog = DialogMode::WindowInput { input: String::new() };
-                                                }
+                                                HelpItem::SetSpan => { open_span_picker!(); }
+                                                HelpItem::SetWindow => { open_window_picker!(); }
                                                 HelpItem::SortMenu if sort_available => {
                                                     *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(&sort_mode) });
                                                 }
@@ -2109,15 +1951,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                                 HelpItem::FreezeToggle => {
                                                     frozen = !frozen;
                                                     if frozen {
-                                                        states_snapshot  = states.clone();
-                                                        worm_snapshot    = worm_state.clone();
-                                                        radar_snapshot   = radar_state.clone();
-                                                        ekg_snapshot     = ekg_state.clone();
-                                                        bars_snapshot    = bars_state.clone();
-                                                        cards_snapshot   = cards_state.clone();
-                                                        pong_snapshot    = pong_state.clone();
-                                                        bubble_snapshot  = bubble_state.clone();
-                                                        scatter_snapshot = scatter_state.clone();
+                                                        states_snapshot = states.clone();
+                                                        saver_snapshot  = saver.clone();
                                                     }
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 }
@@ -2139,7 +1974,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                                     if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
                                                         ensure_dialog_space!(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H);
                                                     }
-                                                    dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, &args.extra_stats);
+                                                    dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
                                                 }
                                                 HelpItem::ReResolve => {
                                                     if !args.no_dns_refresh { fire_due_resolves!(true); }
@@ -2177,7 +2012,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                         if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
                                             ensure_dialog_space!(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H);
                                         }
-                                        dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, &args.extra_stats);
+                                        dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
                                     }
                                     _ => {
                                         // Execute the action but keep help open; reset the timer.
@@ -2192,13 +2027,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                                 frozen = !frozen;
                                                 if frozen {
                                                     states_snapshot = states.clone();
-                                                    worm_snapshot   = worm_state.clone();
-                                                    radar_snapshot  = radar_state.clone();
-                                                    ekg_snapshot    = ekg_state.clone();
-                                                    bars_snapshot   = bars_state.clone();
-                                                    cards_snapshot  = cards_state.clone();
-                                                    pong_snapshot   = pong_state.clone();
-                                                    bubble_snapshot = bubble_state.clone();
+                                                    saver_snapshot  = saver.clone();
                                                 }
                                                 dialog = DialogMode::FreezeNotice {
                                                     dismiss_at: Instant::now() + Duration::from_secs(FREEZE_NOTICE_SECS),
@@ -2214,11 +2043,11 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                                 // Open sort sub-menu within help (feature 1)
                                                 *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(&sort_mode) });
                                             }
-                                            KeyCode::Char('i') if in_alternate_screen || worm_state.is_some() || radar_state.is_some() || ekg_state.is_some() || bars_state.is_some() || pong_state.is_some() || bubble_state.is_some() || scatter_state.is_some() => {
+                                            KeyCode::Char('i') if in_alternate_screen || saver.is_some() => {
                                                 show_headers = !show_headers;
                                             }
                                             KeyCode::Char('k') => { show_col_keys = !show_col_keys; }
-                                            KeyCode::Char('w') => { dialog = DialogMode::WindowInput { input: String::new() }; }
+                                            KeyCode::Char('w') => { open_window_picker!(); }
                                             KeyCode::Char('r') if !args.no_dns_refresh => { fire_due_resolves!(true); }
                                             KeyCode::Char('l') => {
                                                 if output_file.is_some() {
@@ -2259,8 +2088,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                         }
                         DialogMode::SaveDefaults { view_name, theme_name, sort_name, config_path,
                                                    save_view, save_theme, save_sort,
-                                                   save_keys, save_window, save_scale, save_cols,
-                                                   keys_current, window_current, scale_current, cols_cli,
+                                                   save_keys, save_window, save_scale, save_span, save_cols,
+                                                   keys_current, window_current, scale_current, span_current, cols_cli,
                                                    cursor, .. } => {
                             let vn = *view_name;
                             let tn = *theme_name;
@@ -2269,11 +2098,11 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                             match code {
                                 KeyCode::Up | KeyCode::Char('k') => {
                                     let min_c = if has_view { 0 } else { 1 };
-                                    let new_c = if *cursor <= min_c { 7 } else { *cursor - 1 };
-                                    *cursor = if new_c == 0 && !has_view { 7 } else { new_c };
+                                    let new_c = if *cursor <= min_c { 8 } else { *cursor - 1 };
+                                    *cursor = if new_c == 0 && !has_view { 8 } else { new_c };
                                 }
                                 KeyCode::Down | KeyCode::Char('j') => {
-                                    let new_c = (*cursor + 1) % 8;
+                                    let new_c = (*cursor + 1) % 9;
                                     *cursor = if new_c == 0 && !has_view { 1 } else { new_c };
                                 }
                                 KeyCode::Char(' ') | KeyCode::Enter => {
@@ -2287,8 +2116,9 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                         3             => { *save_keys   = cycle(*save_keys); }
                                         4             => { *save_window = cycle(*save_window); }
                                         5             => { *save_scale  = cycle(*save_scale); }
-                                        6             => { *save_cols   = cycle(*save_cols); }
-                                        7 => {
+                                        6             => { *save_span   = cycle(*save_span); }
+                                        7             => { *save_cols   = cycle(*save_cols); }
+                                        8 => {
                                             let sv = *save_view;
                                             let st = *save_theme;
                                             let ss = *save_sort;
@@ -2296,6 +2126,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                             let sw = *save_window;
                                             let sr = *save_scale;
                                             let rc = *scale_current;
+                                            let sx = *save_span;
+                                            let xc = *span_current;
                                             let sc = *save_cols;
                                             let kc = *keys_current;
                                             let wc = *window_current;
@@ -2303,8 +2135,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                             let cp = config_path.clone();
                                             let result = write_defaults_file(
                                                 &std::path::PathBuf::from(&cp),
-                                                vn, tn, sn, kc, wc, rc, &cc,
-                                                sv, st, ss, sk, sw, sr, sc,
+                                                vn, tn, sn, kc, wc, rc, xc, &cc,
+                                                sv, st, ss, sk, sw, sr, sx, sc,
                                             );
                                             dialog = match result {
                                                 Ok(()) => DialogMode::Warning {
@@ -2356,8 +2188,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                             2 => {
                                                 args.column_vis.port = Some(now_on);
                                                 // Port lives inside the mode-badge labels - rebuild them.
-                                                for (i, (m, p)) in effective.iter().enumerate() {
-                                                    mode_labels[i] = mode_label_str(m, *p, &args);
+                                                for (i, cfg) in targets.iter().enumerate() {
+                                                    mode_labels[i] = mode_label_str(&cfg.mode, cfg.port, &args);
                                                 }
                                             }
                                             3 => args.column_vis.addr    = Some(now_on),
@@ -2495,7 +2327,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                         }
                         DialogMode::AxisPicker { cursor, field } => {
                             let n = AxisMetric::ALL.len();
-                            if let Some(sc) = scatter_state.as_mut() {
+                            if let Some(sc) = saver.as_mut().and_then(Screensaver::scatter_mut) {
                                 match code {
                                     KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('a') => {
                                         dialog = DialogMode::None;
@@ -2526,15 +2358,25 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                             let out = picker.handle_key(code);
                             if let Some(v) = out.set {
                                 if args.max_range != v {
-                                    args.max_range     = v;
-                                    scale_user_changed = true;
+                                    args.max_range = v;
+                                    scale.user_changed();
                                 }
+                            }
+                            if out.close { dialog = DialogMode::None; }
+                        }
+                        DialogMode::SpanPicker(picker) => {
+                            let out = picker.handle_key(code);
+                            if let Some(v) = out.set {
+                                args.span = v;
+                                // Only ever grows here, so previewing a shorter
+                                // span never throws away samples.
+                                graph_max_entries = graph_max_entries.max(args.graph_history_cap());
                             }
                             if out.close { dialog = DialogMode::None; }
                         }
                         DialogMode::MetricPicker { cursor } => {
                             let n = AxisMetric::ALL.len();
-                            if worm_state.is_some() || radar_state.is_some() {
+                            if saver.as_ref().is_some_and(|s| s.metric().is_some()) {
                                 match code {
                                     KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('a') => {
                                         dialog = DialogMode::None;
@@ -2542,14 +2384,12 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                     KeyCode::Up | KeyCode::Char('k') => {
                                         *cursor = if *cursor == 0 { n - 1 } else { *cursor - 1 };
                                         let m = AxisMetric::ALL[*cursor];
-                                        if let Some(nw) = worm_state.as_mut() { nw.set_metric(m); }
-                                        else if let Some(radar) = radar_state.as_mut() { radar.set_metric(m); }
+                                        if let Some(s) = saver.as_mut() { s.set_metric(m); }
                                     }
                                     KeyCode::Down | KeyCode::Char('j') => {
                                         *cursor = (*cursor + 1) % n;
                                         let m = AxisMetric::ALL[*cursor];
-                                        if let Some(nw) = worm_state.as_mut() { nw.set_metric(m); }
-                                        else if let Some(radar) = radar_state.as_mut() { radar.set_metric(m); }
+                                        if let Some(s) = saver.as_mut() { s.set_metric(m); }
                                     }
                                     _ => {}
                                 }
@@ -2571,15 +2411,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                     frozen = !frozen;
                                     if !in_alternate_screen { ensure_dialog_space!(3); }
                                     if frozen {
-                                        states_snapshot  = states.clone();
-                                        worm_snapshot    = worm_state.clone();
-                                        radar_snapshot   = radar_state.clone();
-                                        ekg_snapshot     = ekg_state.clone();
-                                        bars_snapshot    = bars_state.clone();
-                                        cards_snapshot   = cards_state.clone();
-                                        pong_snapshot    = pong_state.clone();
-                                        bubble_snapshot  = bubble_state.clone();
-                                        scatter_snapshot = scatter_state.clone();
+                                        states_snapshot = states.clone();
+                                        saver_snapshot  = saver.clone();
                                     }
                                     dialog = DialogMode::FreezeNotice {
                                         dismiss_at: Instant::now() + Duration::from_secs(FREEZE_NOTICE_SECS),
@@ -2665,22 +2498,21 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                 KeyCode::Char('y') if crate::ui::dialogs::view_uses_scale(view_cli_name(fullscreen_view)) => {
                                     open_scale_picker!();
                                 }
-                                KeyCode::Char('a') if scatter_state.is_some() || worm_state.is_some() || radar_state.is_some() => {
-                                    if let Some(nw) = worm_state.as_ref() {
-                                        let cursor = AxisMetric::ALL.iter().position(|&m| m == nw.metric).unwrap_or(0);
+                                KeyCode::Char('x') if crate::ui::dialogs::view_uses_span(view_cli_name(fullscreen_view)) => {
+                                    open_span_picker!();
+                                }
+                                KeyCode::Char('a') if saver.as_ref().is_some_and(|s| s.metric().is_some() || matches!(s, Screensaver::Scatter(_))) => {
+                                    if let Some(metric) = saver.as_ref().and_then(Screensaver::metric) {
+                                        let cursor = AxisMetric::ALL.iter().position(|&m| m == metric).unwrap_or(0);
                                         if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 6); }
                                         dialog = DialogMode::MetricPicker { cursor };
-                                    } else if let Some(radar) = radar_state.as_ref() {
-                                        let cursor = AxisMetric::ALL.iter().position(|&m| m == radar.metric).unwrap_or(0);
-                                        if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 6); }
-                                        dialog = DialogMode::MetricPicker { cursor };
-                                    } else if let Some(sc) = scatter_state.as_ref() {
+                                    } else if let Some(Screensaver::Scatter(sc)) = saver.as_ref() {
                                         let cursor = AxisMetric::ALL.iter().position(|&m| m == sc.x_axis).unwrap_or(0);
                                         if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 9); }
                                         dialog = DialogMode::AxisPicker { cursor, field: AxisField::X };
                                     }
                                 }
-                                KeyCode::Char('i') if in_alternate_screen || worm_state.is_some() || radar_state.is_some() || ekg_state.is_some() || bars_state.is_some() || pong_state.is_some() || bubble_state.is_some() => {
+                                KeyCode::Char('i') if in_alternate_screen || saver.is_some() => {
                                     show_headers = !show_headers;
                                 }
                                 KeyCode::Char('c') => {
@@ -2689,7 +2521,26 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                     }
                                     dialog = DialogMode::StatColumnToggle {
                                         cursor: 0,
-                                        identity: identity_column_states(&args, &states, &mode_labels, &effective),
+                                        identity: identity_column_states(&args, &states, &mode_labels, &targets),
+                                    };
+                                }
+                                KeyCode::Up | KeyCode::Down if fullscreen_view == FullscreenView::Graph => {
+                                    let drawn = current_scale!(&states);
+                                    let (changed, notice) = crate::ui::dialogs::step_scale(&mut args, drawn, code == KeyCode::Up);
+                                    if changed { scale.user_changed(); }
+                                    dialog = DialogMode::AxisNotice {
+                                        dismiss_at: Instant::now() + Duration::from_secs(AXIS_NOTICE_SECS),
+                                        notice,
+                                    };
+                                }
+                                KeyCode::Left | KeyCode::Right if fullscreen_view == FullscreenView::Graph => {
+                                    // Older samples are on the left, so Left reaches further back.
+                                    let notice = crate::ui::dialogs::step_span(&mut args, code == KeyCode::Left);
+                                    // Only ever grows here, like the 'x' dialog.
+                                    graph_max_entries = graph_max_entries.max(args.graph_history_cap());
+                                    dialog = DialogMode::AxisNotice {
+                                        dismiss_at: Instant::now() + Duration::from_secs(AXIS_NOTICE_SECS),
+                                        notice,
                                     };
                                 }
                                 KeyCode::Up | KeyCode::Down if fullscreen_view == FullscreenView::Single && target_count == 1 => {
@@ -2743,12 +2594,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                         }
                                     }
                                 }
-                                KeyCode::Char('w') => {
-                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                        ensure_dialog_space!(dialog_rows);
-                                    }
-                                    dialog = DialogMode::WindowInput { input: String::new() };
-                                }
+                                KeyCode::Char('w') => { open_window_picker!(); }
                                 KeyCode::Char('r') if !args.no_dns_refresh => {
                                     fire_due_resolves!(true);
                                 }
@@ -2770,7 +2616,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                     if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
                                         ensure_dialog_space!(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H);
                                     }
-                                    dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, &args.extra_stats);
+                                    dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
                                 }
                                 KeyCode::Char('l') => {
                                     if output_file.is_some() {
@@ -2799,6 +2645,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                         DialogMode::FreezeNotice { .. } => {}
                         DialogMode::SortNotice { .. } => {}
                         DialogMode::ThemeNotice { .. } => {}
+                        DialogMode::AxisNotice { .. } => {}
                         DialogMode::ViewNotice { .. } => {}
                     }
                     // Every handled keypress repaints via the centralized scheduler -
@@ -2833,9 +2680,9 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                 if let Some(ref mut f) = output_file {
                     f.write_row(
                         &states[slot],
-                        hostnames[slot].as_deref(),
-                        effective[slot].1,
-                        &effective[slot].0,
+                        targets[slot].hostname.as_deref(),
+                        targets[slot].port,
+                        &targets[slot].mode,
                         msg.seq,
                         msg.dup,
                         msg.outcome,
@@ -2875,13 +2722,11 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                     states[slot].label = label.clone();
                                 }
                                 states[slot].current_ip = Some(ip);
-                                *ip_arcs[slot].lock().unwrap() = ip;
-                                hostnames[slot] = hostname.clone();
+                                *targets[slot].ip.lock().unwrap() = ip;
+                                targets[slot].hostname = hostname.clone();
 
                                 // Spawn probe task for this now-resolved slot.
-                                let (eff_mode, eff_port) = &effective[slot];
-                                start_probe!(slot, eff_mode.clone(), *eff_port,
-                                             Duration::from_millis(stagger_ms * slot as u64));
+                                start_probe!(slot, Duration::from_millis(stagger_ms * slot as u64));
                             }
                         }
                     }
@@ -2903,7 +2748,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                             let old_ip = states[i].current_ip;
                             if old_ip != Some(new_ip) {
                                 states[i].prev_ip        = old_ip;
-                                *ip_arcs[i].lock().unwrap() = new_ip;
+                                *targets[i].ip.lock().unwrap() = new_ip;
                                 states[i].current_ip     = Some(new_ip);
                                 if !states[i].custom_label {
                                     states[i].label = r.new_label.clone();
@@ -2915,7 +2760,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                 if let Some(old_ip) = old_ip {
                                     states[i].ip_changes += 1;
                                     states[i].ip_changed_at = Some(crate::time::Instant::now());
-                                    if let Some(ref host) = hostnames[i] {
+                                    if let Some(ref host) = targets[i].hostname {
                                         crate::logfile::write(&format!(
                                             "dns: '{}' changed from {} to {}", host, old_ip, new_ip
                                         ));
@@ -2924,13 +2769,12 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                     // First successful resolution after an initial failure -
                                     never_resolved[i] = false;
                                     // no probe task was ever spawned for this slot, so start one now.
-                                    let (eff_mode, eff_port) = &effective[i];
-                                    start_probe!(i, eff_mode.clone(), *eff_port, Duration::from_millis(0));
+                                    start_probe!(i, Duration::from_millis(0));
                                 }
                             }
                         } else {
                             // Re-resolution failed - restore the error so the UI shows it.
-                            if let Some(ref host) = hostnames[i] {
+                            if let Some(ref host) = targets[i].hostname {
                                 states[i].resolve_error = Some(format!("cannot resolve '{}'", host));
                                 crate::logfile::write(&format!("dns: re-resolve failed for '{}'", host));
                             }
@@ -2970,7 +2814,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                 // Advance fullscreen logo Waiting phase (1 Hz is enough resolution)
                 fullscreen_logo.tick();
                 // Auto-dismiss toast dialogs regardless of frozen state
-                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut dialog {
+                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::AxisNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut dialog {
                     if std::time::Instant::now() >= *dismiss_at {
                         dialog = DialogMode::None;
                     }
@@ -3022,7 +2866,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                         SortMode::Name => {
                             // Full stable sort by: mode type, then display name (label > hostname > IP).
                             let name_key = |slot: usize| -> (u8, String, u128) {
-                                let type_ord = match effective[slot].0 {
+                                let type_ord = match targets[slot].mode {
                                     PingMode::Icmp  => 0u8,
                                     PingMode::Udp   => 1,
                                     PingMode::Tcp   => 2,
@@ -3039,7 +2883,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                 };
                                 let display = if states[slot].custom_label {
                                     states[slot].label.to_lowercase()
-                                } else if let Some(ref h) = hostnames[slot] {
+                                } else if let Some(ref h) = targets[slot].hostname {
                                     h.to_lowercase()
                                 } else {
                                     String::new()
@@ -3150,7 +2994,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
             // countdowns, and the fast frame cadence while fast_mode_active! holds.
             _ = fast_ticker.tick(), if fast_mode_active!() => {
                 // Auto-dismiss toast dialogs regardless of frozen state
-                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut dialog {
+                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::AxisNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut dialog {
                     if std::time::Instant::now() >= *dismiss_at {
                         dialog = DialogMode::None;
                     }
@@ -3171,50 +3015,22 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                 // can't stay armed (and pin the fast cadence) in screensaver modes.
                 // The frame this tick requests (below) is what starts a scale
                 // change that was queued behind the animation that just ended.
-                if !frozen { tick_graph_anim(&mut states); }
+                if !frozen { scale::expire_graph_anims(&mut states, Instant::now()); }
 
                 // Advance whichever screensaver is active; rendering happens in
                 // draw_frame! below using the same animation-locked scale.
                 if !frozen {
-                    if let Some(ref mut nw) = worm_state {
-                        let global_max_metric = states.iter().filter(|s| !s.waiting)
-                            .map(|s| nw.metric.value(s, true)).fold(0.0f64, f64::max);
-                        let (w, h) = term_size();
-                        let nw_cell_w   = (w / 80).clamp(1, 4);
-                        let nw_n        = states.len() as u16;
-                        let nw_rpt      = show_headers as u16; // draw_worm: one header row per target
-                        let nw_keys_h   = 2 * crate::ui::col_keys_visible("worm", show_col_keys, show_headers) as u16;
-                        let nw_strip_h  = crate::ui::no_data::no_data_row_shown(&states, show_headers) as u16;
-                        let nw_snake_h  = h.saturating_sub(nw_n * nw_rpt + nw_keys_h + nw_strip_h);
-                        nw.step(&states, global_max_metric, w / nw_cell_w, nw_snake_h);
-                    } else if let Some(ref mut radar) = radar_state {
-                        radar.step(&states);
-                    } else if let Some(ref mut ekg) = ekg_state {
-                        let (pw, _) = term_size();
-                        ekg.push(&states, pw as usize * 2);
-                    } else if let Some(ref mut pong) = pong_state {
-                        let shared_scale = current_scale!(&states);
-                        let global_max_jitter = states.iter().filter(|s| !s.waiting)
-                            .map(|s| s.win_jitter_avg()).fold(0.0f64, f64::max);
-                        let (pw, ph) = term_size();
-                        let n = states.len() as u16;
-                        let one_row = pw >= 120;
-                        let rpt: u16 = if show_headers { if one_row { 1 } else { 2 } } else { 0 };
-                        let col_keys_rows: u16 = if crate::ui::col_keys_visible("pong", show_col_keys, show_headers) { 2 } else { 0 };
-                        let field_h = ph.saturating_sub(n * rpt + col_keys_rows);
-                        pong.step(&states, shared_scale, global_max_jitter, pw, field_h, pong_left_margin(&states));
-                    } else if let Some(ref mut bb) = bubble_state {
-                        let global_max_jitter = states.iter().filter(|s| !s.waiting)
-                            .map(|s| s.win_jitter_avg()).fold(0.0f64, f64::max);
-                        let (bw, bh) = term_size();
-                        let n = states.len() as u16;
-                        let rows_per_target: u16 = if show_headers { 1 } else { 0 };
-                        let col_keys_h: u16 = if crate::ui::col_keys_visible("bubble", show_col_keys, show_headers) { 2 } else { 0 };
-                        let strip_h: u16 = crate::ui::no_data::no_data_row_shown(&states, show_headers) as u16;
-                        let bubble_h = bh.saturating_sub(n * rows_per_target + col_keys_h + strip_h);
-                        bb.step(&states, global_max_jitter, bw, bubble_h, &sort_mode, args.is_window());
-                    } else if let Some(ref mut sc) = scatter_state {
-                        sc.step(&states, args.is_window());
+                    let shared_scale = current_scale!(&states);
+                    if let Some(sv) = saver.as_mut() {
+                        sv.step(&screensaver::StepCtx {
+                            states:        &states,
+                            args:          &args,
+                            term:          term_size(),
+                            show_headers,
+                            show_col_keys,
+                            shared_scale,
+                            sort_mode:     &sort_mode,
+                        });
                     }
                 }
 
@@ -3260,8 +3076,8 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     // in fullscreen views").  Routing through draw_frame! means new views are covered
     // automatically and can never regress this path again.
     //
-    // draw_frame! also updates animation bookkeeping (last_drawn_scale, scale_decrease_since,
-    // suppress_scale_anim) that nothing reads after this final frame - allow the dead stores.
+    // draw_frame! also updates bookkeeping that nothing reads after this final
+    // frame - allow the dead stores.
     #[allow(unused_assignments)]
     { capture_frame = true; draw_frame!(); }
     // The frame that was just drawn, snapshotted from inside draw_frame! via the
@@ -3361,7 +3177,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
         // The single-view-only path cleared the view away and prints in its place;
         // every other path leaves a blank line after whatever is still on screen.
         if !single_only_session { println!(); }
-        let exec_cmd_strs: Vec<String> = exec_cmd_arcs.iter().map(|a| (**a).clone()).collect();
+        let exec_cmd_strs: Vec<String> = targets.iter().map(|t| (*t.exec_cmd).clone()).collect();
         let elapsed_secs = crate::session::epoch_ms().saturating_sub(session_ctx.started_at_ms) / 1000;
         // Only point to the saved session if the final save actually landed.
         let more_cmd = if session_saved { session_ctx.summary_command() } else { None };
@@ -3384,55 +3200,6 @@ fn sync_and_tick_scale_anim(states: &mut [TargetState]) {
         s.threshold_flash = s.threshold_flash.saturating_sub(1);
         s.drop_flash      = s.drop_flash.saturating_sub(1);
         s.resolve_notice  = s.resolve_notice.saturating_sub(1);
-    }
-}
-
-/// True while a scale animation is on screen.  This is the scale lock: no new
-/// scale transition may start until it ends (GRAPH_ANIM_SECS after it began).
-fn scale_anim_running(states: &[TargetState]) -> bool {
-    let duration = Duration::from_secs_f64(crate::constants::GRAPH_ANIM_SECS);
-    states.iter().any(|s| s.graph_anim_start.is_some_and(|t| t.elapsed() < duration))
-}
-
-/// Start one complete scale transition `from` → `to` on every target.  Only
-/// called when `scale_anim_running` is false, so the graph always animates
-/// from exactly what is on screen.  The range-bar sweep runs on its own longer
-/// clock (BAR_ANIM_SECS); if the previous sweep is still going, the new one
-/// starts from the bar's current blended scale so it continues without a jump.
-fn start_scale_anim(states: &mut [TargetState], from: f64, to: f64) {
-    let now = Instant::now();
-    for s in states.iter_mut() {
-        // Graph family (area graphs, sparklines, ekg): set on waiting targets too,
-        // so their axes animate along with everyone else's.
-        s.scale_anim_old   = from;
-        s.scale_anim_new   = to;
-        s.scale_anim_up    = to > from;
-        s.graph_anim_start = Some(now);
-
-        if !s.waiting {
-            let bar_from = match (s.scale_anim, s.bar_anim_start) {
-                (Some(_), Some(start)) if s.bar_anim_old > 0.0 => {
-                    let frac = (start.elapsed().as_secs_f64() / crate::constants::BAR_ANIM_SECS).clamp(0.0, 1.0);
-                    s.bar_anim_old + (from - s.bar_anim_old) * frac
-                }
-                _ => from,
-            };
-            s.bar_anim_old   = bar_from;
-            s.bar_anim_up    = to > bar_from;
-            s.scale_anim     = Some(8);
-            s.bar_anim_start = Some(now);
-        }
-    }
-}
-
-fn tick_graph_anim(states: &mut [TargetState]) {
-    let duration = Duration::from_secs_f64(crate::constants::GRAPH_ANIM_SECS);
-    for s in states.iter_mut() {
-        if let Some(start) = s.graph_anim_start {
-            if start.elapsed() >= duration {
-                s.graph_anim_start = None;
-            }
-        }
     }
 }
 
@@ -3713,6 +3480,7 @@ struct SummaryOpts<'a> {
 /// `opts.width` leaves columns out and says which. Returns the width of the
 /// widest row printed.
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 fn print_summary(states: &[TargetState], mode_labels: &[String], exec_cmds: &[String], deleted: &[TargetState], deleted_mode_labels: &[String], deleted_exec_cmds: &[String], args: &Args, elapsed_secs: u64, opts: &SummaryOpts) -> usize {
     // One target (and none deleted along the way), in any view: three lines
     // shaped like the single view instead of a one-row table. These leave
@@ -4279,9 +4047,30 @@ mod defaults_file_scale_tests {
     fn write(dir: &std::path::Path, existing: &str, scale: Option<f64>, save_scale: Option<bool>) -> String {
         let path = dir.join("defaults");
         std::fs::write(&path, existing).unwrap();
-        write_defaults_file(&path, Some("graph"), "nord", "none", true, 3600, scale, "none",
-            None, None, None, None, None, save_scale, None).unwrap();
+        write_defaults_file(&path, Some("graph"), "nord", "none", true, 3600, scale, None, "none",
+            None, None, None, None, None, save_scale, None, None).unwrap();
         std::fs::read_to_string(&path).unwrap()
+    }
+
+    #[test]
+    fn span_row_saves_replaces_and_clears_span() {
+        let dir = std::env::temp_dir().join(format!("vlat-defaults-span-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("defaults");
+        let write = |existing: &str, span: Option<u64>, save_span: Option<bool>| {
+            std::fs::write(&path, existing).unwrap();
+            write_defaults_file(&path, Some("graph"), "nord", "none", true, 3600, None, span, "none",
+                None, None, None, None, None, None, save_span, None).unwrap();
+            std::fs::read_to_string(&path).unwrap()
+        };
+        assert_eq!(write("--theme=nord\n", Some(900), Some(true)), "--theme=nord\n--span=15m\n");
+        assert_eq!(write("--span 10m\n--sort=avg\n", Some(5400), Some(true)), "--span=1h30m\n--sort=avg\n");
+        assert_eq!(read_defaults_file(&path).span, Some(5400));
+        // Saving auto, or clearing, takes the key out; skip leaves it.
+        assert_eq!(write("--span=10m\n--sort=avg\n", None, Some(true)), "--sort=avg\n");
+        assert_eq!(write("--span=10m\n--sort=avg\n", Some(900), Some(false)), "--sort=avg\n");
+        assert_eq!(write("--span=10m\n", Some(900), None), "--span=10m\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4305,55 +4094,3 @@ mod defaults_file_scale_tests {
     }
 }
 
-#[cfg(test)]
-mod scale_anim_tests {
-    use super::*;
-
-    fn target() -> TargetState {
-        let mut s = TargetState::new("127.0.0.1".to_string());
-        s.waiting = false;
-        s
-    }
-
-    #[test]
-    fn lock_holds_for_graph_anim_duration_only() {
-        let mut states = vec![target()];
-        assert!(!scale_anim_running(&states));
-        start_scale_anim(&mut states, 100.0, 300.0);
-        assert!(scale_anim_running(&states));
-        // Past GRAPH_ANIM_SECS the lock releases even though the slower
-        // range-bar sweep (scale_anim) is still going.
-        let past = Duration::from_secs_f64(crate::constants::GRAPH_ANIM_SECS + 0.1);
-        states[0].graph_anim_start = Some(Instant::now() - past);
-        assert!(!scale_anim_running(&states));
-        assert!(states[0].scale_anim.is_some());
-    }
-
-    #[test]
-    fn new_anim_starts_graph_from_screen_and_bar_from_its_blend() {
-        let mut states = vec![target()];
-        start_scale_anim(&mut states, 100.0, 500.0);
-        // Halfway through the 6 s bar sweep, the graph's 1.5 s animation is done.
-        let half_bar = Duration::from_secs_f64(crate::constants::BAR_ANIM_SECS / 2.0);
-        states[0].bar_anim_start   = Some(Instant::now() - half_bar);
-        states[0].graph_anim_start = Some(Instant::now() - half_bar);
-
-        start_scale_anim(&mut states, 500.0, 200.0);
-        let s = &states[0];
-        // Graph: a fresh A→B from exactly what was on screen (the old target).
-        assert_eq!((s.scale_anim_old, s.scale_anim_new, s.scale_anim_up), (500.0, 200.0, false));
-        // Bar: continues from where its sweep had reached (~300), no jump.
-        assert!((s.bar_anim_old - 300.0).abs() < 5.0, "bar_anim_old = {}", s.bar_anim_old);
-        assert!(!s.bar_anim_up);
-    }
-
-    #[test]
-    fn waiting_targets_get_graph_anim_but_not_bar_sweep() {
-        let mut w = target();
-        w.waiting = true;
-        let mut states = vec![w];
-        start_scale_anim(&mut states, 100.0, 200.0);
-        assert!(states[0].graph_anim_start.is_some());
-        assert!(states[0].scale_anim.is_none() && states[0].bar_anim_start.is_none());
-    }
-}

@@ -229,6 +229,7 @@ pub struct ProbeTask {
     pub stop_at:     Option<time::Instant>,
 }
 
+#[expect(clippy::too_many_lines)]
 pub fn spawn_probe_task(task: ProbeTask) {
     let ProbeTask {
         task_id, ip_shared, interval, timeout, mode, port,

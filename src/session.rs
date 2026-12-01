@@ -467,6 +467,13 @@ pub fn restart_argv(session: &SessionFile, cmd: &clap::Command, user_set: &HashS
         let Some(first) = group.first() else { continue };
         match token_arg_id(cmd, first) {
             Some(id) if user_set.contains(&id) => continue, // CLI wins
+            // Older versions saved values --max-range no longer accepts.
+            Some(id) if id == "max_range" => {
+                use crate::ui::dialogs::{SCALE_CUSTOM_MAX, SCALE_CUSTOM_MIN};
+                if let Some(v) = group.get(1).and_then(|v| v.parse::<f64>().ok()).filter(|v| !v.is_nan()) {
+                    out.extend([first.clone(), v.clamp(SCALE_CUSTOM_MIN, SCALE_CUSTOM_MAX).to_string()]);
+                }
+            }
             Some(_) => out.extend(group.iter().cloned()),
             None => continue, // flag unknown to this vlat build - skip
         }
@@ -627,6 +634,7 @@ fn picker_rows(sessions: &[(PathBuf, SessionFile)]) -> Vec<PickerRow> {
 /// `Esc`) still work directly too, both on the list and from inside the
 /// details dialog. `r`/`d` each open their own small confirm dialog rather
 /// than editing inline.
+#[expect(clippy::too_many_lines)]
 pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathBuf, SessionFile, PickerAction)>> {
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use crossterm::terminal;
@@ -1416,6 +1424,12 @@ mod tests {
         user_set.insert("targets".to_string());
         let argv = restart_argv(&sess, &cmd, &user_set);
         assert!(argv.is_empty(), "saved targets must not be re-added when the CLI supplies its own");
+
+        // An out-of-range --max-range from an older version is brought into range.
+        for (saved, restored) in [("100000", "60000"), ("0.5", "1"), ("250", "250")] {
+            let old = SessionFile { args: vec![vec!["--max-range".to_string(), saved.to_string()]], targets: vec![], ..sess.clone() };
+            assert_eq!(restart_argv(&old, &cmd, &HashSet::new()), ["--max-range", restored]);
+        }
     }
 
     #[test]

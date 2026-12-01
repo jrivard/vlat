@@ -244,6 +244,7 @@ fn fmt_axis_tick(v: f64) -> String {
 // ── Draw ──────────────────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn draw_scatter(
     frame:             &mut Frame,
     states:            &[TargetState],

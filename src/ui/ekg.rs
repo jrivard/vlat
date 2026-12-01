@@ -136,6 +136,7 @@ impl EkgState {
 // ── rendering ─────────────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn draw_ekg(
     frame:             &mut Frame,
     states:            &[TargetState],

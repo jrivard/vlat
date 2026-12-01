@@ -293,6 +293,7 @@ fn render_radar_field(
 
 // ── public draw entry point ───────────────────────────────────────────────────
 
+#[expect(clippy::too_many_lines)]
 pub fn draw_radar(
     frame:        &mut Frame,
     states:       &[TargetState],

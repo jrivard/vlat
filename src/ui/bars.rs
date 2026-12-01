@@ -128,6 +128,7 @@ fn dim(r: u8, g: u8, b: u8, f: f64) -> Color {
 // ── buffer-only chart renderer ────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 fn render_bars_chart(
     buf:          &mut ratatui::buffer::Buffer,
     body:         Rect,

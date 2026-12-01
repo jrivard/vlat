@@ -158,5 +158,6 @@ pub const SORT_ARROW_SECS:    u64     = 5;
 pub const FREEZE_NOTICE_SECS: u64     = 5;
 pub const SORT_NOTICE_SECS:   u64     = 5;
 pub const THEME_NOTICE_SECS:  u64     = 5;
+pub const AXIS_NOTICE_SECS:   u64     = 5;
 pub const VIEW_NOTICE_SECS:   u64     = 5;
 pub const THEME_LABEL_SECS:   u64     = 3;

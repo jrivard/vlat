@@ -26,7 +26,7 @@ use crate::state::TargetState;
 use super::{AxisMetric, ViewCtx};
 use super::{
     compute_no_data,
-    dialogs::{DialogMode, draw_help_dialog, draw_explain_dialog, draw_about_dialog, draw_warning_dialog, draw_filename_dialog, draw_frozen_notice, draw_freeze_notice_dialog, draw_sort_notice_dialog, draw_sort_picker_dialog, draw_theme_notice_dialog, draw_theme_picker_dialog, draw_view_notice_dialog, draw_view_picker_dialog, draw_save_defaults_dialog, draw_window_input_dialog, draw_metric_picker_dialog},
+    dialogs::{DialogMode, draw_help_dialog, draw_explain_dialog, draw_about_dialog, draw_warning_dialog, draw_filename_dialog, draw_frozen_notice, draw_freeze_notice_dialog, draw_sort_notice_dialog, draw_sort_picker_dialog, draw_theme_notice_dialog, draw_theme_picker_dialog, draw_view_notice_dialog, draw_view_picker_dialog, draw_save_defaults_dialog, draw_metric_picker_dialog},
     layout::render_window_label,
 };
 
@@ -265,6 +265,7 @@ fn target_len(s: Option<&TargetState>, global_max: f64, metric: AxisMetric) -> u
 
 // ── public draw entry point ───────────────────────────────────────────────────
 
+#[expect(clippy::too_many_lines)]
 pub fn draw_worm(
     frame:        &mut Frame,
     states:       &[TargetState],
@@ -381,7 +382,7 @@ pub fn draw_worm(
             let secs_left = dismiss_at.saturating_duration_since(Instant::now()).as_secs();
             let sort_name = if states.len() <= 1 { "n/a" } else { sort_mode.as_str() };
             let extra_cols_on = !args.extra_stats.is_empty();
-            draw_help_dialog(frame, area, *page, *scroll, args.ascii, &args.theme, secs_left, sort_name, frozen, "worm", logo, args.window, *cursor, sub_menu.as_ref(), !log_fmt.is_empty(), show_col_keys, show_headers, extra_cols_on, collapsed, states.len(), args.max_range);
+            draw_help_dialog(frame, area, *page, *scroll, args.ascii, &args.theme, secs_left, sort_name, frozen, "worm", logo, args.window, *cursor, sub_menu.as_ref(), !log_fmt.is_empty(), show_col_keys, show_headers, extra_cols_on, collapsed, states.len(), args.max_range, args.span);
         }
         DialogMode::Explain { scroll } => {
             draw_explain_dialog(frame, area, *scroll, args.ascii, &args.theme);
@@ -410,20 +411,20 @@ pub fn draw_worm(
         }
         DialogMode::SaveDefaults { view_name, theme_name, sort_name, config_path,
                                    save_view, save_theme, save_sort,
-                                   save_keys, save_window, save_scale, save_cols,
-                                   cursor, keys_current, window_current, scale_current, cols_delta,
+                                   save_keys, save_window, save_scale, save_span, save_cols,
+                                   cursor, keys_current, window_current, scale_current, span_current, cols_delta,
                                    file_view, file_theme, file_sort,
-                                   file_keys, file_window, file_scale, file_cols, .. } => {
+                                   file_keys, file_window, file_scale, file_span, file_cols, .. } => {
             draw_save_defaults_dialog(frame, area, *view_name, theme_name, sort_name, config_path,
                                       *save_view, *save_theme, *save_sort,
-                                      *save_keys, *save_window, *save_scale, *save_cols,
-                                      *cursor, *keys_current, *window_current, *scale_current, cols_delta,
+                                      *save_keys, *save_window, *save_scale, *save_span, *save_cols,
+                                      *cursor, *keys_current, *window_current, *scale_current, *span_current, cols_delta,
                                       file_view.as_deref(), file_theme.as_deref(), file_sort.as_deref(),
-                                      file_keys.as_deref(), file_window.as_deref(), *file_scale, file_cols.as_deref(),
+                                      file_keys.as_deref(), file_window.as_deref(), *file_scale, *file_span, file_cols.as_deref(),
                                       args.ascii, &args.theme);
         }
-        DialogMode::WindowInput { input } => {
-            draw_window_input_dialog(frame, area, input, args.window, &args.theme);
+        DialogMode::WindowPicker(p) => {
+            super::dialogs::draw_window_picker_dialog(frame, area, args.ascii, &args.theme, p);
         }
         DialogMode::StatColumnToggle { cursor, identity } => {
             let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
@@ -448,6 +449,9 @@ pub fn draw_worm(
         DialogMode::AxisPicker { .. } => {}
         // Worm doesn't follow the chart scale, so 'y' never opens this here.
         DialogMode::ScalePicker(_) => {}
+        // Graph-only dialogs; unreachable here.
+        DialogMode::SpanPicker(_) => {}
+        DialogMode::AxisNotice { .. } => {}
     }
     // ── frozen scrolling banner (drawn last so it sits on top of any dialog) ──
     if frozen { draw_frozen_notice(frame, area, args.ascii, &args.theme, tick); }

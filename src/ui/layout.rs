@@ -33,7 +33,7 @@ use super::{
         draw_filename_dialog, draw_explain_dialog, draw_about_dialog, draw_frozen_notice,
         draw_freeze_notice_dialog, draw_sort_notice_dialog, draw_sort_picker_dialog, draw_theme_notice_dialog,
         draw_theme_picker_dialog, draw_view_notice_dialog, draw_view_picker_dialog, draw_save_defaults_dialog,
-        draw_window_input_dialog, draw_stat_column_toggle_dialog,
+        draw_stat_column_toggle_dialog,
     },
     Theme,
     widgets::{
@@ -247,7 +247,7 @@ pub fn render_dialogs(
             let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
             let sort_name = if target_count <= 1 { "n/a" } else { sort_mode.as_str() };
             let extra_cols_on = !args.extra_stats.is_empty();
-            draw_help_dialog(f, area, *page, *scroll, args.ascii, &args.theme, secs_left, sort_name, frozen, current_view, logo, args.window, *cursor, sub_menu.as_ref(), is_logging, show_col_keys, show_headers, extra_cols_on, collapsed, target_count, args.max_range);
+            draw_help_dialog(f, area, *page, *scroll, args.ascii, &args.theme, secs_left, sort_name, frozen, current_view, logo, args.window, *cursor, sub_menu.as_ref(), is_logging, show_col_keys, show_headers, extra_cols_on, collapsed, target_count, args.max_range, args.span);
         }
         DialogMode::Explain { scroll } => {
             draw_explain_dialog(f, area, *scroll, args.ascii, &args.theme);
@@ -266,6 +266,10 @@ pub fn render_dialogs(
             let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
             draw_sort_notice_dialog(f, area, args.ascii, &args.theme, mode, secs_left);
         }
+        DialogMode::AxisNotice { dismiss_at, notice } => {
+            let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
+            super::dialogs::draw_axis_notice_dialog(f, area, &args.theme, notice, secs_left);
+        }
         DialogMode::ThemeNotice { dismiss_at, theme_name } => {
             let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
             draw_theme_notice_dialog(f, area, args.ascii, &args.theme, theme_name, secs_left);
@@ -274,24 +278,27 @@ pub fn render_dialogs(
             let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
             draw_view_notice_dialog(f, area, args.ascii, &args.theme, view_name, view_desc, secs_left);
         }
-        DialogMode::WindowInput { input } => {
-            draw_window_input_dialog(f, area, input, args.window, &args.theme);
+        DialogMode::WindowPicker(p) => {
+            super::dialogs::draw_window_picker_dialog(f, area, args.ascii, &args.theme, p);
         }
         DialogMode::ScalePicker(p) => {
             super::dialogs::draw_scale_picker_dialog(f, area, args.ascii, &args.theme, p);
         }
+        DialogMode::SpanPicker(p) => {
+            super::dialogs::draw_span_picker_dialog(f, area, args.ascii, &args.theme, p);
+        }
         DialogMode::SaveDefaults { view_name, theme_name, sort_name, config_path,
                                    save_view, save_theme, save_sort,
-                                   save_keys, save_window, save_scale, save_cols,
-                                   cursor, keys_current, window_current, scale_current, cols_delta,
+                                   save_keys, save_window, save_scale, save_span, save_cols,
+                                   cursor, keys_current, window_current, scale_current, span_current, cols_delta,
                                    file_view, file_theme, file_sort,
-                                   file_keys, file_window, file_scale, file_cols, .. } => {
+                                   file_keys, file_window, file_scale, file_span, file_cols, .. } => {
             draw_save_defaults_dialog(f, area, *view_name, theme_name, sort_name, config_path,
                                       *save_view, *save_theme, *save_sort,
-                                      *save_keys, *save_window, *save_scale, *save_cols,
-                                      *cursor, *keys_current, *window_current, *scale_current, cols_delta,
+                                      *save_keys, *save_window, *save_scale, *save_span, *save_cols,
+                                      *cursor, *keys_current, *window_current, *scale_current, *span_current, cols_delta,
                                       file_view.as_deref(), file_theme.as_deref(), file_sort.as_deref(),
-                                      file_keys.as_deref(), file_window.as_deref(), *file_scale, file_cols.as_deref(),
+                                      file_keys.as_deref(), file_window.as_deref(), *file_scale, *file_span, file_cols.as_deref(),
                                       args.ascii, &args.theme);
         }
         DialogMode::StatColumnToggle { cursor, identity } => {
@@ -404,6 +411,7 @@ fn dim_color(color: Color, factor: f64) -> Color {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 fn render_single_target_history(
     f:            &mut Frame,
     chunks:       &[Rect],
@@ -647,6 +655,7 @@ fn render_single_target_history(
     }
 }
 
+#[expect(clippy::too_many_lines)]
 pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     let &ViewCtx { args, mode_labels, col_widths, shared_scale, log_fmt, dialog, tick, frozen, sort_order, sort_arrows, sort_mode, show_col_keys, .. } = ctx;
     let area = f.area();
@@ -909,6 +918,7 @@ pub fn single_history_avail(area: Rect, states: &[TargetState], args: &Args, col
 /// The data lines share a 2-space indent.
 /// The column-key legend used by `draw_list_ui` is not shown here - there is only
 /// ever one target, so there is nothing to disambiguate.
+#[expect(clippy::too_many_lines)]
 pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     let &ViewCtx { args, mode_labels, col_widths, shared_scale, log_fmt, dialog, tick, frozen, sort_order, sort_mode, .. } = ctx;
     let area = f.area();
@@ -1161,6 +1171,7 @@ fn render_fullscreen_overlays(
     render_dialogs(f, area, args, dialog, frozen, sort_mode, states.len(), "graph", tick, is_logging, space_hidden, no_data, show_col_keys, show_headers);
 }
 
+#[expect(clippy::too_many_lines)]
 pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx: &ViewCtx) {
     let &ViewCtx { args, col_widths, shared_scale, log_fmt, dialog, tick, frozen, sort_mode, show_headers, show_col_keys, .. } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
@@ -1301,6 +1312,7 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
     render_fullscreen_overlays(f, area, std::slice::from_ref(s), args, dialog, frozen, sort_mode, None, false, tick, !log_fmt.is_empty(), space_hidden, show_col_keys, show_headers);
 }
 
+#[expect(clippy::too_many_lines)]
 pub fn draw_fullscreen_multi_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx, fs_logo: Option<&crate::ui::logo::LogoAnim>) {
     let &ViewCtx { args, mode_labels, col_widths, shared_scale, log_fmt, dialog, tick, sort_order, sort_arrows, sort_mode, sort_mode_changed, frozen, show_headers, show_col_keys, .. } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
@@ -1517,7 +1529,10 @@ pub fn build_xaxis_line<'a>(s: &TargetState, args: &Args, total_width: usize) ->
     let marker_interval_secs: f64 = if total_secs <= 120.0 { 30.0 }
         else if total_secs <= 600.0  { 60.0 }
         else if total_secs <= 1800.0 { 300.0 }
-        else { 600.0 };
+        else if total_secs <= 5400.0 { 600.0 }
+        else if total_secs <= 14_400.0 { 1800.0 }
+        else if total_secs <= 28_800.0 { 3600.0 }
+        else { 10_800.0 };
 
     let mut t = marker_interval_secs;
     while t < total_secs - marker_interval_secs * 0.3 {
@@ -1577,6 +1592,27 @@ pub fn build_xaxis_line<'a>(s: &TargetState, args: &Args, total_width: usize) ->
     }
 
     Line::from(spans)
+}
+
+#[cfg(test)]
+mod xaxis_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn long_spans_get_spaced_labels() {
+        for hours in [1u64, 2, 4, 6, 8, 12, 24] {
+            let mut args = Args::parse_from(["vlat", "127.0.0.1"]);
+            args.span = Some(hours * 3600);
+            let s = TargetState::new("127.0.0.1".to_string());
+            s.graph_col_cache.borrow_mut().data_end = 71;
+            let text: String = build_xaxis_line(&s, &args, 80).spans.iter().map(|sp| sp.content.to_string()).collect();
+            let labels: Vec<&str> = text.split_whitespace().collect();
+            assert!(labels.len() >= 4, "{hours}h: {text:?}");
+            // Labels that touch would merge into one longer word.
+            assert!(labels.iter().all(|l| l.len() <= 5), "{hours}h: {text:?}");
+        }
+    }
 }
 
 #[cfg(test)]

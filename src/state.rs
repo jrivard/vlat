@@ -468,6 +468,7 @@ impl TargetState {
     }
 
     /// `record_result` with an explicit clock (tests and simulations).
+    #[expect(clippy::too_many_lines)]
     pub fn record_result_at(&mut self, now: Instant, seq: usize, outcome: Result<f64, ()>, window_secs: u64, dup: bool) {
         let idx = match self.pending_map.remove(&seq) {
             Some(idx) => idx,

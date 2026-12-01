@@ -108,6 +108,7 @@ fn flow(items: Vec<Item>, term_w: usize) -> Vec<Line<'static>> {
 
 /// The summary lines. `ran` is the formatted run time; `term_w` bounds line 1
 /// (exec commands are truncated to fit) and decides where line 2 wraps.
+#[expect(clippy::too_many_lines)]
 pub fn single_exit_lines(state: &TargetState, mode_label: &str, args: &Args, ran: &str, term_w: usize) -> Vec<Line<'static>> {
     let theme = &args.theme;
     let dim   = Style::default().add_modifier(Modifier::DIM);
