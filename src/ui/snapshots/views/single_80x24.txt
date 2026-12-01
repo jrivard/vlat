@@ -1,0 +1,24 @@
+  10.0.0.1  UP   ok · no loss for 0s
+  avg 13.0  range 12-14  jitter 1.19  loss 0·8  quality ~         p95 14.1
+  events ·
+  ▇▇▇▇▇▇▇▇
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
