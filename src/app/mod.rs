@@ -13,7 +13,6 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crossterm::{cursor, execute, terminal};
 use futures::StreamExt;
 use std::{
     io, process,
@@ -38,6 +37,7 @@ mod probes;
 mod render;
 mod scale;
 mod screensaver;
+mod shutdown;
 mod sorting;
 mod startup;
 mod summary;
@@ -53,7 +53,6 @@ use scale::ScaleController;
 use screensaver::Screensaver;
 use sorting::SortController;
 use startup::{Slots, Startup};
-use summary::{buffer_content_rows, dump_buffer_ansi, print_summary, summary_width, SummaryOpts};
 use targets::TargetConfig;
 use tui::{inline_height, term_size, Tui};
 use views::{view_cli_name, FullscreenView};
@@ -362,7 +361,6 @@ impl App {
     }
 }
 
-#[expect(clippy::too_many_lines)]
 pub async fn run(
     mut args: Args,
     session_ctx: SessionCtx,
@@ -429,175 +427,8 @@ pub async fn run(
         }
     }
 
-    // From here on a signal (e.g. a second Ctrl-C from `timeout`) exits immediately.
-    crate::signals::release();
-
-    // Final session snapshot so the run is restartable up to the moment it ended.
-    let session_saved = app.save_session();
-    // Final --summary-json snapshot with the run's last-known stats.
-    app.save_summary_json();
-
-    app.probes.stop();
-
-    // SIGHUP: the terminal is usually gone - restore what we can, print nothing.
-    if let Some(sig @ crate::signals::Signal::Hup) = app.exit_signal {
-        app.tui.close();
-        crate::signals::restore_terminal();
-        crate::logfile::write("vlat stopped (terminal hung up)");
-        process::exit(sig.exit_code());
-    }
-    // Close any open dialog and do one final draw so the screen is clean, and so the
-    // frame we are about to snapshot/preserve matches whatever the user was just looking at.
-    app.dialog = DialogMode::None;
-    // IMPORTANT (regression guard): use the exact same renderer as the live loop
-    // (`App::render`) for this final frame.  This MUST dispatch to every view -
-    // list, graph (single + multi), worm, radar, ekg, bars, pong - and honour the
-    // `frozen` snapshot.  A previous version re-implemented the dispatch here by hand
-    // and only handled list/graph, so Ctrl-C from any screensaver view snapshotted a
-    // *list* frame instead of the view on screen ("Ctrl-C preserve view doesn't work
-    // in fullscreen views").  Routing through App::render means new views are covered
-    // automatically and can never regress this path again.
-    let final_frame = app.render()?.buffer.clone();
-    // A session that spent its whole life in the single-target view, never switching
-    // to any other view, replaces the view with its summary rather than printing it
-    // below. Single is always inline (never the alternate screen), so it has its own
-    // exit branch below (which still honours keep_display) rather than threading
-    // through the others. (Which summary prints - the three-line single-target one
-    // or the table - is print_summary's call, by target count, in every view.)
-    let single_only_session = app.fullscreen_view == FullscreenView::Single && !app.used_other_view;
-    // The buffer's own area carries the viewport's absolute y-offset, which the
-    // single-view-only exit path needs too (to anchor its one-line summary right
-    // after the command invocation, not just when keep_display is set).
-    let inline_viewport_top =
-        if !app.tui.in_alt_screen() && (app.keep_display || single_only_session) {
-            final_frame.area.y
-        } else {
-            0
-        };
-    // How many rows the rendered frame actually fills, measured from the buffer rather
-    // than from `viewport_h`.  The inline viewport gets permanently expanded by
-    // `ensure_dialog_space` the first time any dialog opens and is never shrunk back, so
-    // `viewport_h` overstates the visible content height.  Using it to position the summary
-    // left a block of blank lines between the list and the summary ("lots of linefeeds").
-    let inline_content_rows = if !app.tui.in_alt_screen() && app.keep_display {
-        buffer_content_rows(&final_frame)
-    } else {
-        0
-    };
-    app.tui.close();
-    terminal::disable_raw_mode()?;
-    // Clear the TUI content so the summary prints on a clean console.
-    {
-        use std::io::Write;
-        let mut out = io::stdout();
-        // Ratatui hides the cursor during draw; restore it unconditionally since
-        // process::exit() below skips destructors.
-        let _ = execute!(out, cursor::Show);
-        if single_only_session {
-            // Move to the actual top of the rendered content - the line right after the
-            // command invocation - and clear only from there down. An absolute move (not
-            // "N rows up" from wherever the cursor happens to be) so this can never eat
-            // into the invocation line or whatever was on screen before it, even if
-            // ensure_dialog_space inflated viewport_h at some point this run. If the
-            // terminal has already scrolled that row off screen, this is best-effort -
-            // there's no ANSI escape that un-scrolls a terminal.
-            //
-            // Ctrl-C (keep_display) leaves the rendered view on screen, same as every
-            // other view: jump to the row just below the content (see inline_content_rows)
-            // and clear only what's beneath it, so the one-line summary hugs the view.
-            let clear_from = if app.keep_display {
-                let rows = if inline_content_rows > 0 {
-                    inline_content_rows
-                } else {
-                    app.tui.viewport_h()
-                };
-                inline_viewport_top + rows
-            } else {
-                inline_viewport_top
-            };
-            let _ = execute!(
-                out,
-                cursor::MoveTo(0, clear_from),
-                terminal::Clear(terminal::ClearType::FromCursorDown)
-            );
-            // The summary (below) is the last thing printed before the shell prompt
-            // returns, in place of the view.
-        } else if app.tui.in_alt_screen() {
-            // Leave alternate screen - restores the main buffer and the cursor to
-            // the position saved when EnterAlternateScreen was called.
-            let _ = execute!(out, terminal::LeaveAlternateScreen);
-            crate::signals::set_alt_screen(false);
-            if app.keep_display {
-                // Clear the restored main buffer and replay the last frame so the
-                // graph is visible on the console, with the summary printed below.
-                let _ = execute!(
-                    out,
-                    terminal::Clear(terminal::ClearType::All),
-                    cursor::MoveTo(0, 0)
-                );
-                out.flush().ok();
-                dump_buffer_ansi(&final_frame);
-            } else if !app.args.fullscreen {
-                // Startup screensaver or runtime inline→fullscreen: cursor is restored to
-                // the viewport top (or user's original cursor) - clear from there to end.
-                let _ = execute!(out, terminal::Clear(terminal::ClearType::FromCursorDown));
-            }
-            // Startup --fullscreen: LeaveAlternateScreen already restored the original
-            // terminal content; just fall through and print the summary there.
-        } else if app.tui.viewport_h() > 0 {
-            if app.keep_display {
-                // Leave the inline TUI visible; jump to the row just below the rendered
-                // content (not the full, possibly dialog-expanded viewport - see
-                // inline_content_rows) so the summary hugs the list regardless of where
-                // ratatui left the cursor or how tall the viewport grew.
-                let rows = if inline_content_rows > 0 {
-                    inline_content_rows
-                } else {
-                    app.tui.viewport_h()
-                };
-                let _ = execute!(out, cursor::MoveTo(0, inline_viewport_top + rows));
-            } else {
-                // Inline mode: erase the viewport rows.
-                write!(out, "\x1b[{}A\x1b[J", app.tui.viewport_h()).ok();
-            }
-        }
-        out.flush().ok();
-    }
-    {
-        // The single-view-only path cleared the view away and prints in its place;
-        // every other path leaves a blank line after whatever is still on screen.
-        if !single_only_session {
-            println!();
-        }
-        let exec_cmd_strs: Vec<String> =
-            app.targets.iter().map(|t| (*t.exec_cmd).clone()).collect();
-        let elapsed_secs =
-            crate::session::epoch_ms().saturating_sub(app.session_ctx.started_at_ms) / 1000;
-        // Only point to the saved session if the final save actually landed.
-        let more_cmd = if session_saved {
-            app.session_ctx.summary_command()
-        } else {
-            None
-        };
-        let opts = SummaryOpts {
-            width: summary_width(),
-            more_cmd: more_cmd.as_deref(),
-        };
-        print_summary(
-            &app.states,
-            &app.mode_labels,
-            &exec_cmd_strs,
-            &app.deleted_states,
-            &app.deleted_mode_labels,
-            &[],
-            &app.args,
-            elapsed_secs,
-            &opts,
-        );
-    }
-    app.stats.log("stats (final)");
-    crate::logfile::write("vlat stopped, cya on the flip side");
-    process::exit(app.exit_signal.map_or(0, |s| s.exit_code()));
+    // Exit without dropping anything, such as tasks still waiting on a probe.
+    process::exit(app.shutdown()?)
 }
 
 #[cfg(test)]

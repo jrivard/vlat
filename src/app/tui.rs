@@ -263,6 +263,15 @@ impl Tui {
             last_w: 80,
         }
     }
+
+    /// Like `detached`, but as if showing an inline view.
+    pub fn detached_inline(viewport_h: u16) -> Self {
+        Self {
+            viewport_h,
+            in_alt_screen: false,
+            ..Self::detached()
+        }
+    }
 }
 
 #[cfg(test)]
