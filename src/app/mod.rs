@@ -20,15 +20,11 @@ use crossterm::{
 };
 use futures::StreamExt;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     io, process,
-    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::{
-    sync::{mpsc, watch},
-    time,
-};
+use tokio::time;
 
 use crate::{
     cli::{Args, OutputFormat, PingMode, SortMode, ThemeName, ViewMode},
@@ -36,31 +32,26 @@ use crate::{
         AXIS_NOTICE_SECS, DIALOG_ROWS, FAST_TICK_MS, FREEZE_NOTICE_SECS, HELP_DISMISS_SECS,
         SORT_NOTICE_SECS, THEME_NOTICE_SECS, UI_TICK_MS, VIEW_NOTICE_SECS, WARNING_DISMISS_SECS,
     },
-    output::{detect_format, open_csv, open_json, write_summary_json_snapshot, OutputFile},
-    probe::{
-        setup_icmp, spawn_demo_task, spawn_probe_task, IcmpDupTracker, TlsConfig, TlsVerify,
-        TlsVersion,
-    },
-    resolver::{
-        build_dns_resolver, expand_dual_stack, expand_target_specs, fire_resolve, ip_prefs,
-        parse_and_resolve, parse_target_spec, resolve_ip, DnsResolver,
-    },
+    output::{open_csv, open_json, write_summary_json_snapshot, OutputFile},
     state::TargetState,
-    types::{InitResolveResult, ProbeResult, ProbeStarted, ResolveResult},
+    types::InitResolveResult,
     ui::dialogs::{about_dialog_height, item_section, nav_skip},
     ui::{
         compute_col_widths, compute_scale, draw_fullscreen_multi_ui, draw_fullscreen_ui,
         draw_list_ui, draw_single_ui, explain_max_scroll, help_dialog_ideal_height,
-        help_menu_items, min_size, render_ambient_logo, single_history_avail, AxisField,
-        AxisMetric, ColWidthsStabilizer, DialogMode, HelpItem, HelpSubMenu, LogoAnim, ViewCtx,
-        HELP_SORTS, HELP_THEMES, HELP_VIEWS, VIEW_DISPLAY_ORDER, VIEW_PICKER_ORDER,
+        help_menu_items, render_ambient_logo, single_history_avail, AxisField, AxisMetric,
+        ColWidthsStabilizer, DialogMode, HelpItem, HelpSubMenu, LogoAnim, ViewCtx, HELP_SORTS,
+        HELP_THEMES, HELP_VIEWS, VIEW_DISPLAY_ORDER, VIEW_PICKER_ORDER,
     },
 };
 
 mod defaults;
+mod exec_check;
+mod probes;
 mod scale;
 mod screensaver;
 mod sorting;
+mod startup;
 mod summary;
 mod targets;
 mod tui;
@@ -113,38 +104,6 @@ fn view_idx(view: FullscreenView) -> usize {
         .unwrap_or(0)
 }
 
-#[cfg(unix)]
-fn is_elevated() -> bool {
-    unsafe { libc::geteuid() == 0 }
-}
-
-#[cfg(not(unix))]
-fn is_elevated() -> bool {
-    false
-}
-
-/// Decide whether this run's exec targets may start, from the target specs
-/// alone so it can be called before any probe exists.  `Ok(true)` means they
-/// may, but need the startup warning; `Err` is the message to exit with.
-fn check_exec_privileges(args: &Args, elevated: bool) -> Result<bool, &'static str> {
-    // --demo ignores the target list and never runs commands.  A spec that
-    // doesn't parse can't start a probe; target setup reports its error.
-    let has_exec = !args.demo
-        && args
-            .targets
-            .iter()
-            .any(|spec| parse_target_spec(spec, args).is_ok_and(|p| p.mode == PingMode::Exec));
-    if !has_exec || !elevated {
-        return Ok(false);
-    }
-    if args.allow_elevated_exec {
-        return Ok(true);
-    }
-    Err("error: exec probes cannot run as root.
-       Shell commands from your config would execute with root privileges.
-       Pass --allow-elevated-exec to override (a startup warning will be shown).")
-}
-
 #[derive(Clone, Copy, PartialEq)]
 #[allow(dead_code)]
 enum FullscreenView {
@@ -177,164 +136,6 @@ impl FullscreenView {
             FullscreenView::Scatter => ("scatter", "scatter plot: avg RTT vs loss (a: pick axes)"),
         }
     }
-}
-
-fn eff_interval(ov: Option<u64>, global: u64) -> u64 {
-    ov.unwrap_or(global)
-}
-fn eff_timeout(ov: Option<f64>, global: f64) -> f64 {
-    ov.unwrap_or(global)
-}
-fn eff_resolve(no_dns_refresh: bool, ov: Option<u64>, global: u64) -> u64 {
-    if no_dns_refresh {
-        0
-    } else {
-        ov.unwrap_or(global)
-    }
-}
-
-/// Startup error for when a target needs ICMP but raw sockets can't be opened.
-/// vlat never silently swaps ICMP for UDP, so tell the user how to get ICMP
-/// working or how to pick a different probe mode explicitly.
-///
-/// `icmp_targets` holds `(spec, host)` pairs; the first host seeds the examples.
-fn print_icmp_unavailable_error(reason: &str, icmp_targets: &[(String, String)]) {
-    use std::io::IsTerminal;
-    // Wrap to the terminal width; when stderr is redirected, don't wrap at all.
-    let width = if std::io::stderr().is_terminal() {
-        term_size().0 as usize
-    } else {
-        usize::MAX
-    };
-    for line in icmp_unavailable_lines(reason, icmp_targets, width) {
-        eprintln!("{}", line);
-    }
-}
-
-/// Build the ICMP-unavailable error text wrapped to `width` columns.  Prose is
-/// word-wrapped with a hanging indent; commands are never split (they must stay
-/// copy-pasteable), and switch from `cmd   # note` columns to a stacked
-/// `# note` / `cmd` layout when the columns would not fit.
-#[expect(clippy::too_many_lines)]
-fn icmp_unavailable_lines(
-    reason: &str,
-    icmp_targets: &[(String, String)],
-    width: usize,
-) -> Vec<String> {
-    const MAX_LISTED: usize = 5;
-    let mut out = Vec::new();
-    let prose = |out: &mut Vec<String>, first: &str, rest: &str, text: &str| {
-        let avail = width.saturating_sub(first.chars().count()).max(20);
-        for (i, l) in crate::ui::labels::wrap_text(text, avail)
-            .into_iter()
-            .enumerate()
-        {
-            out.push(format!("{}{}", if i == 0 { first } else { rest }, l));
-        }
-    };
-
-    let mut listed = icmp_targets
-        .iter()
-        .take(MAX_LISTED)
-        .map(|(spec, _)| spec.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if icmp_targets.len() > MAX_LISTED {
-        listed.push_str(&format!(", ... ({} more)", icmp_targets.len() - MAX_LISTED));
-    }
-    let host = icmp_targets
-        .first()
-        .map(|(_, h)| h.as_str())
-        .unwrap_or("example.net");
-    // IPv6 literals need brackets in URL form.
-    let url_host = if host.contains(':') {
-        format!("[{}]", host)
-    } else {
-        host.to_string()
-    };
-
-    prose(
-        &mut out,
-        "error: ",
-        "  ",
-        &format!("ICMP is unavailable ({})", reason),
-    );
-    prose(
-        &mut out,
-        "  ",
-        "  ",
-        "ICMP is the default probe mode and needs root, CAP_NET_RAW, or (Linux) unprivileged ping.",
-    );
-    prose(&mut out, "  target(s) using ICMP: ", "    ", &listed);
-
-    let fixes = [
-        (
-            "sudo setcap cap_net_raw+ep $(which vlat)".to_string(),
-            "grant raw-socket capability once (Linux)",
-        ),
-        (
-            "sudo sysctl -w net.ipv4.ping_group_range=\"0 2147483647\"".to_string(),
-            "or allow unprivileged ping (Linux)",
-        ),
-        (
-            "sudo vlat ...".to_string(),
-            "or run as root / Administrator",
-        ),
-    ];
-    let modes = [
-        (format!("vlat --mode udp {}", host), "all targets via UDP"),
-        (format!("vlat udp://{}", url_host), "one target via UDP"),
-        (
-            format!("vlat tcp://{}:443", url_host),
-            "one target via TCP connect",
-        ),
-    ];
-    let cmd_w = fixes
-        .iter()
-        .chain(modes.iter())
-        .map(|(c, _)| c.chars().count())
-        .max()
-        .unwrap_or(0);
-    let note_w = fixes
-        .iter()
-        .chain(modes.iter())
-        .map(|(_, n)| n.chars().count())
-        .max()
-        .unwrap_or(0);
-    let columns = 4 + cmd_w + 5 + note_w <= width;
-    let commands = |out: &mut Vec<String>, rows: &[(String, &str)]| {
-        for (cmd, note) in rows {
-            if columns {
-                out.push(format!("    {:<w$}   # {}", cmd, note, w = cmd_w));
-            } else {
-                let avail = width.saturating_sub(6).max(20);
-                for l in crate::ui::labels::wrap_text(note, avail) {
-                    out.push(format!("    # {}", l));
-                }
-                out.push(format!("    {}", cmd));
-            }
-        }
-    };
-
-    out.push(String::new());
-    out.push("  to enable ICMP:".to_string());
-    commands(&mut out, &fixes);
-    out.push(String::new());
-    prose(
-        &mut out,
-        "  ",
-        "  ",
-        "or choose a probe mode that needs no privileges:",
-    );
-    commands(&mut out, &modes);
-    out.push(String::new());
-    prose(
-        &mut out,
-        "  more info: ",
-        "    ",
-        "vlat --explain (probe modes, ICMP permissions)",
-    );
-    out
 }
 
 fn mode_label_str(mode: &PingMode, port: u16, args: &Args) -> String {
@@ -407,497 +208,32 @@ pub async fn run(
     mut args: Args,
     session_ctx: crate::session::SessionCtx,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Expand any IP range (`192.168.1.1-20`) or CIDR (`192.168.1.0/24`) target specs
-    // into their individual hosts before anything else looks at args.targets.
-    args.targets = expand_target_specs(&args.targets).map_err(|e| format!("error: {}", e))?;
-    if args.dual_stack {
-        args.targets =
-            expand_dual_stack(&args.targets, &args).map_err(|e| format!("error: {}", e))?;
-    }
-    if args.targets.len() > crate::constants::MAX_TARGETS {
-        eprintln!(
-            "error: {} targets requested, vlat allows at most {}",
-            args.targets.len(),
-            crate::constants::MAX_TARGETS
-        );
-        eprintln!("  narrow the range/CIDR block or split targets across multiple runs");
-        process::exit(1);
-    }
-
-    // Validate and parse the optional bind address up front
-    let bind_ip: Option<std::net::IpAddr> = match &args.bind_addr {
-        Some(s) => Some(
-            s.parse()
-                .map_err(|_| format!("invalid bind address: '{}'", s))?,
-        ),
-        None => None,
-    };
-
-    // Build custom DNS resolver if --dns-server was specified; fail fast on bad spec.
-    let custom_dns_resolver: Option<DnsResolver> = if let Some(ref server) = args.dns_server {
-        Some(
-            build_dns_resolver(server)
-                .await
-                .map_err(|e| format!("--dns-server '{}': {}", server, e))?,
-        )
-    } else {
-        None
-    };
-
-    // --demo runs synthetic targets (see crate::demo) instead of real ones -
-    // no demo task ever uses a raw socket, so skip the ICMP capability probe.
-    let demo_count: Option<usize> = args.demo.then(|| args.demo_count.unwrap_or(5));
-    let target_count = demo_count.unwrap_or(args.targets.len());
-
-    // Open raw ICMP sockets only if some target actually probes with ICMP (the
-    // default mode).  There is no UDP fallback: if ICMP is needed but
-    // unavailable, exit with an error explaining how to fix it.
-    let icmp_targets: Vec<(String, String)> = if demo_count.is_some() {
-        Vec::new()
-    } else {
-        args.targets
-            .iter()
-            .filter_map(|spec| {
-                parse_target_spec(spec, &args)
-                    .ok()
-                    .filter(|p| p.mode == PingMode::Icmp)
-                    .map(|p| (spec.clone(), p.host.to_string()))
-            })
-            .collect()
-    };
-    let icmp_available = !icmp_targets.is_empty();
-    let (icmp_client_v4, icmp_client_v6) = if icmp_available {
-        match setup_icmp(bind_ip) {
-            Ok(clients) => clients,
-            Err(e) => {
-                print_icmp_unavailable_error(&e, &icmp_targets);
-                process::exit(1);
-            }
-        }
-    } else {
-        (None, None)
-    };
-
-    // Reject exact duplicate target specs up front.
-    {
-        let mut seen = std::collections::HashSet::new();
-        for spec in &args.targets {
-            let key = spec.trim().to_lowercase();
-            if !seen.insert(key) {
-                eprintln!("error: duplicate target '{}' - use per-target overrides to probe the same host differently", spec);
-                eprintln!("  e.g.  {}:tcp:80 {}:tcp:443", spec, spec);
-                process::exit(1);
-            }
-        }
-    }
-
-    let is_multi = target_count > 1;
-    let stagger_ms = if !is_multi {
-        0
-    } else {
-        (args.interval / target_count as u64).min(100)
-    };
-
-    // Per-slot probe config and display state, index-aligned.
-    let mut targets: Vec<TargetConfig> = Vec::with_capacity(target_count);
-    let mut mode_labels: Vec<String> = Vec::with_capacity(target_count);
-    let mut states: Vec<TargetState> = Vec::with_capacity(target_count);
+    let startup::Startup {
+        target_count,
+        slots:
+            startup::Slots {
+                mut targets,
+                mut mode_labels,
+                mut states,
+            },
+        mut probes,
+        mut dns,
+        events:
+            startup::ProbeEvents {
+                results: mut rx,
+                started: mut start_rx,
+                init_resolved: mut init_resolve_rx,
+                resolved: mut resolve_rx,
+            },
+        init_resolves: mut init_resolves_remaining,
+        mut output_file,
+        warn_elevated_exec,
+    } = startup::prepare(&mut args).await?;
 
     // Targets removed at runtime - kept for the end-of-session summary.
     let deleted_states: Vec<TargetState> = Vec::new();
     let deleted_mode_labels: Vec<String> = Vec::new();
 
-    let (probe_tx, mut rx) = mpsc::unbounded_channel::<ProbeResult>();
-    let (start_tx, mut start_rx) = mpsc::unbounded_channel::<ProbeStarted>();
-    let icmp4_arc = icmp_client_v4.map(std::sync::Arc::new);
-    let icmp6_arc = icmp_client_v6.map(std::sync::Arc::new);
-
-    // ICMP duplicate detector - raw socket listeners, only active when ICMP is available.
-    let dup_tracker: Option<Arc<IcmpDupTracker>> = if icmp_available {
-        let t = Arc::new(IcmpDupTracker::new());
-        t.spawn_listeners();
-        Some(t)
-    } else {
-        None
-    };
-    let dns_query_arc = Arc::new(args.dns_query.clone());
-    let tls_config_arc = Arc::new({
-        use crate::cli::TlsVersionArg;
-        let verify = if args.tls_no_verify {
-            TlsVerify::Skip
-        } else if let Some(ref path) = args.tls_cert {
-            TlsVerify::Cert(path.clone())
-        } else {
-            TlsVerify::System
-        };
-        let version = match args.tls_version {
-            TlsVersionArg::Any => TlsVersion::Any,
-            TlsVersionArg::V12 => TlsVersion::V12,
-            TlsVersionArg::V13 => TlsVersion::V13,
-        };
-        TlsConfig { verify, version }
-    });
-
-    // Preflight: if any target uses a TLS probe mode and cert validation is enabled,
-    // verify the system cert store is loadable before entering the TUI.
-    if matches!(tls_config_arc.verify, TlsVerify::System) {
-        let has_tls_target = args.targets.iter().any(|spec| {
-            parse_target_spec(spec, &args)
-                .map(|p| {
-                    matches!(
-                        p.mode,
-                        PingMode::Https | PingMode::Tls | PingMode::Smtps | PingMode::Quic
-                    )
-                })
-                .unwrap_or(false)
-        });
-        if has_tls_target {
-            let result = rustls_native_certs::load_native_certs();
-            if result.certs.is_empty() {
-                match result.errors.first() {
-                    Some(e) => eprintln!("vlat: cannot load system certificate store: {}", e),
-                    None => eprintln!("vlat: system certificate store is empty"),
-                }
-                eprintln!("  To skip TLS certificate validation, use --tls-no-verify");
-                process::exit(1);
-            }
-        }
-    }
-
-    // Must run before any probe task is spawned: a task can launch its command
-    // on another worker thread before process::exit stops the process.
-    let warn_elevated_exec = match check_exec_privileges(&args, is_elevated()) {
-        Ok(warn) => warn,
-        Err(msg) => {
-            eprintln!("{msg}");
-            process::exit(1);
-        }
-    };
-
-    // Stable task_id → state-slot mapping; per-task cancel senders.
-    let mut next_task_id: usize = 0;
-    let mut task_id_to_state: HashMap<usize, usize> = HashMap::new();
-    let mut task_cancels: Vec<(usize, watch::Sender<bool>)> = Vec::new(); // (task_id, cancel_tx)
-
-    // --duration deadline, shared by every probe task and the main loop.
-    let probe_deadline = args
-        .duration
-        .map(|ms| time::Instant::now() + Duration::from_millis(ms));
-
-    // Allocate a task id and cancel channel, spawn the probe task for `slot`,
-    // and register both in the bookkeeping maps.
-    macro_rules! start_probe {
-        ($slot:expr, $start_delay:expr) => {{
-            let slot = $slot;
-            let cfg = &targets[slot];
-            let tid = next_task_id;
-            next_task_id += 1;
-            let (per_cancel_tx, per_cancel_rx) = watch::channel(false);
-            spawn_probe_task(crate::probe::ProbeTask {
-                task_id: tid,
-                ip_shared: cfg.ip.clone(),
-                interval: cfg.interval,
-                timeout: cfg.timeout,
-                mode: cfg.mode.clone(),
-                port: cfg.port,
-                icmp4: icmp4_arc.clone(),
-                icmp6: icmp6_arc.clone(),
-                bind_ip,
-                hostname: cfg.hostname.as_ref().map(|h| Arc::new(h.clone())),
-                dns_query: dns_query_arc.clone(),
-                tls_config: tls_config_arc.clone(),
-                http_path: cfg.http_path.clone(),
-                exec_cmd: cfg.exec_cmd.clone(),
-                tx: probe_tx.clone(),
-                start_tx: start_tx.clone(),
-                cancel: per_cancel_rx,
-                start_delay: $start_delay,
-                dup_tracker: dup_tracker.clone(),
-                max_probes: args.count,
-                stop_at: probe_deadline,
-            });
-            task_id_to_state.insert(tid, slot);
-            task_cancels.push((tid, per_cancel_tx));
-        }};
-    }
-
-    // Channel for initial async resolve results (multi-target only).
-    let (init_resolve_tx, mut init_resolve_rx) = mpsc::unbounded_channel::<InitResolveResult>();
-    // How many initial resolves are still outstanding (used as a select! guard).
-    let mut init_resolves_remaining: usize = 0;
-
-    let placeholder_ip: std::net::IpAddr = "0.0.0.0".parse().unwrap();
-
-    if let Some(n) = demo_count {
-        // Synthetic targets (see crate::demo): no DNS, no sockets, no real
-        // IP/hostname. Each slot gets its own spawn_demo_task instead of
-        // spawn_probe_task, sending the same ProbeStarted/ProbeResult
-        // messages a real probe would over the same channels, so nothing
-        // downstream of this block needs to know the data isn't real.
-        for (slot, dt) in crate::demo::demo_targets(n).into_iter().enumerate() {
-            let mut s = TargetState::new(dt.label.clone());
-            s.host = dt.addr.clone();
-            s.current_ip = dt.addr.parse().ok();
-            mode_labels.push(dt.mode_tag.to_string());
-            targets.push(TargetConfig {
-                mode: PingMode::Icmp,
-                port: 0,
-                ip: Arc::new(Mutex::new(s.current_ip.unwrap_or(placeholder_ip))),
-                hostname: None,
-                interval: args.interval,
-                timeout: args.timeout,
-                resolve_interval: 0,
-                ip_prefs: (false, false),
-                http_path: Arc::new(String::new()),
-                exec_cmd: Arc::new(String::new()),
-            });
-
-            let tid = next_task_id;
-            next_task_id += 1;
-            let (per_cancel_tx, per_cancel_rx) = watch::channel(false);
-            spawn_demo_task(
-                tid,
-                dt.profile,
-                dt.script,
-                targets[slot].interval,
-                probe_tx.clone(),
-                start_tx.clone(),
-                per_cancel_rx,
-                Duration::from_millis(stagger_ms * slot as u64),
-                args.count,
-                probe_deadline,
-            );
-            task_id_to_state.insert(tid, slot);
-            task_cancels.push((tid, per_cancel_tx));
-
-            states.push(s);
-        }
-    } else if !is_multi {
-        // Single target: resolve synchronously before TUI starts (error out on failure).
-        // Show a spinner on stderr while DNS is in flight so the terminal isn't blank.
-        let needs_dns = {
-            let p =
-                parse_target_spec(&args.targets[0], &args).map_err(|e| format!("error: {}", e))?;
-            p.host.parse::<std::net::IpAddr>().is_err() && p.mode != PingMode::Exec
-        };
-        let spinner_task: Option<tokio::task::JoinHandle<()>> = if needs_dns {
-            let host = {
-                let p = parse_target_spec(&args.targets[0], &args)
-                    .map_err(|e| format!("error: {}", e))?;
-                p.host.to_string()
-            };
-            let ascii = args.ascii;
-            Some(tokio::spawn(async move {
-                use std::io::Write;
-                let unicode_frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                let ascii_frames = ["|", "/", "-", "\\"];
-                let mut i = 0usize;
-                loop {
-                    let frame = if ascii {
-                        ascii_frames[i % ascii_frames.len()]
-                    } else {
-                        unicode_frames[i % unicode_frames.len()]
-                    };
-                    eprint!("\r{} Resolving {}...", frame, host);
-                    let _ = std::io::stderr().flush();
-                    i += 1;
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }))
-        } else {
-            None
-        };
-        let rt_result =
-            parse_and_resolve(&args.targets[0], &args, custom_dns_resolver.as_ref()).await;
-        if let Some(task) = spinner_task {
-            task.abort();
-            eprint!("\r\x1B[2K");
-        }
-        let rt = rt_result?;
-        let eff_mode = rt.mode.clone();
-        let eff_port = rt.port;
-        let mode_label = mode_label_str(&eff_mode, eff_port, &args);
-        let exec_cmd_str = rt
-            .exec_cmd
-            .or_else(|| args.exec_cmd.clone())
-            .unwrap_or_default();
-        let mut s = TargetState::new(rt.label.clone());
-        s.host = rt.hostname.clone().unwrap_or_else(|| rt.ip.to_string());
-        s.current_ip = Some(rt.ip);
-        s.custom_label = rt.label_is_custom;
-        if eff_mode == PingMode::Exec {
-            s.exec_cmd = exec_cmd_str.clone();
-        }
-        mode_labels.push(mode_label);
-        states.push(s);
-        targets.push(TargetConfig {
-            mode: eff_mode,
-            port: eff_port,
-            ip: Arc::new(Mutex::new(rt.ip)),
-            hostname: rt.hostname.clone(),
-            interval: eff_interval(rt.interval, args.interval),
-            timeout: eff_timeout(rt.timeout, args.timeout),
-            resolve_interval: eff_resolve(
-                args.no_dns_refresh,
-                rt.resolve_interval,
-                args.resolve_interval,
-            ),
-            ip_prefs: ip_prefs(rt.ip_version, &args),
-            http_path: Arc::new(rt.http_path.unwrap_or_else(|| args.http_path.clone())),
-            exec_cmd: Arc::new(exec_cmd_str),
-        });
-
-        start_probe!(0, Duration::from_millis(0));
-    } else {
-        // Multi-target: parse specs, create states.  IP-literal targets are ready immediately;
-        // hostname targets are grouped so one DNS query is shared across all slots with the
-        // same name - both on startup and during periodic re-resolution.
-        for (slot, spec) in args.targets.iter().enumerate() {
-            let parsed = parse_target_spec(spec, &args).map_err(|e| format!("error: {}", e))?;
-            let host = parsed.host;
-            let mode = parsed.mode;
-            let port = parsed.port;
-            let label_override = parsed.overrides.label.clone();
-            let http_path_str = parsed
-                .overrides
-                .http_path
-                .clone()
-                .unwrap_or_else(|| args.http_path.clone());
-            let exec_cmd_str = parsed
-                .overrides
-                .exec_cmd
-                .clone()
-                .or_else(|| args.exec_cmd.clone())
-                .unwrap_or_default();
-            if mode == PingMode::Exec && exec_cmd_str.is_empty() {
-                return Err(format!(
-                    "exec target '{}' requires a command - use exec=<cmd> inline or --exec-cmd",
-                    host
-                )
-                .into());
-            }
-            let eff_mode = mode;
-            let eff_port = port;
-            let mode_label = mode_label_str(&eff_mode, eff_port, &args);
-            let input_is_ip = host.parse::<std::net::IpAddr>().is_ok();
-            let init_label = label_override.clone().unwrap_or_else(|| host.to_string());
-            let mut s = TargetState::new(init_label);
-            s.host = host.to_string();
-            s.custom_label = label_override.is_some();
-            if eff_mode == PingMode::Exec {
-                s.exec_cmd = exec_cmd_str.clone();
-            }
-            mode_labels.push(mode_label);
-
-            let ready_now = input_is_ip || eff_mode == PingMode::Exec;
-            let (ip, hostname) = if ready_now {
-                // IP literal or exec target - no DNS needed; start probe task immediately.
-                let ip: std::net::IpAddr = if input_is_ip {
-                    host.parse().unwrap()
-                } else {
-                    placeholder_ip
-                };
-                s.current_ip = Some(ip);
-                // For exec targets the host string is a label, not a real hostname,
-                // but we still pass it so VLAT_HOST is set in the child environment.
-                let hostname =
-                    (eff_mode == PingMode::Exec && !input_is_ip).then(|| host.to_string());
-                (ip, hostname)
-            } else {
-                // Hostname - defer until DNS resolves (grouped with peers sharing the same name).
-                s.resolving = true;
-                (placeholder_ip, Some(host.to_string()))
-            };
-            states.push(s);
-            targets.push(TargetConfig {
-                mode: eff_mode,
-                port: eff_port,
-                ip: Arc::new(Mutex::new(ip)),
-                hostname,
-                interval: eff_interval(parsed.overrides.interval, args.interval),
-                timeout: eff_timeout(parsed.overrides.timeout, args.timeout),
-                resolve_interval: eff_resolve(
-                    args.no_dns_refresh,
-                    parsed.overrides.resolve_interval,
-                    args.resolve_interval,
-                ),
-                ip_prefs: ip_prefs(parsed.overrides.ip_version, &args),
-                http_path: Arc::new(http_path_str),
-                exec_cmd: Arc::new(exec_cmd_str),
-            });
-            if ready_now {
-                start_probe!(slot, Duration::from_millis(stagger_ms * slot as u64));
-            }
-        }
-
-        // Group hostname slots by hostname and address family, then fire one DNS lookup
-        // per group - the family is part of the key so ip=4 and ip=6 copies of the same
-        // name each get their own address.
-        let mut hostname_groups: HashMap<(String, (bool, bool)), Vec<usize>> = HashMap::new();
-        for (slot, cfg) in targets.iter().enumerate() {
-            if !cfg.uses_dns() {
-                continue;
-            }
-            if let Some(ref h) = cfg.hostname {
-                hostname_groups
-                    .entry((h.clone(), cfg.ip_prefs))
-                    .or_default()
-                    .push(slot);
-            }
-        }
-        for ((host_str, (prefer_v4, prefer_v6)), slots) in hostname_groups {
-            let tx2 = init_resolve_tx.clone();
-            let dns_resolver = custom_dns_resolver.clone();
-            tokio::spawn(async move {
-                match resolve_ip(&host_str, prefer_v4, prefer_v6, dns_resolver.as_ref()).await {
-                    Err(msg) => {
-                        let _ = tx2.send(InitResolveResult::Err { slots, msg });
-                    }
-                    Ok(ip) => {
-                        let label = format!("{} ({})", host_str, ip);
-                        let _ = tx2.send(InitResolveResult::Ok {
-                            slots,
-                            ip,
-                            hostname: Some(host_str),
-                            label,
-                        });
-                    }
-                }
-            });
-            init_resolves_remaining += 1;
-        }
-        drop(init_resolve_tx); // clones held by tasks; drop ours so channel closes when all done
-    }
-    // Keep probe_tx alive so rx.recv() only returns None on cancel, not on task exit.
-
-    // File output
-    let mut output_file: Option<OutputFile> = if let Some(ref path) = args.output {
-        let fmt = detect_format(path, args.output_format.as_ref());
-        let result = match fmt {
-            OutputFormat::Csv => open_csv(path).map(|w| OutputFile::Csv(Box::new(w))),
-            OutputFormat::Json => open_json(path).map(OutputFile::Json),
-        };
-        match result {
-            Ok(f) => {
-                crate::logfile::write(&format!("output: logging to '{}'", path));
-                Some(f)
-            }
-            Err(e) => {
-                crate::logfile::write(&format!("output: cannot open file '{}': {}", path, e));
-                eprintln!("Warning: cannot open output file '{}': {}", path, e);
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    // DNS re-resolution
-    let (resolve_tx, mut resolve_rx) = mpsc::unbounded_channel::<ResolveResult>();
-    let mut resolve_last: Vec<std::time::Instant> = vec![std::time::Instant::now(); states.len()];
-    // Tracks slots whose initial DNS resolution failed; cleared on first success.
-    // These slots retry every 5 seconds instead of waiting the full resolve_interval.
-    let mut never_resolved: Vec<bool> = vec![false; states.len()];
     // --count is per target: done once every target has N results back (drops
     // included). Targets whose initial DNS lookup failed never probe, so they
     // count as done rather than holding the session open forever.
@@ -906,7 +242,7 @@ pub async fn run(
             args.count.is_some_and(|n| {
                 states
                     .iter()
-                    .zip(&never_resolved)
+                    .zip(dns.never_resolved())
                     .all(|(s, &nr)| nr || s.total_sent >= n)
             })
         };
@@ -914,55 +250,7 @@ pub async fn run(
     let mut resolve_check = time::interval(Duration::from_secs(1));
     resolve_check.tick().await; // consume initial immediate tick
 
-    // Startup terminal size check — before entering raw mode so a clean error
-    // can be printed to stderr.  Uses initial col_widths derived from states.
-    {
-        use crate::cli::ViewMode;
-        let start_view = if args.worm || args.view == ViewMode::Worm {
-            "worm"
-        } else if args.radar || args.view == ViewMode::Radar {
-            "radar"
-        } else if args.ekg || args.view == ViewMode::Ekg {
-            "ekg"
-        } else if args.bars || args.view == ViewMode::Bars {
-            "bars"
-        } else if args.cards || args.view == ViewMode::Cards {
-            "cards"
-        } else if args.fullscreen || args.view == ViewMode::Graph {
-            "graph"
-        } else if args.pong || args.view == ViewMode::Pong {
-            "pong"
-        } else {
-            "list"
-        };
-        if let Ok((term_w, term_h)) = terminal::size() {
-            let init_cw = compute_col_widths(
-                &states,
-                args.is_window(),
-                &args.extra_stats,
-                &args.hidden_base_stats,
-                args.ipv6,
-                &args.column_vis,
-                args.interval,
-            );
-            let (min_w, min_h) = min_size(
-                start_view,
-                states.len(),
-                args.keys,
-                true,
-                &init_cw,
-                &mode_labels,
-                args.column_vis.mode,
-            );
-            if term_w < min_w || term_h < min_h {
-                eprintln!(
-                    "vlat: terminal too small for {} view\n  Current: {}w × {}h\n  Needed:  {}w × {}h",
-                    start_view, term_w, term_h, min_w, min_h
-                );
-                std::process::exit(1);
-            }
-        }
-    }
+    startup::check_terminal_size(&args, &states, &mode_labels);
 
     // The active screensaver view (worm, radar, ...), if any - see `screensaver`.
     let mut saver: Option<Screensaver> = Screensaver::view_from_args(&args)
@@ -1266,57 +554,6 @@ pub async fn run(
     let mut states_snapshot = states.clone();
     let mut saver_snapshot = saver.clone();
 
-    macro_rules! fire_due_resolves {
-        ($force:expr) => {{
-            let now = std::time::Instant::now();
-            // Group slots by hostname and address family so each unique pair gets one DNS query.
-            let mut hostname_groups: HashMap<(String, (bool, bool)), Vec<usize>> = HashMap::new();
-            for (i, cfg) in targets.iter().enumerate() {
-                if !cfg.uses_dns() || cfg.resolve_interval == 0 {
-                    continue;
-                }
-                let Some(ref host) = cfg.hostname else {
-                    continue;
-                };
-                hostname_groups
-                    .entry((host.clone(), cfg.ip_prefs))
-                    .or_default()
-                    .push(i);
-            }
-            for ((host, (prefer_v4, prefer_v6)), indices) in hostname_groups {
-                // Fire if forced or any slot in the group is past its resolve interval.
-                let any_due = $force
-                    || indices.iter().any(|&i| {
-                        if states[i].resolving {
-                            return false;
-                        }
-                        let eff_interval = if never_resolved[i] {
-                            5
-                        } else {
-                            targets[i].resolve_interval
-                        };
-                        now.duration_since(resolve_last[i]).as_secs() >= eff_interval
-                    });
-                if !any_due {
-                    continue;
-                }
-                for &i in &indices {
-                    resolve_last[i] = now;
-                    states[i].resolving = true;
-                    states[i].resolve_error = None;
-                }
-                fire_resolve(
-                    indices,
-                    host,
-                    prefer_v4,
-                    prefer_v6,
-                    resolve_tx.clone(),
-                    custom_dns_resolver.clone(),
-                );
-            }
-        }};
-    }
-
     // Session snapshot: settings (including runtime view/sort/keys toggles)
     // plus per-target summary stats.  Fired every SESSION_SAVE_SECS and at exit.
     macro_rules! save_session {
@@ -1556,7 +793,7 @@ pub async fn run(
 
     // --duration: once the deadline passes no new probes are sent; exit as soon as
     // every probe already in flight has reported (bounded by --timeout).
-    let deadline_sleep = time::sleep_until(probe_deadline.unwrap_or_else(time::Instant::now));
+    let deadline_sleep = time::sleep_until(probes.stop_at().unwrap_or_else(time::Instant::now));
     tokio::pin!(deadline_sleep);
     let mut deadline_passed = false;
     macro_rules! in_flight_drained {
@@ -1567,7 +804,7 @@ pub async fn run(
     macro_rules! on_probe_started {
         ($started:expr) => {{
             let started = $started;
-            if let Some(&slot) = task_id_to_state.get(&started.task_id) {
+            if let Some(slot) = probes.slot_for(started.task_id) {
                 states[slot].record_sent(started.seq);
                 session_probes_sent += 1;
             }
@@ -1590,7 +827,7 @@ pub async fn run(
             }
 
             // --duration deadline reached
-            _ = &mut deadline_sleep, if probe_deadline.is_some() && !deadline_passed => {
+            _ = &mut deadline_sleep, if probes.stop_at().is_some() && !deadline_passed => {
                 deadline_passed = true;
                 // Record probes sent just before the deadline so they count as in flight.
                 while let Ok(started) = start_rx.try_recv() { on_probe_started!(started); }
@@ -1935,7 +1172,7 @@ pub async fn run(
                                                     dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
                                                 }
                                                 HelpItem::ReResolve => {
-                                                    if !args.no_dns_refresh { fire_due_resolves!(true); }
+                                                    if !args.no_dns_refresh { dns.refresh(true, &targets, &mut states); }
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 }
                                                 HelpItem::LoggingMenu => {
@@ -2004,7 +1241,7 @@ pub async fn run(
                                             }
                                             KeyCode::Char('k') => { show_col_keys = !show_col_keys; }
                                             KeyCode::Char('w') => { open_window_picker!(); }
-                                            KeyCode::Char('r') if !args.no_dns_refresh => { fire_due_resolves!(true); }
+                                            KeyCode::Char('r') if !args.no_dns_refresh => { dns.refresh(true, &targets, &mut states); }
                                             KeyCode::Char('l') => {
                                                 if output_file.is_some() {
                                                     crate::logfile::write(&format!("output: {} logging stopped", output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
@@ -2505,7 +1742,7 @@ pub async fn run(
                                 }
                                 KeyCode::Char('w') => { open_window_picker!(); }
                                 KeyCode::Char('r') if !args.no_dns_refresh => {
-                                    fire_due_resolves!(true);
+                                    dns.refresh(true, &targets, &mut states);
                                 }
                                 KeyCode::Char('d') => {
                                     let view_cli = match fullscreen_view {
@@ -2569,10 +1806,7 @@ pub async fn run(
                 let Some(msg) = msg else { break };
 
                 // Ignore results from tasks whose target has been deleted
-                let slot = match task_id_to_state.get(&msg.task_id) {
-                    Some(&s) => s,
-                    None     => continue,
-                };
+                let Some(slot) = probes.slot_for(msg.task_id) else { continue };
 
                 let was_drop    = msg.outcome.is_err();
                 if !was_drop { session_packets_received += 1; }
@@ -2615,7 +1849,7 @@ pub async fn run(
                             for slot in &slots {
                                 states[*slot].resolving = false;
                                 states[*slot].resolve_error = Some(msg.clone());
-                                never_resolved[*slot] = true;
+                                dns.set_never_resolved(*slot, true);
                             }
                             if count_reached!() { break; }
                         }
@@ -2631,7 +1865,7 @@ pub async fn run(
                                 targets[slot].hostname = hostname.clone();
 
                                 // Spawn probe task for this now-resolved slot.
-                                start_probe!(slot, Duration::from_millis(stagger_ms * slot as u64));
+                                probes.start_staggered(slot, &targets[slot]);
                             }
                         }
                     }
@@ -2640,7 +1874,7 @@ pub async fn run(
 
             // DNS re-resolution tick (per-target check every second)
             _ = resolve_check.tick() => {
-                fire_due_resolves!(false);
+                dns.refresh(false, &targets, &mut states);
             }
 
             // DNS re-resolution result
@@ -2672,9 +1906,9 @@ pub async fn run(
                                     }
                                 } else {
                                     // First successful resolution after an initial failure -
-                                    never_resolved[i] = false;
+                                    dns.set_never_resolved(i, false);
                                     // no probe task was ever spawned for this slot, so start one now.
-                                    start_probe!(i, Duration::from_millis(0));
+                                    probes.start(i, &targets[i], Duration::ZERO);
                                 }
                             }
                         } else {
@@ -2838,10 +2072,7 @@ pub async fn run(
     // Final --summary-json snapshot with the run's last-known stats.
     save_summary_json!();
 
-    for (_, tx) in &task_cancels {
-        let _ = tx.send(true);
-    }
-    drop(probe_tx); // now let rx drain
+    probes.stop();
 
     // SIGHUP: the terminal is usually gone - restore what we can, print nothing.
     if let Some(sig @ crate::signals::Signal::Hup) = exit_signal {
@@ -3026,137 +2257,5 @@ fn sync_and_tick_scale_anim(states: &mut [TargetState]) {
         s.threshold_flash = s.threshold_flash.saturating_sub(1);
         s.drop_flash = s.drop_flash.saturating_sub(1);
         s.resolve_notice = s.resolve_notice.saturating_sub(1);
-    }
-}
-
-#[cfg(test)]
-mod exec_privilege_tests {
-    use super::*;
-
-    fn check(argv: &[&str], elevated: bool) -> Result<bool, &'static str> {
-        let argv = std::iter::once(&"vlat").chain(argv);
-        check_exec_privileges(&<Args as clap::Parser>::parse_from(argv), elevated)
-    }
-
-    #[test]
-    fn root_is_refused_for_any_exec_target() {
-        for argv in [
-            &["box:exec,exec=true"][..],
-            &["box:exec", "--exec-cmd", "true"],
-            &["1.1.1.1", "box:exec,exec=true"],
-            &["box", "--mode", "exec", "--exec-cmd", "true"],
-            // A bad spec must not hide an exec target next to it.
-            &["1.1.1.1,ip=bad", "box:exec,exec=true"],
-        ] {
-            let msg = check(argv, true).expect_err("must be refused");
-            assert!(msg.contains("--allow-elevated-exec"), "{argv:?}: {msg}");
-            assert!(!msg.contains("CAP_NET_RAW"), "only root is checked: {msg}");
-        }
-    }
-
-    #[test]
-    fn override_allows_root_with_a_warning() {
-        let argv = ["box:exec,exec=true", "--allow-elevated-exec"];
-        assert_eq!(check(&argv, true), Ok(true));
-        assert_eq!(check(&argv, false), Ok(false), "no warning unless root");
-    }
-
-    #[test]
-    fn unprivileged_non_exec_and_demo_runs_are_unaffected() {
-        assert_eq!(check(&["box:exec,exec=true"], false), Ok(false));
-        assert_eq!(check(&["1.1.1.1", "example.org:tcp:443"], true), Ok(false));
-        assert_eq!(check(&["--demo"], true), Ok(false));
-    }
-}
-
-#[cfg(test)]
-mod icmp_error_tests {
-    use super::*;
-
-    fn icmp_err(width: usize) -> Vec<String> {
-        let targets = vec![
-            ("1.1.1.1".to_string(), "1.1.1.1".to_string()),
-            (
-                "www.example.com,label=web".to_string(),
-                "www.example.com".to_string(),
-            ),
-        ];
-        icmp_unavailable_lines(
-            "cannot open ICMP socket: Operation not permitted (os error 1)",
-            &targets,
-            width,
-        )
-    }
-
-    #[test]
-    fn wide_uses_aligned_columns_and_url_examples() {
-        let lines = icmp_err(200);
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("    vlat udp://1.1.1.1 ")
-                    && l.contains("# one target via UDP")),
-            "{lines:#?}"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("    vlat tcp://1.1.1.1:443 ")),
-            "{lines:#?}"
-        );
-        let cols: Vec<usize> = lines.iter().filter_map(|l| l.find("   # ")).collect();
-        assert!(
-            cols.len() == 6 && cols.windows(2).all(|w| w[0] == w[1]),
-            "notes not aligned: {lines:#?}"
-        );
-    }
-
-    #[test]
-    fn narrow_wraps_prose_and_stacks_commands() {
-        for width in [40usize, 60, 100] {
-            let lines = icmp_err(width);
-            for l in &lines {
-                // Commands are never split; everything else must fit.
-                let is_cmd = l.starts_with("    vlat ") || l.starts_with("    sudo ");
-                assert!(
-                    is_cmd || l.chars().count() <= width,
-                    "width {width}: {l:?} too long"
-                );
-            }
-            // Stacked layout: note line directly above its command.
-            let i = lines
-                .iter()
-                .position(|l| l == "    vlat udp://1.1.1.1")
-                .expect("udp example");
-            assert_eq!(lines[i - 1], "    # one target via UDP");
-        }
-    }
-
-    #[test]
-    fn brackets_ipv6_in_url_examples() {
-        let lines = icmp_unavailable_lines(
-            "x",
-            &[("2001:db8::1".to_string(), "2001:db8::1".to_string())],
-            200,
-        );
-        assert!(
-            lines.iter().any(|l| l.contains("udp://[2001:db8::1] ")),
-            "{lines:#?}"
-        );
-        assert!(
-            lines.iter().any(|l| l.contains("tcp://[2001:db8::1]:443")),
-            "{lines:#?}"
-        );
-    }
-
-    #[test]
-    fn url_examples_parse_as_udp_and_tcp() {
-        let args = <Args as clap::Parser>::parse_from(["vlat", "x"]);
-        assert_eq!(
-            parse_target_spec("udp://1.1.1.1", &args).unwrap().mode,
-            PingMode::Udp
-        );
-        let p = parse_target_spec("tcp://[2001:db8::1]:443", &args).unwrap();
-        assert_eq!((p.mode, p.port), (PingMode::Tcp, 443));
     }
 }
