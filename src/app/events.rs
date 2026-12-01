@@ -1,0 +1,960 @@
+// vlat - A colorful, pretty and over-engineered yet easy to use ping monitoring utility.
+// Copyright (C) 2026  Jason D. Rivard <code@jrivard.org>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3 of the License.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! The main loop's event sources, and handlers for everything except keys.
+//!
+//! Handlers are synchronous and never draw.  They return a `Flow` telling the
+//! main loop what to do next.
+
+use std::collections::VecDeque;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
+
+use crossterm::event::EventStream;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::{self, Interval, MissedTickBehavior, Sleep};
+
+use super::startup::ProbeEvents;
+use super::{scale, screensaver, term_size, App};
+use crate::cli::Args;
+use crate::constants::{FAST_TICK_MS, SESSION_SAVE_SECS, SUMMARY_JSON_DEFAULT_SECS, UI_TICK_MS};
+use crate::signals::Signal;
+use crate::state::TargetState;
+use crate::types::{InitResolveResult, ProbeResult, ProbeStarted, ResolveResult};
+use crate::ui::DialogMode;
+
+/// What the main loop does after handling an event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[must_use]
+pub enum Flow {
+    /// Wait for the next event, without drawing.
+    Idle,
+    /// Draw a frame first.
+    Redraw,
+    /// Leave the main loop, without drawing.
+    Quit,
+}
+
+/// Everything the main loop waits on.  Separate from `App`, so that waiting
+/// doesn't borrow it.
+pub struct EventSources {
+    pub signals: UnboundedReceiver<Signal>,
+    pub keys: EventStream,
+    pub probes: ProbeEvents,
+    pub timers: Timers,
+    /// Ends at the --duration deadline.  Only meaningful if there is one.
+    pub deadline: Pin<Box<Sleep>>,
+}
+
+impl EventSources {
+    /// Start reading keys, and claim signals: from here on the first one is
+    /// handled by the main loop (see signals.rs).
+    pub fn new(probes: ProbeEvents, timers: Timers, stop_at: Option<time::Instant>) -> Self {
+        let keys = EventStream::new();
+        let deadline = Box::pin(time::sleep_until(
+            stop_at.unwrap_or_else(time::Instant::now),
+        ));
+        Self {
+            signals: crate::signals::claim(),
+            keys,
+            probes,
+            timers,
+            deadline,
+        }
+    }
+}
+
+pub struct Timers {
+    /// Checks for hostnames that are due another DNS lookup.
+    pub resolve_check: Interval,
+    pub ui: Interval,
+    pub fast: Interval,
+    pub graph: Interval,
+    pub stats: Interval,
+    pub session: Interval,
+    pub summary_json: Interval,
+}
+
+impl Timers {
+    /// Start the timers.  `resolve_check` is started earlier (see
+    /// `start_resolve_check`).
+    pub async fn start(args: &Args, resolve_check: Interval) -> Self {
+        let mut ui = time::interval(Duration::from_millis(UI_TICK_MS));
+        ui.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut fast = time::interval(Duration::from_millis(FAST_TICK_MS));
+        fast.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        Self {
+            resolve_check,
+            ui,
+            fast,
+            graph: time::interval(Duration::from_millis(args.graph_interval)),
+            stats: delayed_interval(60).await,
+            session: delayed_interval(SESSION_SAVE_SECS).await,
+            summary_json: delayed_interval(
+                args.summary_json_interval
+                    .unwrap_or(SUMMARY_JSON_DEFAULT_SECS),
+            )
+            .await,
+        }
+    }
+
+    /// Its ticks are counted from when the targets were set up, so start this
+    /// right after that.
+    pub async fn start_resolve_check() -> Interval {
+        delayed_interval(1).await
+    }
+}
+
+/// An interval that first ticks after `secs`, not immediately.
+async fn delayed_interval(secs: u64) -> Interval {
+    let mut interval = time::interval(Duration::from_secs(secs));
+    interval.tick().await; // consume the initial immediate tick
+    interval
+}
+
+impl App {
+    /// Quit like the matching key: SIGINT keeps the view on screen like
+    /// Ctrl-C, SIGTERM/SIGHUP clear it like 'q'.
+    pub fn on_signal(&mut self, sig: Signal) -> Flow {
+        crate::logfile::write(&format!("{} received, shutting down", sig.name()));
+        self.keep_display = sig == Signal::Int;
+        self.exit_signal = Some(sig);
+        Flow::Quit
+    }
+
+    // ── Probes ───────────────────────────────────────────────────────────────
+
+    /// The --duration deadline passed, so no new probes are sent.  Quit once
+    /// every probe in flight has reported (bounded by --timeout).
+    pub fn on_deadline(&mut self, started: &mut UnboundedReceiver<ProbeStarted>) -> Flow {
+        self.deadline_passed = true;
+        // Record probes sent just before the deadline so they count as in flight.
+        while let Ok(started) = started.try_recv() {
+            self.record_probe_started(&started);
+        }
+        if self.in_flight_drained() {
+            Flow::Quit
+        } else {
+            Flow::Idle
+        }
+    }
+
+    /// A probe was sent: advance the timeline immediately.  `None` means the
+    /// channel closed.
+    pub fn on_probe_started(&mut self, started: Option<ProbeStarted>) -> Flow {
+        let Some(started) = started else {
+            return Flow::Quit;
+        };
+        self.record_probe_started(&started);
+        Flow::Idle
+    }
+
+    /// `None` means the channel closed.
+    pub fn on_probe_result(&mut self, result: Option<ProbeResult>) -> Flow {
+        let Some(result) = result else {
+            return Flow::Quit;
+        };
+        // Ignore results from tasks whose target has been deleted.
+        let Some(slot) = self.probes.slot_for(result.task_id) else {
+            return Flow::Idle;
+        };
+        self.record_probe_result(slot, &result);
+        if self.count_reached() || (self.deadline_passed && self.in_flight_drained()) {
+            Flow::Quit
+        } else {
+            Flow::Idle
+        }
+    }
+
+    fn record_probe_started(&mut self, started: &ProbeStarted) {
+        if let Some(slot) = self.probes.slot_for(started.task_id) {
+            self.states[slot].record_sent(started.seq);
+            self.stats.probes_sent += 1;
+        }
+    }
+
+    fn record_probe_result(&mut self, slot: usize, result: &ProbeResult) {
+        let &ProbeResult {
+            seq, outcome, dup, ..
+        } = result;
+        if outcome.is_ok() {
+            self.stats.packets_received += 1;
+        }
+        self.stats.bytes_sent += result.bytes_sent;
+        self.stats.bytes_received += result.bytes_received;
+
+        let (state, target) = (&mut self.states[slot], &self.targets[slot]);
+        state.warn_rtt = self.args.warn_rtt; // for the `slow` status grade
+        state.record_result(seq, outcome, self.args.window, dup);
+        if outcome.is_err() && self.args.alert {
+            print!("\x07");
+        }
+        if let Some(file) = &mut self.output_file {
+            file.write_row(
+                state,
+                target.hostname.as_deref(),
+                target.port,
+                &target.mode,
+                seq,
+                dup,
+                outcome,
+            );
+        }
+        if let (Ok(rtt_ms), Some(threshold)) = (outcome, self.args.warn_rtt) {
+            if rtt_ms >= threshold {
+                print!("\x07");
+                state.threshold_flash = 6;
+            }
+        }
+    }
+
+    /// --count is per target: done once every target has that many results
+    /// (drops included).  Targets whose initial DNS lookup failed never probe,
+    /// so they count as done rather than holding the session open forever.
+    fn count_reached(&self) -> bool {
+        self.args.count.is_some_and(|n| {
+            self.states
+                .iter()
+                .zip(self.dns.never_resolved())
+                .all(|(s, &never_resolved)| never_resolved || s.total_sent >= n)
+        })
+    }
+
+    fn in_flight_drained(&self) -> bool {
+        self.states.iter().all(|s| s.pending_map.is_empty())
+    }
+
+    // ── DNS ──────────────────────────────────────────────────────────────────
+
+    /// A startup lookup finished (multi-target only), for every slot sharing it.
+    pub fn on_initial_resolve(&mut self, result: InitResolveResult) -> Flow {
+        match result {
+            InitResolveResult::Err { slots, msg } => {
+                crate::logfile::write(&format!("dns: {}", msg));
+                for slot in slots {
+                    self.states[slot].resolving = false;
+                    self.states[slot].resolve_error = Some(msg.clone());
+                    self.dns.set_never_resolved(slot, true);
+                }
+                if self.count_reached() {
+                    return Flow::Quit;
+                }
+            }
+            InitResolveResult::Ok {
+                slots,
+                ip,
+                hostname,
+                label,
+            } => {
+                for slot in slots {
+                    let (state, target) = (&mut self.states[slot], &mut self.targets[slot]);
+                    state.resolving = false;
+                    if !state.custom_label {
+                        state.label = label.clone();
+                    }
+                    state.current_ip = Some(ip);
+                    *target.ip.lock().unwrap() = ip;
+                    target.hostname = hostname.clone();
+                    self.probes.start_staggered(slot, target);
+                }
+            }
+        }
+        Flow::Idle
+    }
+
+    /// Look up every hostname that's due.
+    pub fn on_resolve_check(&mut self) -> Flow {
+        self.dns.refresh(false, &self.targets, &mut self.states);
+        Flow::Idle
+    }
+
+    /// A repeat lookup finished, for every slot sharing it.
+    pub fn on_resolved(&mut self, result: ResolveResult) -> Flow {
+        self.stats.re_resolves += 1;
+        for slot in result.indices {
+            let state = &mut self.states[slot];
+            state.resolving = false;
+            if let Some(ip) = result.new_ip {
+                if state.current_ip != Some(ip) {
+                    self.change_ip(slot, ip, &result.new_label);
+                }
+            } else if let Some(host) = &self.targets[slot].hostname {
+                // Restore the error so the UI shows it.
+                state.resolve_error = Some(format!("cannot resolve '{}'", host));
+                crate::logfile::write(&format!("dns: re-resolve failed for '{}'", host));
+            }
+        }
+        Flow::Idle
+    }
+
+    fn change_ip(&mut self, slot: usize, new_ip: IpAddr, label: &str) {
+        let (state, target) = (&mut self.states[slot], &self.targets[slot]);
+        let old_ip = state.current_ip;
+        state.prev_ip = old_ip;
+        *target.ip.lock().unwrap() = new_ip;
+        state.current_ip = Some(new_ip);
+        if !state.custom_label {
+            state.label = label.to_string();
+        }
+        state.last_scale = 0.0;
+        state.trail = VecDeque::new();
+        state.bar_ema = 0.0;
+        state.resolve_notice = 8;
+        if let Some(old_ip) = old_ip {
+            state.ip_changes += 1;
+            state.ip_changed_at = Some(crate::time::Instant::now());
+            if let Some(host) = &target.hostname {
+                crate::logfile::write(&format!(
+                    "dns: '{}' changed from {} to {}",
+                    host, old_ip, new_ip
+                ));
+            }
+        } else {
+            // First success after the initial lookup failed.  No probe task was
+            // ever started for this slot, so start one now.
+            self.dns.set_never_resolved(slot, false);
+            self.probes.start(slot, target, Duration::ZERO);
+        }
+    }
+
+    // ── Ticks ────────────────────────────────────────────────────────────────
+
+    /// Add a sample to each graph's history, independent of the probe rate.
+    pub fn on_graph_tick(&mut self) -> Flow {
+        for s in self.states.iter_mut().filter(|s| !s.waiting) {
+            s.flush_to_graph(self.graph_max_entries);
+        }
+        Flow::Idle
+    }
+
+    /// The 1 Hz tick: countdowns, aging, sorting and the RTT bars.
+    pub fn on_ui_tick(&mut self, now: Instant) -> Flow {
+        self.tick_count += 1;
+        // Advance the logo's waiting phase (1 Hz is enough resolution).
+        self.fullscreen_logo.tick();
+        self.dismiss_expired_toast(now);
+        if self.frozen {
+            return Flow::Idle;
+        }
+
+        match &mut self.dialog {
+            DialogMode::Warning { dismiss_at, .. } if now >= *dismiss_at => {
+                self.dialog = DialogMode::None;
+            }
+            // Help closes once its logo has finished drawing out.
+            DialogMode::Help {
+                dismiss_at, logo, ..
+            } if now >= *dismiss_at => logo.start_draw_out(),
+            _ => {}
+        }
+        sync_and_tick_scale_anim(&mut self.states);
+        // Age samples out of the stats window even when no results are
+        // arriving (a target that's down only produces a drop per timeout).
+        for s in &mut self.states {
+            s.expire_window_and_regrade(now, self.args.window);
+        }
+        self.sorting.tick(
+            &self.states,
+            &self.targets,
+            self.args.reverse_sort,
+            self.args.is_window(),
+            now,
+        );
+        self.update_bars();
+
+        // The fast tick owns frame pacing while it's running; an extra draw
+        // here would collide with its next frame.
+        if self.fast_mode_active() {
+            Flow::Idle
+        } else {
+            Flow::Redraw
+        }
+    }
+
+    /// The ~200 ms tick, running only while `fast_mode_active`: animations,
+    /// dialog countdowns, and the fast frame cadence.
+    pub fn on_fast_tick(&mut self, now: Instant) -> Flow {
+        self.dismiss_expired_toast(now);
+        match &mut self.dialog {
+            DialogMode::Help { logo, .. } => {
+                logo.tick();
+                if logo.is_done() {
+                    self.dialog = DialogMode::None;
+                }
+            }
+            DialogMode::About { logo, .. } => logo.tick(),
+            _ => {}
+        }
+        self.fullscreen_logo.tick();
+        if !self.frozen {
+            // Expire the graph dissolve animation in every view, so the flag
+            // can't stay armed (and pin the fast cadence) in screensaver modes.
+            // The frame this tick requests is what starts a scale change that
+            // was queued behind the animation that just ended.
+            scale::expire_graph_anims(&mut self.states, now);
+            self.step_screensaver();
+        }
+        Flow::Redraw
+    }
+
+    /// Advance the active screensaver, if any, with the same animation-locked
+    /// scale the next frame is drawn with.
+    fn step_screensaver(&mut self) {
+        let shared_scale = self.current_scale(&self.states);
+        if let Some(saver) = &mut self.saver {
+            saver.step(&screensaver::StepCtx {
+                states: &self.states,
+                args: &self.args,
+                term: term_size(),
+                show_headers: self.show_headers,
+                show_col_keys: self.show_col_keys,
+                shared_scale,
+                sort_mode: self.sorting.mode(),
+            });
+        }
+    }
+
+    /// Close a timed-out toast.  They time out even while frozen.
+    fn dismiss_expired_toast(&mut self, now: Instant) {
+        if let DialogMode::FreezeNotice { dismiss_at, .. }
+        | DialogMode::SortNotice { dismiss_at, .. }
+        | DialogMode::ThemeNotice { dismiss_at, .. }
+        | DialogMode::AxisNotice { dismiss_at, .. }
+        | DialogMode::ViewNotice { dismiss_at, .. } = &self.dialog
+        {
+            if now >= *dismiss_at {
+                self.dialog = DialogMode::None;
+            }
+        }
+    }
+
+    /// Update each RTT bar's smoothed position and its trail.
+    fn update_bars(&mut self) {
+        const EMA_ALPHA: f64 = 0.3;
+        const TRAIL_LEN: usize = 12;
+        let shared_scale = self.current_scale(&self.states);
+        if shared_scale <= 0.0 {
+            return;
+        }
+        for s in &mut self.states {
+            if s.waiting || s.last_was_drop || s.last_rtt <= 0.0 {
+                continue;
+            }
+            s.bar_ema = if s.bar_ema <= 0.0 {
+                s.last_rtt
+            } else {
+                EMA_ALPHA * s.last_rtt + (1.0 - EMA_ALPHA) * s.bar_ema
+            };
+            let frac = (s.bar_ema / shared_scale).clamp(0.0, 1.0) as f32;
+            s.trail.push_front(frac);
+            s.trail.truncate(TRAIL_LEN);
+        }
+    }
+}
+
+fn sync_and_tick_scale_anim(states: &mut [TargetState]) {
+    for s in states.iter_mut() {
+        s.scale_anim = s.scale_anim.and_then(|n| n.checked_sub(1));
+        if s.scale_anim.is_none() {
+            s.bar_anim_start = None;
+        }
+        s.threshold_flash = s.threshold_flash.saturating_sub(1);
+        s.drop_flash = s.drop_flash.saturating_sub(1);
+        s.resolve_notice = s.resolve_notice.saturating_sub(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::screensaver::Screensaver;
+    use crate::app::views::FullscreenView;
+    use crate::ui::LogoAnim;
+    use tokio::sync::mpsc;
+
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    /// An app whose slots are probed by the task with the same id.  The tasks
+    /// never get to send anything.  Needs a tokio runtime.
+    fn probing_app(flags: &[&str], n: usize) -> App {
+        let mut app = App::for_test(flags, n);
+        for slot in 0..n {
+            app.probes.start(slot, &app.targets[slot], HOUR);
+        }
+        app
+    }
+
+    fn started(task_id: usize, seq: usize) -> ProbeStarted {
+        ProbeStarted { task_id, seq }
+    }
+
+    fn result(task_id: usize, seq: usize, outcome: Result<f64, ()>) -> ProbeResult {
+        ProbeResult {
+            task_id,
+            seq,
+            outcome,
+            dup: false,
+            bytes_sent: 10,
+            bytes_received: 20,
+        }
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    fn probed_ip(app: &App, slot: usize) -> IpAddr {
+        *app.targets[slot].ip.lock().unwrap()
+    }
+
+    fn toast(dismiss_at: Instant) -> DialogMode {
+        DialogMode::FreezeNotice {
+            dismiss_at,
+            now_frozen: true,
+        }
+    }
+
+    fn warning(dismiss_at: Instant) -> DialogMode {
+        DialogMode::Warning {
+            dismiss_at,
+            message: String::new(),
+        }
+    }
+
+    fn is_open(app: &App) -> bool {
+        !matches!(app.dialog, DialogMode::None)
+    }
+
+    // ── Signals and probes ───────────────────────────────────────────────────
+
+    #[test]
+    fn only_sigint_keeps_the_view_on_screen() {
+        for (sig, keep) in [
+            (Signal::Int, true),
+            (Signal::Term, false),
+            (Signal::Hup, false),
+        ] {
+            let mut app = App::for_test(&[], 1);
+            assert_eq!(app.on_signal(sig), Flow::Quit);
+            assert_eq!((app.keep_display, app.exit_signal), (keep, Some(sig)));
+        }
+    }
+
+    #[test]
+    fn closed_probe_channels_quit() {
+        let mut app = App::for_test(&[], 1);
+        assert_eq!(app.on_probe_started(None), Flow::Quit);
+        assert_eq!(app.on_probe_result(None), Flow::Quit);
+    }
+
+    #[tokio::test]
+    async fn results_go_to_their_tasks_slot_and_are_counted() {
+        let mut app = probing_app(&[], 2);
+        let sent = |app: &App| [app.states[0].total_sent, app.states[1].total_sent];
+        let before = sent(&app);
+
+        assert_eq!(app.on_probe_started(Some(started(1, 9))), Flow::Idle);
+        assert_eq!(app.states[1].pending_map.len(), 1);
+        assert_eq!(app.on_probe_result(Some(result(1, 9, Ok(5.0)))), Flow::Idle);
+        assert!(app.states[1].pending_map.is_empty());
+        assert_eq!(app.states[1].last_rtt, 5.0);
+        assert_eq!(
+            app.on_probe_result(Some(result(1, 10, Err(())))),
+            Flow::Idle
+        );
+        assert_eq!(app.states[1].drops, 1);
+
+        assert_eq!(sent(&app), [before[0], before[1] + 2]);
+        let s = &app.stats;
+        assert_eq!((s.probes_sent, s.packets_received), (1, 1));
+        assert_eq!((s.bytes_sent, s.bytes_received), (20, 40));
+    }
+
+    #[tokio::test]
+    async fn messages_from_unknown_tasks_are_ignored() {
+        let mut app = probing_app(&["--count", "1"], 1);
+        assert_eq!(app.on_probe_started(Some(started(7, 0))), Flow::Idle);
+        // Not even a reason to check whether --count has been reached.
+        assert_eq!(app.on_probe_result(Some(result(7, 0, Ok(1.0)))), Flow::Idle);
+        let s = &app.stats;
+        assert_eq!((s.probes_sent, s.packets_received, s.bytes_sent), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn slow_replies_flash_from_the_threshold_up() {
+        for (outcome, flash) in [(Ok(99.0), 0), (Ok(100.0), 6)] {
+            let mut app = probing_app(&["--warn-rtt", "100"], 1);
+            let _ = app.on_probe_result(Some(result(0, 9, outcome)));
+            assert_eq!(app.states[0].threshold_flash, flash, "{outcome:?}");
+            assert_eq!(app.states[0].warn_rtt, Some(100.0));
+        }
+    }
+
+    // ── When to quit ─────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn count_needs_every_target_and_includes_drops() {
+        // Each target starts with 5 results.
+        let mut app = probing_app(&["--count", "6"], 2);
+        assert_eq!(app.on_probe_result(Some(result(0, 9, Ok(1.0)))), Flow::Idle);
+        assert_eq!(
+            app.on_probe_result(Some(result(0, 10, Ok(1.0)))),
+            Flow::Idle
+        );
+        assert_eq!(app.on_probe_result(Some(result(1, 9, Err(())))), Flow::Quit);
+    }
+
+    #[tokio::test]
+    async fn count_does_not_wait_for_targets_that_never_resolved() {
+        let failed = || InitResolveResult::Err {
+            slots: vec![1],
+            msg: "no such host".to_string(),
+        };
+        for (count, flow) in [("5", Flow::Quit), ("6", Flow::Idle)] {
+            let mut app = probing_app(&["--count", count], 2);
+            app.states[1] = TargetState::new("unresolved".to_string());
+            app.states[1].resolving = true;
+            assert_eq!(app.on_initial_resolve(failed()), flow, "--count {count}");
+        }
+        let mut app = probing_app(&[], 2);
+        assert_eq!(app.on_initial_resolve(failed()), Flow::Idle, "no --count");
+    }
+
+    #[tokio::test]
+    async fn deadline_waits_for_probes_in_flight() {
+        let mut app = probing_app(&[], 2);
+        let (_tx, mut rx) = mpsc::unbounded_channel();
+        for task in 0..2 {
+            let _ = app.on_probe_started(Some(started(task, 9)));
+        }
+        assert_eq!(app.on_deadline(&mut rx), Flow::Idle);
+        assert!(app.deadline_passed);
+        assert_eq!(app.on_probe_result(Some(result(0, 9, Ok(1.0)))), Flow::Idle);
+        assert_eq!(app.on_probe_result(Some(result(1, 9, Err(())))), Flow::Quit);
+    }
+
+    #[tokio::test]
+    async fn deadline_counts_probes_whose_start_is_still_queued() {
+        let mut app = probing_app(&[], 1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tx.send(started(0, 9)).unwrap();
+        assert_eq!(app.on_deadline(&mut rx), Flow::Idle);
+        assert_eq!(app.stats.probes_sent, 1);
+        assert_eq!(app.on_probe_result(Some(result(0, 9, Ok(1.0)))), Flow::Quit);
+    }
+
+    #[tokio::test]
+    async fn deadline_quits_at_once_if_nothing_is_in_flight() {
+        let mut app = probing_app(&[], 1);
+        let (_tx, mut rx) = mpsc::unbounded_channel();
+        assert_eq!(app.on_deadline(&mut rx), Flow::Quit);
+    }
+
+    #[tokio::test]
+    async fn drained_probes_only_quit_after_the_deadline() {
+        let mut app = probing_app(&[], 1);
+        let _ = app.on_probe_started(Some(started(0, 9)));
+        assert_eq!(app.on_probe_result(Some(result(0, 9, Ok(1.0)))), Flow::Idle);
+    }
+
+    // ── DNS ──────────────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn initial_resolve_starts_one_probe_per_slot() {
+        let mut app = App::for_test(&[], 3);
+        for s in &mut app.states {
+            (s.resolving, s.current_ip) = (true, None);
+        }
+        (app.states[2].label, app.states[2].custom_label) = ("mine".to_string(), true);
+        let resolved = InitResolveResult::Ok {
+            slots: vec![0, 2],
+            ip: ip("192.0.2.9"),
+            hostname: Some("h".to_string()),
+            label: "h (192.0.2.9)".to_string(),
+        };
+        assert_eq!(app.on_initial_resolve(resolved), Flow::Idle);
+
+        for slot in [0, 2] {
+            assert!(!app.states[slot].resolving);
+            assert_eq!(app.states[slot].current_ip, Some(ip("192.0.2.9")));
+            assert_eq!(probed_ip(&app, slot), ip("192.0.2.9"));
+            assert_eq!(app.targets[slot].hostname.as_deref(), Some("h"));
+        }
+        assert_eq!(app.states[0].label, "h (192.0.2.9)");
+        assert_eq!(app.states[2].label, "mine");
+        assert!(app.states[1].resolving, "not part of this lookup");
+        let tasks: Vec<_> = (0..3).map(|id| app.probes.slot_for(id)).collect();
+        assert_eq!(tasks, [Some(0), Some(2), None]);
+    }
+
+    fn lookup(new_ip: Option<&str>) -> ResolveResult {
+        ResolveResult {
+            indices: vec![0],
+            new_ip: new_ip.map(ip),
+            new_label: "new label".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn recovering_from_a_failed_first_lookup_starts_exactly_one_probe() {
+        let mut app = App::for_test(&[], 1);
+        (app.states[0].resolving, app.states[0].current_ip) = (true, None);
+        let failed = InitResolveResult::Err {
+            slots: vec![0],
+            msg: "no such host".to_string(),
+        };
+        let _ = app.on_initial_resolve(failed);
+        assert!(!app.states[0].resolving);
+        assert_eq!(app.states[0].resolve_error.as_deref(), Some("no such host"));
+        assert_eq!(app.dns.never_resolved(), [true]);
+
+        let _ = app.on_resolved(lookup(None));
+        assert_eq!(app.dns.never_resolved(), [true]);
+        assert_eq!(app.probes.slot_for(0), None, "still nothing to probe");
+
+        for _ in 0..2 {
+            assert_eq!(app.on_resolved(lookup(Some("192.0.2.9"))), Flow::Idle);
+        }
+        assert_eq!(app.dns.never_resolved(), [false]);
+        assert_eq!(
+            app.states[0].ip_changes, 0,
+            "a first address isn't a change"
+        );
+        let tasks = [app.probes.slot_for(0), app.probes.slot_for(1)];
+        assert_eq!(tasks, [Some(0), None]);
+        assert_eq!(app.stats.re_resolves, 3);
+    }
+
+    #[tokio::test]
+    async fn a_changed_address_is_probed_by_the_existing_task() {
+        let mut app = probing_app(&[], 1);
+        app.states[0].resolving = true;
+        app.states[0].bar_ema = 5.0;
+        app.states[0].trail.push_front(0.5);
+        let _ = app.on_resolved(lookup(Some("192.0.2.9")));
+
+        let s = &app.states[0];
+        assert!(!s.resolving && s.trail.is_empty());
+        assert_eq!(
+            (s.prev_ip, s.current_ip),
+            (Some(ip("192.0.2.1")), Some(ip("192.0.2.9")))
+        );
+        assert_eq!((s.ip_changes, s.bar_ema, s.resolve_notice), (1, 0.0, 8));
+        assert!(s.ip_changed_at.is_some());
+        assert_eq!(s.label, "new label");
+        assert_eq!(probed_ip(&app, 0), ip("192.0.2.9"));
+        assert_eq!(app.probes.slot_for(1), None, "no second task");
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_address_only_ends_the_lookup() {
+        let mut app = probing_app(&[], 1);
+        app.states[0].resolving = true;
+        app.states[0].bar_ema = 5.0;
+        let _ = app.on_resolved(lookup(Some("192.0.2.1")));
+        let s = &app.states[0];
+        assert!(!s.resolving);
+        assert_eq!((s.ip_changes, s.bar_ema, &*s.label), (0, 5.0, "t"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_repeat_lookup_keeps_the_address_and_shows_an_error() {
+        let mut app = probing_app(&[], 1);
+        app.targets[0].hostname = Some("h".to_string());
+        app.states[0].resolving = true;
+        let _ = app.on_resolved(lookup(None));
+        let s = &app.states[0];
+        assert!(!s.resolving);
+        assert_eq!(s.current_ip, Some(ip("192.0.2.1")));
+        assert_eq!(s.resolve_error.as_deref(), Some("cannot resolve 'h'"));
+    }
+
+    // ── Ticks ────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn ui_tick_leaves_drawing_to_the_fast_tick_while_it_runs() {
+        let mut app = App::for_test(&[], 2);
+        assert_eq!(app.on_ui_tick(Instant::now()), Flow::Redraw);
+        app.dialog = DialogMode::Explain { scroll: 0 };
+        assert_eq!(app.on_ui_tick(Instant::now()), Flow::Idle);
+        assert_eq!(app.on_fast_tick(Instant::now()), Flow::Redraw);
+        assert_eq!(app.tick_count, 2, "only UI ticks count");
+    }
+
+    #[test]
+    fn toasts_expire_on_either_tick_even_while_frozen() {
+        let now = Instant::now();
+        let ticks: [fn(&mut App, Instant) -> Flow; 2] = [App::on_ui_tick, App::on_fast_tick];
+        for tick in ticks {
+            for frozen in [false, true] {
+                let mut app = App::for_test(&[], 1);
+                app.frozen = frozen;
+                app.dialog = toast(now + HOUR);
+                let _ = tick(&mut app, now);
+                assert!(is_open(&app));
+                let _ = tick(&mut app, now + HOUR);
+                assert!(!is_open(&app), "frozen={frozen}");
+            }
+        }
+    }
+
+    #[test]
+    fn warnings_expire_only_on_unfrozen_ui_ticks() {
+        let now = Instant::now();
+        let mut app = App::for_test(&[], 1);
+        app.dialog = warning(now);
+        let _ = app.on_fast_tick(now);
+        assert!(is_open(&app));
+        app.frozen = true;
+        assert_eq!(app.on_ui_tick(now), Flow::Idle);
+        assert!(is_open(&app));
+        app.frozen = false;
+        assert_eq!(app.on_ui_tick(now), Flow::Redraw);
+        assert!(!is_open(&app));
+    }
+
+    #[test]
+    fn help_stays_open_while_its_logo_draws_out() {
+        let now = Instant::now();
+        let mut app = App::for_test(&[], 1);
+        app.dialog = DialogMode::Help {
+            page: 0,
+            scroll: 0,
+            dismiss_at: now,
+            logo: LogoAnim::new(),
+            cursor: 0,
+            sub_menu: None,
+            collapsed: Default::default(),
+        };
+        let _ = app.on_ui_tick(now);
+        let _ = app.on_fast_tick(now);
+        assert!(is_open(&app));
+    }
+
+    #[test]
+    fn freezing_stops_the_ui_tick_but_not_its_count() {
+        let mut app = App::for_test(&[], 1);
+        app.states[0].drop_flash = 3;
+        app.frozen = true;
+        assert_eq!(app.on_ui_tick(Instant::now()), Flow::Idle);
+        assert_eq!((app.states[0].drop_flash, app.tick_count), (3, 1));
+        assert!(app.states[0].trail.is_empty());
+
+        app.frozen = false;
+        let _ = app.on_ui_tick(Instant::now());
+        assert_eq!((app.states[0].drop_flash, app.tick_count), (2, 2));
+        assert_eq!(app.states[0].trail.len(), 1);
+    }
+
+    #[test]
+    fn ui_tick_ages_samples_out_of_the_window() {
+        let mut app = App::for_test(&["--window", "60s"], 1);
+        assert!(!app.states[0].window.is_empty());
+        let _ = app.on_ui_tick(Instant::now() + HOUR);
+        assert!(app.states[0].window.is_empty());
+    }
+
+    #[test]
+    fn ui_tick_runs_due_sorts() {
+        use crate::cli::SortMode;
+        let mut app = App::for_test(&[], 2);
+        for seq in 5..20 {
+            app.states[0].record_sent(seq);
+            app.states[0].record_result(seq, Ok(500.0), app.args.window, false);
+        }
+        let now = Instant::now();
+        app.sorting.set_mode(SortMode::Avg, now);
+        let _ = app.on_ui_tick(now);
+        assert_eq!(app.sorting.order(), [1, 0]);
+    }
+
+    #[test]
+    fn bars_smooth_towards_the_latest_reply_and_keep_a_short_trail() {
+        let mut app = App::for_test(&[], 4);
+        app.scale.jump_to(100.0); // so that no bar is at its limit
+        app.states[1].waiting = true;
+        app.states[2].last_was_drop = true;
+        app.states[3].last_rtt = 0.0;
+        app.update_bars();
+        assert_eq!(app.states[0].bar_ema, 10.0, "starts at the reply");
+        app.states[0].last_rtt = 20.0;
+        app.update_bars();
+        assert!((app.states[0].bar_ema - 13.0).abs() < 1e-9);
+        for _ in 0..20 {
+            app.update_bars();
+        }
+        assert_eq!(app.states[0].trail.len(), 12);
+        assert!(
+            app.states[0].trail[0] > app.states[0].trail[11],
+            "newest first"
+        );
+        assert!(app.states[1..].iter().all(|s| s.trail.is_empty()));
+    }
+
+    #[test]
+    fn graph_tick_skips_targets_still_waiting() {
+        let mut app = App::for_test(&[], 2);
+        app.states[1].waiting = true;
+        let before: Vec<_> = app.states.iter().map(|s| s.graph_history.len()).collect();
+        assert_eq!(app.on_graph_tick(), Flow::Idle);
+        assert_eq!(app.states[0].graph_history.len(), before[0] + 1);
+        assert_eq!(app.states[1].graph_history.len(), before[1]);
+    }
+
+    #[test]
+    fn fast_tick_expires_graph_animations_unless_frozen() {
+        let now = Instant::now();
+        let mut app = App::for_test(&[], 1);
+        app.states[0].graph_anim_start = Some(now);
+        app.frozen = true;
+        let _ = app.on_fast_tick(now + HOUR);
+        assert!(app.states[0].graph_anim_start.is_some());
+        app.frozen = false;
+        let _ = app.on_fast_tick(now + HOUR);
+        assert!(app.states[0].graph_anim_start.is_none());
+    }
+
+    #[test]
+    fn screensavers_step_only_while_unfrozen() {
+        let now = Instant::now();
+        let mut app = App::for_test(&[], 2);
+        app.saver = Screensaver::new(FullscreenView::Radar, &app.states, &app.args, (80, 24));
+        let angle = |app: &App| match &app.saver {
+            Some(Screensaver::Radar(r)) => r.angle,
+            _ => unreachable!(),
+        };
+        let before = angle(&app);
+        // The sweep moves with real time.
+        std::thread::sleep(Duration::from_millis(5));
+        app.frozen = true;
+        let _ = app.on_fast_tick(now);
+        assert_eq!(angle(&app), before);
+        app.frozen = false;
+        let _ = app.on_fast_tick(now);
+        assert_ne!(angle(&app), before);
+    }
+
+    // ── Timers ───────────────────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn delayed_intervals_skip_the_immediate_tick() {
+        let start = time::Instant::now();
+        let mut interval = delayed_interval(1).await;
+        assert!(start.elapsed() < Duration::from_millis(500));
+        interval.tick().await;
+        assert!(start.elapsed() >= Duration::from_secs(1));
+    }
+}

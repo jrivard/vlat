@@ -15,27 +15,25 @@
 
 use crossterm::{
     cursor,
-    event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers},
+    event::{Event, KeyCode, KeyEventKind, KeyModifiers},
     execute, terminal,
 };
 use futures::StreamExt;
 use std::{
-    collections::VecDeque,
     io, process,
     time::{Duration, Instant},
 };
-use tokio::time;
 
 use crate::{
     cli::{Args, OutputFormat, PingMode, SortMode, ThemeName, ViewMode},
     constants::{
-        AXIS_NOTICE_SECS, DIALOG_ROWS, FAST_TICK_MS, FREEZE_NOTICE_SECS, HELP_DISMISS_SECS,
-        SORT_NOTICE_SECS, THEME_NOTICE_SECS, UI_TICK_MS, VIEW_NOTICE_SECS, WARNING_DISMISS_SECS,
+        AXIS_NOTICE_SECS, DIALOG_ROWS, FREEZE_NOTICE_SECS, HELP_DISMISS_SECS, SORT_NOTICE_SECS,
+        THEME_NOTICE_SECS, VIEW_NOTICE_SECS, WARNING_DISMISS_SECS,
     },
     output::{open_csv, open_json, write_summary_json_snapshot, OutputFile},
     session::{RuntimeSettings, SessionCtx},
+    signals::Signal,
     state::TargetState,
-    types::InitResolveResult,
     ui::dialogs::{about_dialog_height, item_section, nav_skip},
     ui::{
         compute_col_widths, explain_max_scroll, help_dialog_ideal_height, help_menu_items,
@@ -46,6 +44,7 @@ use crate::{
 };
 
 mod defaults;
+mod events;
 mod exec_check;
 mod probes;
 mod render;
@@ -61,6 +60,7 @@ mod views;
 pub use summary::print_saved_summary;
 
 use defaults::{make_save_defaults_dialog, write_defaults_file};
+use events::{EventSources, Flow, Timers};
 use probes::{DnsRefresher, ProbeManager};
 use scale::ScaleController;
 use screensaver::Screensaver;
@@ -136,9 +136,7 @@ fn identity_column_states(
     ]
 }
 
-/// Everything the main loop works on.  Its event sources (channels, timers
-/// and the key stream) are kept separate, so that waiting on them doesn't
-/// borrow this.
+/// Everything the main loop works on, apart from its `EventSources`.
 struct App {
     args: Args,
     session_ctx: SessionCtx,
@@ -189,6 +187,13 @@ struct App {
     frozen: bool,
     states_snapshot: Vec<TargetState>,
     saver_snapshot: Option<Screensaver>,
+
+    // How the run ends.
+    /// The --duration deadline has passed.
+    deadline_passed: bool,
+    /// Leave the view on screen, with the summary below it.
+    keep_display: bool,
+    exit_signal: Option<Signal>,
 }
 
 /// Totals for the debug log.
@@ -322,6 +327,9 @@ impl App {
             frozen: false,
             states_snapshot: states.clone(),
             saver_snapshot: saver.clone(),
+            deadline_passed: false,
+            keep_display: false,
+            exit_signal: None,
             states,
             saver,
             args,
@@ -364,61 +372,14 @@ pub async fn run(
     mut args: Args,
     session_ctx: SessionCtx,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (startup, events) = startup::prepare(&mut args).await?;
-    let startup::ProbeEvents {
-        results: mut rx,
-        started: mut start_rx,
-        init_resolved: mut init_resolve_rx,
-        init_resolves: mut init_resolves_remaining,
-        resolved: mut resolve_rx,
-    } = events;
-
-    let mut resolve_check = time::interval(Duration::from_secs(1));
-    resolve_check.tick().await; // consume initial immediate tick
-
+    let (startup, probe_events) = startup::prepare(&mut args).await?;
+    let resolve_check = Timers::start_resolve_check().await;
     let mut app = App::start(args, session_ctx, startup)?;
 
-    // --count is per target: done once every target has N results back (drops
-    // included). Targets whose initial DNS lookup failed never probe, so they
-    // count as done rather than holding the session open forever.
-    macro_rules! count_reached {
-        () => {
-            app.args.count.is_some_and(|n| {
-                app.states
-                    .iter()
-                    .zip(app.dns.never_resolved())
-                    .all(|(s, &nr)| nr || s.total_sent >= n)
-            })
-        };
-    }
-
-    let mut keep_display = false;
-    let mut ui_ticker = time::interval(Duration::from_millis(UI_TICK_MS));
-    ui_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let mut fast_ticker = time::interval(Duration::from_millis(FAST_TICK_MS));
-    fast_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let mut graph_ticker = time::interval(Duration::from_millis(app.args.graph_interval));
-    let mut stats_ticker = time::interval(Duration::from_secs(60));
-    stats_ticker.tick().await;
-    let mut session_ticker =
-        time::interval(Duration::from_secs(crate::constants::SESSION_SAVE_SECS));
-    session_ticker.tick().await;
-    let mut summary_json_ticker = time::interval(Duration::from_secs(
-        app.args
-            .summary_json_interval
-            .unwrap_or(crate::constants::SUMMARY_JSON_DEFAULT_SECS),
-    ));
-    summary_json_ticker.tick().await;
+    let timers = Timers::start(&app.args, resolve_check).await;
     app.save_summary_json();
 
-    let mut key_stream = EventStream::new();
-
-    // ── centralized frame scheduling ─────────────────────────────────────────
-    // Select branches never call terminal.draw() themselves; they mutate state
-    // and set `needs_frame`.  One frame is then drawn at the bottom of the loop
-    // iteration by App::render, so every repaint - whatever triggered it - goes
-    // through a single renderer with one scale and one column layout.
-    let mut needs_frame = false;
+    let mut events = EventSources::new(probe_events, timers, app.probes.stop_at());
 
     // Open the 'y' chart-scale picker (views that follow the shared scale only).
     macro_rules! open_scale_picker {
@@ -463,51 +424,18 @@ pub async fn run(
         }};
     }
 
-    // --duration: once the deadline passes no new probes are sent; exit as soon as
-    // every probe already in flight has reported (bounded by --timeout).
-    let deadline_sleep = time::sleep_until(app.probes.stop_at().unwrap_or_else(time::Instant::now));
-    tokio::pin!(deadline_sleep);
-    let mut deadline_passed = false;
-    macro_rules! in_flight_drained {
-        () => {
-            app.states.iter().all(|s| s.pending_map.is_empty())
-        };
-    }
-    macro_rules! on_probe_started {
-        ($started:expr) => {{
-            let started = $started;
-            if let Some(slot) = app.probes.slot_for(started.task_id) {
-                app.states[slot].record_sent(started.seq);
-                app.stats.probes_sent += 1;
-            }
-        }};
-    }
-
-    // SIGINT/SIGTERM/SIGHUP quit through the normal exit path below (see signals.rs).
-    let mut signal_rx = crate::signals::claim();
-    let mut exit_signal: Option<crate::signals::Signal> = None;
-
+    // Handlers never draw.  They change state and return a `Flow`, and the
+    // loop then draws at most one frame, always through App::render.
     loop {
-        tokio::select! {
-            // External signal: quit like the matching key - SIGINT keeps the view on
-            // screen like Ctrl-C, SIGTERM/SIGHUP clear it like 'q'.
-            Some(sig) = signal_rx.recv() => {
-                crate::logfile::write(&format!("{} received, shutting down", sig.name()));
-                keep_display = sig == crate::signals::Signal::Int;
-                exit_signal  = Some(sig);
-                break;
-            }
+        let flow = tokio::select! {
+            Some(sig) = events.signals.recv() => app.on_signal(sig),
 
-            // --duration deadline reached
-            _ = &mut deadline_sleep, if app.probes.stop_at().is_some() && !deadline_passed => {
-                deadline_passed = true;
-                // Record probes sent just before the deadline so they count as in flight.
-                while let Ok(started) = start_rx.try_recv() { on_probe_started!(started); }
-                if in_flight_drained!() { break; }
+            _ = &mut events.deadline, if app.probes.stop_at().is_some() && !app.deadline_passed => {
+                app.on_deadline(&mut events.probes.started)
             }
 
             // Keyboard / resize
-            key_event = key_stream.next() => {
+            key_event = events.keys.next() => {
                 let Some(Ok(event)) = key_event else { continue };
                 // On terminal resize, clear old content and redraw immediately.
                 if let Event::Resize(new_w, _) = event {
@@ -529,7 +457,7 @@ pub async fn run(
                 if mods.contains(KeyModifiers::CONTROL)
                     && matches!(code, KeyCode::Char('c') | KeyCode::Char('q'))
                 {
-                    keep_display = true;
+                    app.keep_display = true;
                     break;
                 }
                 // FreezeNotice and SortNotice are auto-dismissing toasts; any key clears them
@@ -1465,272 +1393,47 @@ pub async fn run(
                     }
                     // Every handled keypress repaints via the centralized scheduler -
                     // this covers dialog navigation, view switches, and toggles alike.
-                    needs_frame = true;
+                    Flow::Redraw
             }
 
-            // Probe sent - advance the timeline immediately
-            started = start_rx.recv() => {
-                let Some(started) = started else { break };
-                on_probe_started!(started);
+            started = events.probes.started.recv() => app.on_probe_started(started),
+            result = events.probes.results.recv() => app.on_probe_result(result),
+
+            result = events.probes.init_resolved.recv(), if events.probes.init_resolves > 0 => {
+                events.probes.init_resolves -= 1;
+                result.map_or(Flow::Idle, |r| app.on_initial_resolve(r))
+            }
+            _ = events.timers.resolve_check.tick() => app.on_resolve_check(),
+            result = events.probes.resolved.recv() => {
+                result.map_or(Flow::Idle, |r| app.on_resolved(r))
             }
 
-            // Probe result
-            msg = rx.recv() => {
-                let Some(msg) = msg else { break };
-
-                // Ignore results from tasks whose target has been deleted
-                let Some(slot) = app.probes.slot_for(msg.task_id) else { continue };
-
-                let was_drop    = msg.outcome.is_err();
-                if !was_drop { app.stats.packets_received += 1; }
-                app.stats.bytes_sent     += msg.bytes_sent;
-                app.stats.bytes_received += msg.bytes_received;
-                app.states[slot].warn_rtt = app.args.warn_rtt; // for the `slow` status grade
-                app.states[slot].record_result(msg.seq, msg.outcome, app.args.window, msg.dup);
-                if was_drop && app.args.alert { print!("\x07"); }
-
-                if let Some(ref mut f) = app.output_file {
-                    f.write_row(
-                        &app.states[slot],
-                        app.targets[slot].hostname.as_deref(),
-                        app.targets[slot].port,
-                        &app.targets[slot].mode,
-                        msg.seq,
-                        msg.dup,
-                        msg.outcome,
-                    );
-                }
-
-                if let (false, Ok(rtt_ms), Some(thresh)) = (was_drop, msg.outcome, app.args.warn_rtt) {
-                    if rtt_ms >= thresh {
-                        print!("\x07");
-                        app.states[slot].threshold_flash = 6;
-                    }
-                }
-
-                if count_reached!() { break; }
-                if deadline_passed && in_flight_drained!() { break; }
+            _ = events.timers.graph.tick(), if !app.frozen => app.on_graph_tick(),
+            _ = events.timers.ui.tick() => app.on_ui_tick(Instant::now()),
+            _ = events.timers.fast.tick(), if app.fast_mode_active() => {
+                app.on_fast_tick(Instant::now())
             }
 
-            // Initial async resolve result (multi-target startup)
-            init_res = init_resolve_rx.recv(), if init_resolves_remaining > 0 => {
-                init_resolves_remaining = init_resolves_remaining.saturating_sub(1);
-                if let Some(init_res) = init_res {
-                    match init_res {
-                        InitResolveResult::Err { slots, msg } => {
-                            crate::logfile::write(&format!("dns: {}", msg));
-                            for slot in &slots {
-                                app.states[*slot].resolving = false;
-                                app.states[*slot].resolve_error = Some(msg.clone());
-                                app.dns.set_never_resolved(*slot, true);
-                            }
-                            if count_reached!() { break; }
-                        }
-                        InitResolveResult::Ok { slots, ip, hostname, label } => {
-                            // Apply the shared DNS result to every slot that requested it.
-                            for &slot in &slots {
-                                app.states[slot].resolving = false;
-                                if !app.states[slot].custom_label {
-                                    app.states[slot].label = label.clone();
-                                }
-                                app.states[slot].current_ip = Some(ip);
-                                *app.targets[slot].ip.lock().unwrap() = ip;
-                                app.targets[slot].hostname = hostname.clone();
-
-                                // Spawn probe task for this now-resolved slot.
-                                app.probes.start_staggered(slot, &app.targets[slot]);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // DNS re-resolution tick (per-target check every second)
-            _ = resolve_check.tick() => {
-                app.dns.refresh(false, &app.targets, &mut app.states);
-            }
-
-            // DNS re-resolution result
-            res = resolve_rx.recv() => {
-                if let Some(r) = res {
-                    app.stats.re_resolves += 1;
-                    for &i in &r.indices {
-                        app.states[i].resolving = false;
-                        if let Some(new_ip) = r.new_ip {
-                            let old_ip = app.states[i].current_ip;
-                            if old_ip != Some(new_ip) {
-                                app.states[i].prev_ip        = old_ip;
-                                *app.targets[i].ip.lock().unwrap() = new_ip;
-                                app.states[i].current_ip     = Some(new_ip);
-                                if !app.states[i].custom_label {
-                                    app.states[i].label = r.new_label.clone();
-                                }
-                                app.states[i].last_scale     = 0.0;
-                                app.states[i].trail          = VecDeque::new();
-                                app.states[i].bar_ema        = 0.0;
-                                app.states[i].resolve_notice = 8;
-                                if let Some(old_ip) = old_ip {
-                                    app.states[i].ip_changes += 1;
-                                    app.states[i].ip_changed_at = Some(crate::time::Instant::now());
-                                    if let Some(ref host) = app.targets[i].hostname {
-                                        crate::logfile::write(&format!(
-                                            "dns: '{}' changed from {} to {}", host, old_ip, new_ip
-                                        ));
-                                    }
-                                } else {
-                                    // First successful resolution after an initial failure -
-                                    app.dns.set_never_resolved(i, false);
-                                    // no probe task was ever spawned for this slot, so start one now.
-                                    app.probes.start(i, &app.targets[i], Duration::ZERO);
-                                }
-                            }
-                        } else {
-                            // Re-resolution failed - restore the error so the UI shows it.
-                            if let Some(ref host) = app.targets[i].hostname {
-                                app.states[i].resolve_error = Some(format!("cannot resolve '{}'", host));
-                                crate::logfile::write(&format!("dns: re-resolve failed for '{}'", host));
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Graph history tick - independent of probe rate
-            _ = graph_ticker.tick(), if !app.frozen => {
-                for s in app.states.iter_mut().filter(|s| !s.waiting) {
-                    s.flush_to_graph(app.graph_max_entries);
-                }
-            }
-
-            // Periodic stats log (every 60 seconds)
-            _ = stats_ticker.tick() => {
+            _ = events.timers.stats.tick() => {
                 app.stats.log("stats");
+                Flow::Idle
             }
-
-            // Periodic session snapshot (also fires on exit, below the loop)
-            _ = session_ticker.tick(), if app.session_ctx.enabled => {
-                let _ = app.save_session();
+            // This and the summary are also saved at exit, below.
+            _ = events.timers.session.tick(), if app.session_ctx.enabled => {
+                app.save_session();
+                Flow::Idle
             }
-
-            // Periodic --summary-json snapshot (also fires at startup and exit)
-            _ = summary_json_ticker.tick(), if app.args.summary_json.is_some() => {
+            _ = events.timers.summary_json.tick(), if app.args.summary_json.is_some() => {
                 app.save_summary_json();
+                Flow::Idle
             }
-
-            // UI tick
-            _ = ui_ticker.tick() => {
-                app.tick_count += 1;
-                // Advance fullscreen logo Waiting phase (1 Hz is enough resolution)
-                app.fullscreen_logo.tick();
-                // Auto-dismiss toast dialogs regardless of frozen state
-                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::AxisNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut app.dialog {
-                    if std::time::Instant::now() >= *dismiss_at {
-                        app.dialog = DialogMode::None;
-                    }
-                }
-
-                if app.frozen { continue; }
-                // Auto-dismiss timed warning
-                if let DialogMode::Warning { dismiss_at, .. } = &app.dialog {
-                    if std::time::Instant::now() >= *dismiss_at {
-                        app.dialog = DialogMode::None;
-                    }
-                }
-                // Auto-dismiss help after countdown
-                if let DialogMode::Help { dismiss_at, logo, .. } = &mut app.dialog {
-                    if std::time::Instant::now() >= *dismiss_at {
-                        logo.start_draw_out();
-                    }
-                }
-                sync_and_tick_scale_anim(&mut app.states);
-
-                // Age samples out of the stats window even when no results are
-                // arriving (a target that's down only produces a drop per timeout).
-                {
-                    let now = Instant::now();
-                    for s in app.states.iter_mut() {
-                        s.expire_window_and_regrade(now, app.args.window);
-                    }
-                }
-
-                // Periodic sort pass (multi-target only; runs when due).
-                app.sorting.tick(&app.states, &app.targets, app.args.reverse_sort, app.args.is_window(), Instant::now());
-
-                // Update EMA and trail
-                let shared_scale = app.current_scale(&app.states);
-                for state in app.states.iter_mut() {
-                    if !state.waiting && !state.last_was_drop && state.last_rtt > 0.0 && shared_scale > 0.0 {
-                        const EMA_ALPHA: f64 = 0.3;
-                        state.bar_ema = if state.bar_ema <= 0.0 {
-                            state.last_rtt
-                        } else {
-                            EMA_ALPHA * state.last_rtt + (1.0 - EMA_ALPHA) * state.bar_ema
-                        };
-                        let frac = (state.bar_ema / shared_scale).clamp(0.0, 1.0) as f32;
-                        state.trail.push_front(frac);
-                        if state.trail.len() > 12 { state.trail.pop_back(); }
-                    }
-                }
-
-                // Request a 1 Hz frame only when the fast cadence isn't running;
-                // while it is, the fast ticker owns frame pacing and an extra
-                // draw here would collide with its next frame.
-                if !app.fast_mode_active() { needs_frame = true; }
+        };
+        match flow {
+            Flow::Idle => {}
+            Flow::Redraw => {
+                app.render()?;
             }
-
-            // Fast tick (~200 ms) - drives screensaver animation stepping, dialog
-            // countdowns, and the fast frame cadence while fast_mode_active holds.
-            _ = fast_ticker.tick(), if app.fast_mode_active() => {
-                // Auto-dismiss toast dialogs regardless of frozen state
-                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::AxisNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut app.dialog {
-                    if std::time::Instant::now() >= *dismiss_at {
-                        app.dialog = DialogMode::None;
-                    }
-                }
-                // Tick logo animation and close help when draw-out completes
-                if let DialogMode::Help { logo, .. } = &mut app.dialog {
-                    logo.tick();
-                    if logo.is_done() {
-                        app.dialog = DialogMode::None;
-                    }
-                }
-                if let DialogMode::About { logo, .. } = &mut app.dialog {
-                    logo.tick();
-                }
-                // Tick the fullscreen ambient logo
-                app.fullscreen_logo.tick();
-                // Expire the graph dissolve animation in every view, so the flag
-                // can't stay armed (and pin the fast cadence) in screensaver modes.
-                // The frame this tick requests (below) is what starts a scale
-                // change that was queued behind the animation that just ended.
-                if !app.frozen { scale::expire_graph_anims(&mut app.states, Instant::now()); }
-
-                // Advance whichever screensaver is active; rendering happens in
-                // App::render below using the same animation-locked scale.
-                if !app.frozen {
-                    let shared_scale = app.current_scale(&app.states);
-                    if let Some(sv) = app.saver.as_mut() {
-                        sv.step(&screensaver::StepCtx {
-                            states:        &app.states,
-                            args:          &app.args,
-                            term:          term_size(),
-                            show_headers: app.show_headers,
-                            show_col_keys: app.show_col_keys,
-                            shared_scale,
-                            sort_mode:     app.sorting.mode(),
-                        });
-                    }
-                }
-
-                needs_frame = true;
-            }
-        }
-
-        // Centralized frame scheduler: at most one draw per loop iteration,
-        // requested by whichever branch changed visible state.
-        if needs_frame {
-            needs_frame = false;
-            app.render()?;
+            Flow::Quit => break,
         }
     }
 
@@ -1745,7 +1448,7 @@ pub async fn run(
     app.probes.stop();
 
     // SIGHUP: the terminal is usually gone - restore what we can, print nothing.
-    if let Some(sig @ crate::signals::Signal::Hup) = exit_signal {
+    if let Some(sig @ crate::signals::Signal::Hup) = app.exit_signal {
         app.tui.close();
         crate::signals::restore_terminal();
         crate::logfile::write("vlat stopped (terminal hung up)");
@@ -1773,17 +1476,18 @@ pub async fn run(
     // The buffer's own area carries the viewport's absolute y-offset, which the
     // single-view-only exit path needs too (to anchor its one-line summary right
     // after the command invocation, not just when keep_display is set).
-    let inline_viewport_top = if !app.tui.in_alt_screen() && (keep_display || single_only_session) {
-        final_frame.area.y
-    } else {
-        0
-    };
+    let inline_viewport_top =
+        if !app.tui.in_alt_screen() && (app.keep_display || single_only_session) {
+            final_frame.area.y
+        } else {
+            0
+        };
     // How many rows the rendered frame actually fills, measured from the buffer rather
     // than from `viewport_h`.  The inline viewport gets permanently expanded by
     // `ensure_dialog_space` the first time any dialog opens and is never shrunk back, so
     // `viewport_h` overstates the visible content height.  Using it to position the summary
     // left a block of blank lines between the list and the summary ("lots of linefeeds").
-    let inline_content_rows = if !app.tui.in_alt_screen() && keep_display {
+    let inline_content_rows = if !app.tui.in_alt_screen() && app.keep_display {
         buffer_content_rows(&final_frame)
     } else {
         0
@@ -1809,7 +1513,7 @@ pub async fn run(
             // Ctrl-C (keep_display) leaves the rendered view on screen, same as every
             // other view: jump to the row just below the content (see inline_content_rows)
             // and clear only what's beneath it, so the one-line summary hugs the view.
-            let clear_from = if keep_display {
+            let clear_from = if app.keep_display {
                 let rows = if inline_content_rows > 0 {
                     inline_content_rows
                 } else {
@@ -1831,7 +1535,7 @@ pub async fn run(
             // the position saved when EnterAlternateScreen was called.
             let _ = execute!(out, terminal::LeaveAlternateScreen);
             crate::signals::set_alt_screen(false);
-            if keep_display {
+            if app.keep_display {
                 // Clear the restored main buffer and replay the last frame so the
                 // graph is visible on the console, with the summary printed below.
                 let _ = execute!(
@@ -1849,7 +1553,7 @@ pub async fn run(
             // Startup --fullscreen: LeaveAlternateScreen already restored the original
             // terminal content; just fall through and print the summary there.
         } else if app.tui.viewport_h() > 0 {
-            if keep_display {
+            if app.keep_display {
                 // Leave the inline TUI visible; jump to the row just below the rendered
                 // content (not the full, possibly dialog-expanded viewport - see
                 // inline_content_rows) so the summary hugs the list regardless of where
@@ -1901,19 +1605,7 @@ pub async fn run(
     }
     app.stats.log("stats (final)");
     crate::logfile::write("vlat stopped, cya on the flip side");
-    process::exit(exit_signal.map_or(0, |s| s.exit_code()));
-}
-
-fn sync_and_tick_scale_anim(states: &mut [TargetState]) {
-    for s in states.iter_mut() {
-        s.scale_anim = s.scale_anim.and_then(|n| n.checked_sub(1));
-        if s.scale_anim.is_none() {
-            s.bar_anim_start = None;
-        }
-        s.threshold_flash = s.threshold_flash.saturating_sub(1);
-        s.drop_flash = s.drop_flash.saturating_sub(1);
-        s.resolve_notice = s.resolve_notice.saturating_sub(1);
-    }
+    process::exit(app.exit_signal.map_or(0, |s| s.exit_code()));
 }
 
 #[cfg(test)]
