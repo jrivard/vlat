@@ -1164,14 +1164,19 @@ pub fn fmt_rtt_nodec(ms: f64) -> String {
 }
 
 /// Returns the display scale to use for all charts.
-/// If --max-range is set that value is used directly; otherwise auto-scaled from data
-/// with a minimum of 100ms so the initial graph isn't cramped.
-pub fn compute_scale(args: &Args, global_max: f64) -> f64 {
-    if let Some(fixed) = args.max_range {
+/// A `fixed` scale is used directly; otherwise see `auto_scale`.
+pub fn compute_scale(fixed: Option<f64>, global_max: f64) -> f64 {
+    if let Some(fixed) = fixed {
         fixed.max(1.0)
     } else {
-        scale_bucket(if global_max == f64::MIN { 0.0 } else { global_max })
+        auto_scale(global_max)
     }
+}
+
+/// The scale auto picks for `global_max`, or `INITIAL_SCALE_MS` while no
+/// target has replied yet (`f64::MIN`).
+pub fn auto_scale(global_max: f64) -> f64 {
+    if global_max == f64::MIN { crate::constants::INITIAL_SCALE_MS } else { scale_bucket(global_max) }
 }
 
 pub fn lerp_rgb(r0: u8, g0: u8, b0: u8, r1: u8, g1: u8, b1: u8, t: f64) -> (u8, u8, u8) {
@@ -1182,6 +1187,13 @@ pub fn lerp_rgb(r0: u8, g0: u8, b0: u8, r1: u8, g1: u8, b1: u8, t: f64) -> (u8, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_scale_starts_at_the_initial_scale_then_follows_the_data() {
+        assert_eq!(auto_scale(f64::MIN), 10.0);
+        assert_eq!(auto_scale(5.0), 10.0);
+        assert_eq!(auto_scale(250.0), 300.0);
+    }
 
     // --- fmt_loss_col ---
 

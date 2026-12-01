@@ -187,11 +187,20 @@ pub const HELP_THEMES: &[&str] = &[
 /// Views whose drawing follows the shared chart scale (the ones where the
 /// 'y' scale picker does something visible).
 pub fn view_uses_scale(view: &str) -> bool {
-    matches!(view, "list" | "single" | "graph" | "ekg" | "bars" | "cards" | "pong")
+    matches!(view, "list" | "single" | "graph" | "ekg" | "bars" | "pong")
 }
 
-/// Views with a time axis the 'x' picker can change.
-pub fn view_uses_span(view: &str) -> bool { view == "graph" }
+/// Views that always auto-scale, ignoring a fixed chart scale.
+pub fn view_auto_scale_only(view: &str) -> bool { view == "cards" }
+
+/// Fullscreen views where Up/Down step the chart scale. All of them also use
+/// the 'y' picker, which the notice points to.
+pub fn view_steps_scale(view: &str) -> bool {
+    matches!(view, "graph" | "ekg" | "bars")
+}
+
+/// Views with a time axis the 'x' picker can change (Left/Right step it).
+pub fn view_uses_span(view: &str) -> bool { matches!(view, "graph" | "ekg") }
 
 pub fn help_menu_items(sort_available: bool, has_headers: bool, show_axis_menu: bool, show_scale: bool, show_span: bool) -> Vec<HelpItem> {
     let _ = sort_available; // sort always present; used by caller for dimmed rendering
@@ -252,7 +261,7 @@ pub enum DialogMode {
     FreezeNotice { dismiss_at: crate::time::Instant, now_frozen: bool },
     SortNotice { dismiss_at: crate::time::Instant, sort_mode: SortMode },
     ThemeNotice { dismiss_at: crate::time::Instant, theme_name: &'static str },
-    /// Shown after an arrow key steps a graph axis.
+    /// Shown after an arrow key steps the chart scale or the time axis.
     AxisNotice { dismiss_at: crate::time::Instant, notice: AxisNotice },
     SortPicker  { cursor: usize },
     ThemePicker { cursor: usize },
@@ -270,7 +279,7 @@ pub enum DialogMode {
     MetricPicker { cursor: usize },
     /// Chart-scale picker ('y'): auto, a preset off the wheel, or a typed max.
     ScalePicker(ScalePicker),
-    /// Graph time-axis picker ('x'): auto, a preset off the wheel, or a typed span.
+    /// Graph and EKG time-axis picker ('x'): auto, a preset off the wheel, or a typed span.
     SpanPicker(SpanPicker),
     ViewNotice  { dismiss_at: crate::time::Instant, view_name: &'static str, view_desc: &'static str },
     /// Stats-window picker ('w'): lifetime, a preset off the dial, or a typed window.
@@ -1192,12 +1201,13 @@ pub fn draw_help_dialog(
     let show_axis_menu  = is_scatter || is_worm || is_radar;
     let items           = help_menu_items(has_sort, has_headers, show_axis_menu, view_uses_scale(current_view), view_uses_span(current_view));
     let cursor     = cursor.min(items.len().saturating_sub(1));
-    // In the graph view the arrow keys adjust both axes directly.
-    let (scale_arrows, span_arrows) = match (view_uses_span(current_view), ascii) {
-        (false, _)    => ("", ""),
-        (true, true)  => ("  or Up/Down", "  or Left/Right"),
-        (true, false) => ("  or \u{2191}\u{2193}", "  or \u{2190}\u{2192}"),
+    // Arrow keys that adjust the axes directly.
+    let scale_arrows = match (view_steps_scale(current_view), ascii) {
+        (false, _)    => "",
+        (true, true)  => "  or Up/Down",
+        (true, false) => "  or \u{2191}\u{2193}",
     };
+    let span_arrows = if ascii { "  or Left/Right" } else { "  or \u{2190}\u{2192}" };
 
     // Every row below shares one fixed column layout - key(10, right-aligned)
     // | gap | checkbox(3) | gap | chevron(1) | gap | description - matching
@@ -1743,7 +1753,7 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from(""));
     lines.push(Line::from(vec![raw("  "), span("list   ", bld), raw("  one line per target, no graph - useful for many targets")]));
     lines.push(Line::from(vec![raw("  "), span("graph  ", bld), raw("  fullscreen area chart with labelled Y-axis, gridlines, and "), span("avg", dim), raw(" / "), span("p95", dim), raw(" reference lines  ("), span("y", bld), raw(" sets the chart scale, "), span("x", bld), raw(" the time axis)")]));
-    lines.push(Line::from("          arrow keys adjust them directly: Up/Down scale, Left/Right time axis"));
+    lines.push(Line::from("          arrow keys adjust them directly: Up/Down scale (also in ekg, bars), Left/Right time axis (also in ekg)"));
     lines.push(Line::from(vec![raw("  "), span("worm   ", bld), raw("  retro worm screensaver - classic CGA palette")]));
     lines.push(Line::from(vec![raw("  "), span("radar  ", bld), raw("  radar sweep - targets plotted by current RTT")]));
     lines.push(Line::from(vec![raw("  "), span("ekg    ", bld), raw("  EKG monitor - scrolling latency trace")] ));
@@ -1782,7 +1792,7 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from(vec![
         raw("  Use "),
         span("x", bld), raw(" or "), span("--span", bld),
-        raw(" to set the graph time axis, and "),
+        raw(" to set the graph and ekg time axis, and "),
         span("-w", bld),
         raw(" to set the starting window (default 1h; 0 = lifetime)."),
     ]));
@@ -3029,7 +3039,31 @@ pub fn span_setting_str(span: Option<u64>) -> String {
     span.map_or_else(|| "auto".to_string(), crate::cli::format_window_hms)
 }
 
-// ── Arrow keys in the graph view ──────────────────────────────────────────────
+/// What an unset span means in a view, with the seconds it covers there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AutoSpan {
+    /// Graph: 5m, or the window if shorter.
+    Window(u64),
+    /// EKG: one point per probe, so it depends on the width and the interval.
+    PerProbe(u64),
+}
+
+impl AutoSpan {
+    pub fn new(view: &str, args: &crate::cli::Args, term_w: u16) -> Self {
+        if view == "ekg" {
+            let points = term_w as u64 * if args.ascii { 1 } else { 2 };
+            AutoSpan::PerProbe((points * args.interval / 1000).max(1))
+        } else {
+            AutoSpan::Window(args.auto_span_secs())
+        }
+    }
+
+    fn secs(self) -> u64 {
+        match self { AutoSpan::Window(s) | AutoSpan::PerProbe(s) => s }
+    }
+}
+
+// ── Arrow keys in the chart views ──────────────────────────────────────────────
 
 /// The nearest preset strictly above (or below) `cur`, if any.
 fn next_preset<T: Copy + PartialOrd>(presets: &[T], cur: T, up: bool) -> Option<T> {
@@ -3060,17 +3094,18 @@ pub fn step_scale(args: &mut crate::cli::Args, drawn: f64, up: bool) -> (bool, A
     (next.is_some(), AxisNotice { title: " y \u{2014} chart scale ", name: "scale", value, limit, key: "y" })
 }
 
-/// Same as `step_scale` for the time axis, up to the stats window.
-pub fn step_span(args: &mut crate::cli::Args, longer: bool) -> AxisNotice {
+/// Same as `step_scale` for the time axis, up to the stats window. Auto starts
+/// from what it covers in `view`.
+pub fn step_span(args: &mut crate::cli::Args, view: &str, term_w: u16, longer: bool) -> AxisNotice {
     let presets = span_presets(args.max_span_secs());
-    let auto = args.auto_span_secs();
+    let auto = AutoSpan::new(view, args, term_w).secs();
     let next = next_preset(&presets, args.span.unwrap_or(auto), longer);
     if next.is_some() { args.span = next; }
     let at_end = next_preset(&presets, args.span.unwrap_or(auto), longer).is_none();
     let limit = match (at_end, longer) {
         (false, _) => "",
-        // A startup --span can be longer than the window.
-        (_, true) if args.span.is_some_and(|s| s > args.max_span_secs()) => "(longer than the current window)",
+        // A startup --span (or auto in the ekg view) can be longer than the window.
+        (_, true) if args.window > 0 && args.span.unwrap_or(auto) > args.max_span_secs() => "(longer than the current window)",
         (_, true) if args.window > 0 => "(max: the current window setting)",
         (_, true) => "(max)",
         (_, false) => "(min)",
@@ -3103,26 +3138,54 @@ mod axis_step_tests {
     }
 
     #[test]
+    fn views_that_step_the_scale_also_have_its_dialog() {
+        let steps: Vec<&str> = ["list", "single", "graph", "ekg", "bars", "cards", "scatter", "radar", "worm", "bubble", "pong"]
+            .into_iter().filter(|v| view_steps_scale(v)).collect();
+        assert_eq!(steps, ["graph", "ekg", "bars"]);
+        assert!(view_auto_scale_only("cards") && !view_uses_scale("cards"));
+        assert!(steps.iter().all(|v| view_uses_scale(v)));
+    }
+
+    #[test]
     fn span_steps_up_to_the_window() {
         let mut a = crate::cli::Args::parse_from(["vlat", "127.0.0.1", "-w", "12m"]);
-        let n = step_span(&mut a, true);
+        let n = step_span(&mut a, "graph", 80, true);
         assert_eq!((a.span, n.value.as_str(), n.limit), (Some(600), "10m", ""));
         for _ in 0..2 {
-            let n = step_span(&mut a, true);
+            let n = step_span(&mut a, "graph", 80, true);
             assert_eq!((a.span, n.value.as_str(), n.limit), (Some(720), "12m", "(max: the current window setting)"));
         }
         // A startup span above the window isn't shortened by asking for more.
         a.span = Some(7200);
-        let n = step_span(&mut a, true);
+        let n = step_span(&mut a, "graph", 80, true);
         assert_eq!((a.span, n.limit), (Some(7200), "(longer than the current window)"));
-        step_span(&mut a, false);
+        step_span(&mut a, "graph", 80, false);
         assert_eq!(a.span, Some(720));
+    }
+
+    #[test]
+    fn ekg_auto_starts_from_what_is_on_screen() {
+        let ekg = |argv: &[&str], longer: bool| {
+            let mut a = crate::cli::Args::parse_from(["vlat", "127.0.0.1"].iter().chain(argv));
+            let n = step_span(&mut a, "ekg", 80, longer);
+            (a.span, n.limit)
+        };
+        // 160 points, 1s apart: 2m40s (80 points in ASCII: 1m20s).
+        assert_eq!(ekg(&[], true), (Some(300), ""));
+        assert_eq!(ekg(&[], false), (Some(120), ""));
+        assert_eq!(ekg(&["--ascii"], true), (Some(120), ""));
+        // Slow probing can put more on screen than the window covers.
+        assert_eq!(ekg(&["-i", "10s", "-w", "10m"], true), (None, "(longer than the current window)"));
+        assert_eq!(ekg(&["-i", "10s", "-w", "10m"], false), (Some(600), ""));
+        // Fast probing: less than the shortest preset.
+        assert_eq!(ekg(&["-i", "20ms"], false), (None, "(min)"));
+        assert_eq!(ekg(&["-i", "20ms"], true), (Some(10), ""));
     }
 
     #[test]
     fn notice_is_centered_and_shows_the_limit() {
         let mut a = crate::cli::Args::parse_from(["vlat", "127.0.0.1", "-w", "10m"]);
-        let n = step_span(&mut a, true);
+        let n = step_span(&mut a, "graph", 80, true);
         let mut term = Terminal::new(TestBackend::new(80, 22)).unwrap();
         term.draw(|f| draw_axis_notice_dialog(f, f.area(), &Theme::default(), &n, 4)).unwrap();
         let buf = term.backend().buffer();
@@ -3324,8 +3387,8 @@ pub struct SpanPicker {
     /// `--span` when the dialog opened (restored on Esc). May be above `max`
     /// when set on the command line; it stays valid until changed.
     prev: Option<u64>,
-    /// The span auto mode uses.
-    auto_secs: u64,
+    /// What auto mode means in the view the dialog opened over.
+    auto: AutoSpan,
     /// Longest span that can be picked: the stats window, or the `--span`
     /// limit when the window is lifetime.
     max: u64,
@@ -3336,9 +3399,9 @@ pub struct SpanPicker {
 // Only reached through `handle_key`, which needs crossterm (native feature).
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 impl SpanPicker {
-    pub fn new(current: Option<u64>, auto_secs: u64, max: u64, lifetime: bool) -> Self {
-        let dial = DurationDial::new(span_presets(max), current, auto_secs);
-        SpanPicker { dial, prev: current, auto_secs, max, lifetime }
+    pub fn new(current: Option<u64>, auto: AutoSpan, max: u64, lifetime: bool) -> Self {
+        let dial = DurationDial::new(span_presets(max), current, auto.secs());
+        SpanPicker { dial, prev: current, auto, max, lifetime }
     }
 
     /// Same meaning as `ScalePicker::value`.
@@ -3370,7 +3433,10 @@ pub fn draw_span_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &T
 
     let mut body: Vec<Line> = vec![Line::raw("")];
     body.extend(dial_mode_lines(theme, d.mode, [
-        ("auto",   format!("{} (5m, or the window if shorter)", hms(p.auto_secs))),
+        ("auto",   match p.auto {
+            AutoSpan::Window(s)   => format!("{} (5m, or the window if shorter)", hms(s)),
+            AutoSpan::PerProbe(s) => format!("one point per probe ({} here)", hms(s)),
+        }),
         ("preset", hms(d.preset())),
         ("custom", "type a span".to_string()),
     ]));
@@ -3414,17 +3480,17 @@ mod span_picker_tests {
 
     #[test]
     fn opens_on_the_current_setting() {
-        let p = SpanPicker::new(None, 300, 3600, false);
+        let p = SpanPicker::new(None, AutoSpan::Window(300), 3600, false);
         assert_eq!((p.dial.mode, p.dial.preset()), (ScaleMode::Auto, 300));
-        let p = SpanPicker::new(Some(900), 300, 3600, false);
+        let p = SpanPicker::new(Some(900), AutoSpan::Window(300), 3600, false);
         assert_eq!((p.dial.mode, p.dial.preset()), (ScaleMode::Preset, 900));
-        let p = SpanPicker::new(Some(450), 300, 3600, false);
+        let p = SpanPicker::new(Some(450), AutoSpan::Window(300), 3600, false);
         assert_eq!((p.dial.mode, p.dial.input.as_str()), (ScaleMode::Custom, "7m30s"));
     }
 
     #[test]
     fn wheel_applies_live_and_stops_at_the_window() {
-        let mut p = SpanPicker::new(None, 300, 2700, false);
+        let mut p = SpanPicker::new(None, AutoSpan::Window(300), 2700, false);
         assert_eq!(p.handle_key(KeyCode::Right), PickerOutcome { set: Some(Some(600)), close: false });
         // 45m isn't a preset, but the full window is always the last step.
         assert_eq!(p.handle_key(KeyCode::End).set, Some(Some(2700)));
@@ -3436,29 +3502,29 @@ mod span_picker_tests {
         assert_eq!(p.handle_key(KeyCode::Home).set, Some(Some(10)));
         assert_eq!(p.handle_key(KeyCode::Char('a')).set, Some(None));
         // The smallest window leaves exactly one step.
-        assert_eq!(SpanPicker::new(None, 10, 10, false).dial.presets, [10]);
+        assert_eq!(SpanPicker::new(None, AutoSpan::Window(10), 10, false).dial.presets, [10]);
     }
 
     #[test]
     fn typed_span_takes_units_and_is_limited_to_the_window() {
-        let mut p = SpanPicker::new(None, 300, 7200, false);
+        let mut p = SpanPicker::new(None, AutoSpan::Window(300), 7200, false);
         type_str(&mut p, "1h30m");
         assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: Some(Some(5400)), close: true });
         for bad in ["2h1s", "9", "1m1h"] {
-            let mut p = SpanPicker::new(None, 300, 7200, false);
+            let mut p = SpanPicker::new(None, AutoSpan::Window(300), 7200, false);
             type_str(&mut p, bad);
             assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: None, close: false }, "{bad}");
             assert!(p.dial.invalid);
         }
         // Before anything is typed, 'h' still turns the dial.
-        let mut p = SpanPicker::new(Some(450), 300, 3600, false);
+        let mut p = SpanPicker::new(Some(450), AutoSpan::Window(300), 3600, false);
         p.handle_key(KeyCode::Char('h'));
         assert_eq!(p.dial.mode, ScaleMode::Preset);
     }
 
     #[test]
     fn a_startup_span_above_the_window_is_kept_until_changed() {
-        let mut p = SpanPicker::new(Some(7200), 300, 3600, false);
+        let mut p = SpanPicker::new(Some(7200), AutoSpan::Window(300), 3600, false);
         assert_eq!((p.dial.mode, p.value()), (ScaleMode::Custom, Some(Some(7200))));
         assert_eq!(p.handle_key(KeyCode::End).set, Some(Some(3600)));
         assert_eq!(p.handle_key(KeyCode::Esc), PickerOutcome { set: Some(Some(7200)), close: true });
@@ -3474,7 +3540,7 @@ mod span_picker_tests {
     #[test]
     fn modes_are_stacked_and_the_dial_is_one_row() {
         for ascii in [true, false] {
-            let p = SpanPicker::new(Some(900), 300, 3600, false);
+            let p = SpanPicker::new(Some(900), AutoSpan::Window(300), 3600, false);
             let out = render(&p, 80, ascii);
             let row = |needle: &str| out.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle:?} missing:\n{out}"));
             assert_eq!((row(" preset "), row(" custom ")), (row(" auto ") + 1, row(" auto ") + 2), "{out}");
@@ -3491,9 +3557,17 @@ mod span_picker_tests {
     }
 
     #[test]
+    fn says_what_auto_means_in_each_view() {
+        let out = render(&SpanPicker::new(None, AutoSpan::Window(300), 3600, false), 80, false);
+        assert!(out.contains("5m (5m, or the window if shorter)"), "{out}");
+        let out = render(&SpanPicker::new(None, AutoSpan::PerProbe(86_399), 3600, false), 80, false);
+        assert!(out.contains("one point per probe (23h59m59s here)"), "{out}");
+    }
+
+    #[test]
     fn keeps_one_height_and_explains_the_limit_in_every_mode() {
         let rows = |s: &str| s.lines().filter(|l| l.contains('\u{2502}')).count();
-        let mut p = SpanPicker::new(None, 300, 3600, false);
+        let mut p = SpanPicker::new(None, AutoSpan::Window(300), 3600, false);
         let auto = render(&p, 80, false);
         type_str(&mut p, "2h");
         p.handle_key(KeyCode::Enter);
@@ -3503,14 +3577,14 @@ mod span_picker_tests {
         assert_eq!(rows(&auto), rows(&custom), "dialog height must not jump between modes");
 
         // A lifetime window has no length to be the limit.
-        let mut p = SpanPicker::new(None, 300, 86_400, true);
+        let mut p = SpanPicker::new(None, AutoSpan::Window(300), 86_400, true);
         p.handle_key(KeyCode::End);
         let out = render(&p, 80, false);
         assert!(out.contains("max: 24h (the window setting is lifetime)") && out.contains(" limit "), "{out}");
         assert!(!out.contains("current window"), "{out}");
 
         // The longest labels still fit, and narrow terminals don't panic.
-        let mut p = SpanPicker::new(None, 300, 86_399, false);
+        let mut p = SpanPicker::new(None, AutoSpan::Window(300), 86_399, false);
         p.handle_key(KeyCode::End);
         assert!(render(&p, 80, false).contains("\u{25b8} 23h59m59s \u{25c2}"));
         render(&p, 10, false);

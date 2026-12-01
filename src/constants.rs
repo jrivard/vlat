@@ -146,6 +146,8 @@ pub const WINDOW_MAX_SECS: u64        = 86_400; // 24 h
 pub const GRAPH_ANIM_SECS: f64        = 1.5;
 pub const BAR_ANIM_SECS:   f64        = 6.0;
 pub const SCALE_DECREASE_HOLD_SECS: f64 = 30.0;
+/// Auto chart scale (ms) until any target has replied.
+pub const INITIAL_SCALE_MS: f64       = 10.0;
 
 // Latency coloring tiers (pct deviation from recent p95)
 pub const TIER_FAST_PCT:  f64 = -0.75; // below this → fast (green)

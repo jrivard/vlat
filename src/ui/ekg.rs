@@ -22,6 +22,9 @@
 //! In Unicode mode each terminal cell is rendered as a braille character,
 //! giving 2× horizontal and 4× vertical sub-cell resolution compared to
 //! one-character-per-sample ASCII mode.
+//!
+//! With `--span auto` the trace has one point per probe. A fixed span is drawn
+//! from `graph_history` instead, fitted to the full width.
 
 use std::collections::VecDeque;
 use crate::constants::GRAPH_ANIM_SECS;
@@ -52,6 +55,75 @@ const BR: [u8; 4] = [0x08, 0x10, 0x20, 0x80]; // right braille column, sub-rows 
 
 // ── state ─────────────────────────────────────────────────────────────────────
 
+/// One column of the trace (half a terminal column in braille mode). Neither
+/// field set = blank.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Point {
+    rtt:  Option<f64>,
+    /// Draws the x marker. With no `rtt` it also breaks the trace.
+    drop: bool,
+    /// `rtt` is carried over from earlier: no result came in here.
+    held: bool,
+}
+
+/// What a fixed-span trace was built from: push count, history length, span
+/// in samples and width in points.
+type SpanKey = (usize, usize, usize, usize);
+
+/// Fit the newest `span` samples of `hist` to `out` points, newest on the
+/// right. The scale is fixed, so a span that isn't full yet leaves the left
+/// blank.
+///
+/// Samples sharing a point show the highest RTT, and any drop among them still
+/// gets its marker. Where a sample covers several points, only the first is
+/// marked, so one drop is one x. Points are tied to absolute tick numbers, so
+/// the trace scrolls without old points changing.
+///
+/// Ticks with no result (probing slower than `--graph-interval`) hold the last
+/// reply; after a drop they stay blank.
+fn span_points(hist: &[Sample], drop_ticks: &VecDeque<usize>, push_count: usize, span: usize, out: usize) -> Vec<Point> {
+    let mut points = vec![Point::default(); out];
+    if hist.is_empty() || span == 0 || out == 0 { return points; }
+
+    let first_tick = push_count.saturating_sub(hist.len());
+    let start = |tick: usize| tick * out / span;
+    let end   = |tick: usize| start(tick + 1).max(start(tick) + 1);
+    let right = end(first_tick + hist.len() - 1);
+
+    // The oldest point can hold up to one point's worth of samples more.
+    let from = hist.len().saturating_sub(span + span / out + 1);
+    let mut held = hist[..from].iter().rev().find(|s| !s.is_pending()).and_then(Sample::rtt);
+
+    for (i, sample) in hist.iter().enumerate().skip(from) {
+        let tick = first_tick + i;
+        match sample {
+            Sample::Hit(rtt) => held = Some(*rtt),
+            Sample::Drop     => held = None,
+            Sample::Pending  => {}
+        }
+        let dropped = sample.is_drop() || drop_ticks.binary_search(&tick).is_ok();
+        for pos in start(tick)..end(tick) {
+            // Left of the visible part.
+            let Some(x) = (pos + out).checked_sub(right) else { continue };
+            let p = &mut points[x];
+            match sample {
+                Sample::Hit(rtt) => {
+                    p.rtt  = Some(if p.held { *rtt } else { p.rtt.map_or(*rtt, |v| v.max(*rtt)) });
+                    p.held = false;
+                }
+                Sample::Drop if p.held => { p.rtt = None; p.held = false; }
+                Sample::Pending if p.rtt.is_none() && !p.drop && held.is_some() => {
+                    p.rtt  = held;
+                    p.held = true;
+                }
+                _ => {}
+            }
+            if dropped && pos == start(tick) { p.drop = true; }
+        }
+    }
+    points
+}
+
 #[derive(Clone)]
 pub struct EkgState {
     /// Per-target ring buffer: Some(rtt_ms) or None (drop / no data).
@@ -61,6 +133,9 @@ pub struct EkgState {
     prev_sent:     Vec<u64>,  // last total_sent seen per slot
     prev_drops:    Vec<u64>,  // last drops seen per slot
     backfilled:    bool,
+    /// Per-target points for a fixed span, rebuilt only when the key changes
+    /// (a 24h span is 86400 samples).
+    span_cache:    Vec<Option<(SpanKey, Vec<Point>)>>,
 }
 
 impl EkgState {
@@ -71,6 +146,29 @@ impl EkgState {
             prev_sent:  vec![0u64; n_targets],
             prev_drops: vec![0u64; n_targets],
             backfilled: false,
+            span_cache: vec![None; n_targets],
+        }
+    }
+
+    /// The `out` points to draw for a target, newest on the right. `span` is in
+    /// graph samples; `None` (auto) draws one point per probe.
+    fn points(&mut self, slot: usize, state: &TargetState, span: Option<usize>, out: usize) -> Vec<Point> {
+        let Some(span) = span else {
+            let trace = &self.traces[slot];
+            let shown = trace.len().min(out);
+            let mut points = vec![Point::default(); out - shown];
+            points.extend(trace.iter().skip(trace.len() - shown)
+                .map(|&rtt| Point { rtt, drop: rtt.is_none(), held: false }));
+            return points;
+        };
+        let key = (state.graph_push_count, state.graph_history.len(), span, out);
+        match &self.span_cache[slot] {
+            Some((k, points)) if *k == key => points.clone(),
+            _ => {
+                let points = span_points(&state.graph_history, &state.graph_drop_ticks, state.graph_push_count, span, out);
+                self.span_cache[slot] = Some((key, points.clone()));
+                points
+            }
         }
     }
 
@@ -80,15 +178,9 @@ impl EkgState {
         for (slot, state) in states.iter().enumerate().take(n) {
             if state.waiting { continue; }
 
-            let hist  = &state.graph_history;
-            let take  = hist.len().min(max_w);
-            let start = hist.len().saturating_sub(take);
-            for sample in &hist[start..] {
-                let val = match sample {
-                    Sample::Hit(rtt) => Some(*rtt),
-                    _                => None,
-                };
-                self.traces[slot].push_back(val);
+            // Pending ticks had no probe result, so they aren't points (or drops).
+            for sample in state.graph_history.iter().rev().filter(|s| !s.is_pending()).take(max_w) {
+                self.traces[slot].push_front(sample.rtt());
             }
 
             // Sync counters so the first live push doesn't double-count.
@@ -210,6 +302,8 @@ pub fn draw_ekg(
     let n_targets = states.len();
     if n_targets == 0 { return; }
 
+    let span_samples = args.span.map(|_| args.graph_span_cols());
+
     // Equal-height bands; last band gets any remainder rows.
     let band_h_base = ekg_area.height / n_targets as u16;
     let remainder   = ekg_area.height % n_targets as u16;
@@ -252,36 +346,19 @@ pub fn draw_ekg(
         if draw_h == 0 { continue; }
 
         let (tr, tg, tb) = args.theme.target_color(slot);
-        let trace     = &ekg.traces[slot];
-        let trace_len = trace.len();
+        let points = ekg.points(slot, &states[slot], span_samples, if args.ascii { trace_w } else { trace_w * 2 });
+        let newest = points.last().and_then(|p| p.rtt);
 
         if args.ascii {
-            // ── ASCII: 1 sample per terminal column ───────────────────────────
-            // Show the newest `trace_w` samples (buffer may hold more).
-            let display_len  = trace_len.min(trace_w);
-            let trace_offset = trace_len - display_len;
-            let empty_cols   = trace_w - display_len;
+            // ── ASCII: 1 point per terminal column ────────────────────────────
             let mut prev_y: Option<u16> = None;
 
-            for x in 0..trace_w {
+            for (x, point) in points.iter().enumerate() {
                 let cx = ekg_area.x + x as u16;
-                if x < empty_cols { prev_y = None; continue; }
-
-                let sample_idx = trace_offset + (x - empty_cols);
                 let brightness = 0.35 + 0.65 * (x as f64 / trace_w.max(1) as f64);
 
-                match trace[sample_idx] {
-                    None => {
-                        let cy = band_top + draw_h / 2;
-                        if cy < band_top + draw_h {
-                            let cell = &mut buf[(cx, cy)];
-                            cell.set_symbol("×");
-                            cell.set_style(Style::default()
-                                .fg(Color::Rgb(200, 50, 50))
-                                .add_modifier(Modifier::BOLD));
-                        }
-                        prev_y = None;
-                    }
+                match point.rtt {
+                    None => prev_y = None,
                     Some(rtt_ms) => {
                         let norm   = (rtt_ms / render_scale).clamp(0.0, 1.0);
                         let raw_y  = ((1.0 - norm) * (draw_h as f64 - 1.0)).round() as u16;
@@ -306,10 +383,18 @@ pub fn draw_ekg(
                         prev_y = Some(this_y);
                     }
                 }
+                // Drawn over the trace, so a drop still shows beside replies.
+                if point.drop {
+                    let cell = &mut buf[(cx, band_top + draw_h / 2)];
+                    cell.set_symbol("×");
+                    cell.set_style(Style::default()
+                        .fg(Color::Rgb(200, 50, 50))
+                        .add_modifier(Modifier::BOLD));
+                }
             }
 
             // Bright cursor dot at newest sample.
-            if let Some(&Some(rtt_ms)) = trace.back() {
+            if let Some(rtt_ms) = newest {
                 let norm   = (rtt_ms / render_scale).clamp(0.0, 1.0);
                 let raw_y  = ((1.0 - norm) * (draw_h as f64 - 1.0)).round() as u16;
                 let this_y = band_top + raw_y.min(draw_h - 1);
@@ -327,7 +412,7 @@ pub fn draw_ekg(
                 }
             }
         } else {
-            // ── Braille: 2 samples per terminal column, 4 sub-rows per row ───
+            // ── Braille: 2 points per terminal column, 4 sub-rows per row ───
             //
             // Virtual columns: n_vcols = trace_w * 2 (one per braille half-column)
             // Virtual rows:    n_vrows = draw_h * 4  (one per braille dot row)
@@ -339,23 +424,16 @@ pub fn draw_ekg(
             let n_vcols = trace_w * 2;
             let n_vrows = draw_h as usize * 4;
 
-            let display_len  = trace_len.min(n_vcols);
-            let trace_offset = trace_len - display_len;
-            let empty_vcols  = n_vcols - display_len;
-
             let mut bits:   Vec<Vec<u8>>    = vec![vec![0u8;          draw_h as usize]; trace_w];
             let mut colors: Vec<Vec<Color>> = vec![vec![Color::Black; draw_h as usize]; trace_w];
             let mut drops:  Vec<(u16, u16)> = Vec::new();
 
             let mut prev_vy: Option<i32> = None;
 
-            for v in 0..n_vcols {
+            for (v, point) in points.iter().enumerate() {
                 let cell_x      = v / 2;
                 let braille_col = v % 2; // 0 = left half-column, 1 = right
 
-                if v < empty_vcols { prev_vy = None; continue; }
-
-                let sample_idx = trace_offset + (v - empty_vcols);
                 let brightness = 0.35 + 0.65 * (v as f64 / n_vcols.max(1) as f64);
                 let fg = Color::Rgb(
                     (tr as f64 * brightness) as u8,
@@ -363,11 +441,9 @@ pub fn draw_ekg(
                     (tb as f64 * brightness) as u8,
                 );
 
-                match trace[sample_idx] {
-                    None => {
-                        drops.push((cell_x as u16, band_top + draw_h / 2));
-                        prev_vy = None;
-                    }
+                if point.drop { drops.push((cell_x as u16, band_top + draw_h / 2)); }
+                match point.rtt {
+                    None => prev_vy = None,
                     Some(rtt_ms) => {
                         let norm    = (rtt_ms / render_scale).clamp(0.0, 1.0);
                         let this_vy = ((1.0 - norm) * (n_vrows as f64 - 1.0)).round() as i32;
@@ -417,7 +493,7 @@ pub fn draw_ekg(
             }
 
             // Bright cursor dot at newest sample's terminal position.
-            if let Some(&Some(rtt_ms)) = trace.back() {
+            if let Some(rtt_ms) = newest {
                 let norm    = (rtt_ms / render_scale).clamp(0.0, 1.0);
                 let this_vy = ((1.0 - norm) * (n_vrows as f64 - 1.0)).round() as i32;
                 let cell_y  = (this_vy.clamp(0, n_vrows as i32 - 1) as usize / 4) as u16;
@@ -455,4 +531,116 @@ pub fn draw_ekg(
     // ── frozen / dialog overlay ───────────────────────────────────────────────
     let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
     render_dialogs(frame, area, args, dialog, frozen, sort_mode, states.len(), "ekg", tick, !log_fmt.is_empty(), 0, no_data, show_col_keys, show_headers);
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::*;
+
+    const DROP: Point = Point { rtt: None, drop: true, held: false };
+    const BLANK: Point = Point { rtt: None, drop: false, held: false };
+    fn hit(v: f64) -> Point { Point { rtt: Some(v), ..BLANK } }
+    fn held(v: f64) -> Point { Point { rtt: Some(v), held: true, ..BLANK } }
+    fn build(hist: &[Sample], span: usize, out: usize) -> Vec<Point> {
+        span_points(hist, &VecDeque::new(), hist.len(), span, out)
+    }
+
+    #[test]
+    fn a_span_that_is_not_full_keeps_its_scale() {
+        let p = build(&vec![Sample::Hit(5.0); 30], 120, 40);
+        assert!(p[..30].iter().all(|p| *p == BLANK), "{p:?}");
+        assert!(p[30..].iter().all(|p| *p == hit(5.0)), "{p:?}");
+        assert!(build(&[], 120, 40).iter().all(|p| *p == BLANK));
+        // Only the newest `span` samples are shown.
+        let mut hist = vec![Sample::Hit(99.0); 100];
+        hist.extend(vec![Sample::Hit(5.0); 60]);
+        assert_eq!(build(&hist, 40, 20), vec![hit(5.0); 20]);
+    }
+
+    #[test]
+    fn samples_sharing_a_point_keep_the_spike_and_the_drop() {
+        for spike in 0..100 {
+            for drop in (0..100).filter(|&d| d != spike) {
+                let mut hist = vec![Sample::Hit(5.0); 100];
+                hist[spike] = Sample::Hit(80.0);
+                hist[drop] = Sample::Drop;
+                let p = build(&hist, 100, 10);
+                assert!(p.iter().any(|p| p.rtt == Some(80.0)), "spike {spike} lost beside drop {drop}: {p:?}");
+                assert_eq!(p.iter().filter(|p| p.drop).count(), 1, "{p:?}");
+                // The other replies keep the trace unbroken.
+                assert!(p.iter().all(|p| p.rtt.is_some()), "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_drop_in_the_same_tick_as_a_reply_is_still_marked() {
+        let mut s = TargetState::new("127.0.0.1".to_string());
+        s.waiting = false;
+        for tick in 0..20 {
+            s.graph_interval_max  = 5.0;
+            s.graph_interval_drop = tick == 12;
+            s.flush_to_graph(15);
+        }
+        // 15 kept (ticks 5-19), so tick 12 is the 8th.
+        assert!(s.graph_history.iter().all(|s| !s.is_drop()));
+        let p = EkgState::new(1).points(0, &s, Some(15), 15);
+        assert_eq!(p[7], Point { rtt: Some(5.0), drop: true, held: false });
+        assert_eq!(p.iter().filter(|p| p.drop).count(), 1);
+        // The record goes when its sample does.
+        for _ in 0..8 { s.graph_interval_max = 5.0; s.flush_to_graph(15); }
+        assert!(s.graph_drop_ticks.is_empty());
+    }
+
+    #[test]
+    fn a_short_span_stretches_but_marks_each_drop_once() {
+        let hist = [Sample::Hit(1.0), Sample::Drop, Sample::Hit(3.0)];
+        assert_eq!(build(&hist, 3, 9),
+            [hit(1.0), hit(1.0), hit(1.0), DROP, BLANK, BLANK, hit(3.0), hit(3.0), hit(3.0)]);
+    }
+
+    #[test]
+    fn ticks_without_a_result_hold_the_last_reply_but_not_past_a_drop() {
+        use Sample::{Drop, Hit, Pending};
+        let hist = [Pending, Hit(2.0), Pending, Drop, Pending, Hit(4.0), Pending];
+        assert_eq!(build(&hist, 7, 7), [BLANK, hit(2.0), held(2.0), DROP, BLANK, hit(4.0), held(4.0)]);
+        // A held value never hides a real, lower one in the same point, and
+        // the value held may be from before the span.
+        assert_eq!(build(&[Hit(9.0), Hit(9.0), Pending, Hit(1.0)], 2, 1)[0], hit(1.0));
+        let mut hist = vec![Hit(6.0)];
+        hist.extend(vec![Pending; 10]);
+        assert_eq!(build(&hist, 4, 4), [held(6.0); 4]);
+    }
+
+    #[test]
+    fn old_points_do_not_change_as_the_trace_scrolls() {
+        let all: Vec<Sample> = (0..400).map(|i| Sample::Hit((i * 37 % 101) as f64 + 1.0)).collect();
+        for (span, out) in [(100, 30), (100, 160), (70, 70)] {
+            for n in 200..300 {
+                let at = |n: usize| span_points(&all[n - 150..n], &VecDeque::new(), n, span, out);
+                let (a, b) = (at(n), at(n + 1));
+                // The same trace moved left; the two edge points may still fill up.
+                let shift = (0..=out).find(|&k| a[1 + k..out - 1] == b[1..out - 1 - k]);
+                assert!(shift.is_some_and(|k| k <= out / span + 1), "span {span} out {out} n {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn auto_stays_one_point_per_probe() {
+        let mut s = TargetState::new("127.0.0.1".to_string());
+        s.waiting = false;
+        s.graph_history = vec![Sample::Hit(1.0), Sample::Pending, Sample::Pending, Sample::Drop, Sample::Hit(2.0)];
+        let mut ekg = EkgState::new(1);
+        ekg.push(std::slice::from_ref(&s), 100);
+        // Pending ticks aren't probes, so they aren't drawn as drops.
+        assert_eq!(ekg.points(0, &s, None, 5), [BLANK, BLANK, hit(1.0), DROP, hit(2.0)]);
+        assert_eq!(ekg.points(0, &s, None, 2), [DROP, hit(2.0)]);
+        // A fixed span is rebuilt when a new sample arrives.
+        s.graph_push_count = 5;
+        assert_eq!(ekg.points(0, &s, Some(5), 5)[4], hit(2.0));
+        s.graph_interval_max = 7.0;
+        s.flush_to_graph(100);
+        assert_eq!(ekg.points(0, &s, Some(5), 5)[4], hit(7.0));
+    }
 }

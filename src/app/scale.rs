@@ -20,6 +20,8 @@
 //! any change needed meanwhile waits for it to finish and then starts its own
 //! fresh animation from exactly what is on screen.  Decreases additionally
 //! wait out a hold (`SCALE_DECREASE_HOLD_SECS`) so auto-scaling doesn't wobble.
+//! The one exception is the first reply: auto jumps from its placeholder scale
+//! straight to what the data needs, with no animation or hold.
 
 use std::time::Duration;
 
@@ -33,6 +35,10 @@ use crate::time::Instant;
 pub struct ScaleController {
     /// Scale on screen: the target of any in-flight animation. 0 = no frame yet.
     drawn:          f64,
+    /// Some target has replied, so the scale is no longer a placeholder.
+    has_data:       bool,
+    /// The current view always auto-scales, ignoring a fixed scale.
+    auto_only:      bool,
     /// Next update jumps straight to the data scale with no animation.
     jump_next:      bool,
     /// The user picked a new scale: the next transition skips the decrease hold.
@@ -53,6 +59,36 @@ impl ScaleController {
     /// the stats window changes; callers clear every state's animation).
     pub fn jump_next(&mut self) { self.jump_next = true; }
 
+    /// Call on live frames once any target has replied, before `update`. The
+    /// first call, if the scale is `auto`, makes that update jump to the data
+    /// scale, ending any animation still running on the placeholder.
+    pub fn data_arrived(&mut self, states: &mut [TargetState], auto: bool) {
+        if self.has_data { return; }
+        self.has_data = true;
+        if auto {
+            clear_anims(states);
+            self.jump_next();
+        }
+    }
+
+    /// Call on every frame, live or frozen, with whether the current view is
+    /// auto-only. Returns true if switching views changed which setting applies
+    /// (`fixed`: a fixed scale is set); the caller must then `jump_to` the new
+    /// scale. In auto, all views share one scale, so nothing needs to jump
+    /// unless a change the user made hasn't been drawn yet.
+    pub fn set_auto_only(&mut self, auto_only: bool, fixed: bool) -> bool {
+        let switched = std::mem::replace(&mut self.auto_only, auto_only) != auto_only;
+        switched && (fixed || self.user_changed)
+    }
+
+    /// Switch to `scale` right now, with no animation. Works while frozen too
+    /// (callers `clear_anims` on every set of states that can be drawn).
+    pub fn jump_to(&mut self, scale: f64) {
+        self.drawn          = scale;
+        self.user_changed   = false;
+        self.decrease_since = None;
+    }
+
     /// The user changed the configured scale: animate to it without the hold.
     /// Like any change it still waits for an in-flight animation to finish.
     pub fn user_changed(&mut self) { self.user_changed = true; }
@@ -62,10 +98,8 @@ impl ScaleController {
     /// the animation fields on every state.
     pub fn update(&mut self, states: &mut [TargetState], data_scale: f64, now: Instant) -> f64 {
         if self.jump_next {
-            self.drawn          = data_scale;
-            self.jump_next      = false;
-            self.user_changed   = false;
-            self.decrease_since = None;
+            self.jump_next = false;
+            self.jump_to(data_scale);
             return self.drawn;
         }
         // The hold clock runs whether or not an animation is in flight, so a
@@ -98,6 +132,13 @@ impl ScaleController {
         self.user_changed = false;
         self.drawn
     }
+}
+
+/// Highest windowed p95 of the targets that have ever replied, or `f64::MIN`
+/// if none has. Failed probes alone don't count: they say nothing about scale.
+pub fn global_p95(states: &[TargetState]) -> f64 {
+    states.iter().filter(|s| s.lifetime_max != f64::MIN)
+        .map(|s| s.win_p95()).fold(f64::MIN, f64::max)
 }
 
 /// True while a scale animation is on screen: the scale lock.
@@ -136,6 +177,15 @@ pub fn start_anim(states: &mut [TargetState], from: f64, to: f64, now: Instant) 
             s.scale_anim     = Some(8);
             s.bar_anim_start = Some(now);
         }
+    }
+}
+
+/// Stop every scale animation, finished or not.
+pub fn clear_anims(states: &mut [TargetState]) {
+    for s in states.iter_mut() {
+        s.scale_anim       = None;
+        s.bar_anim_start   = None;
+        s.graph_anim_start = None;
     }
 }
 
@@ -232,6 +282,49 @@ mod tests {
     }
 
     #[test]
+    fn first_reply_jumps_without_animation_or_hold() {
+        for first in [10.0, 300.0] {
+            let t0 = Instant::now();
+            let mut states = vec![target()];
+            let mut c = settled(&mut states, 100.0, t0);
+            // Even if the placeholder scale is mid-animation.
+            start_anim(&mut states, 50.0, 100.0, t0);
+            c.data_arrived(&mut states, true);
+            assert_eq!(c.update(&mut states, first, t0), first);
+            let s = &states[0];
+            assert!(s.graph_anim_start.is_none() && s.bar_anim_start.is_none() && s.scale_anim.is_none());
+            // Only the first reply jumps; later changes animate.
+            c.data_arrived(&mut states, true);
+            assert_eq!(c.update(&mut states, 500.0, t0), 500.0);
+            assert_eq!(states[0].graph_anim_start, Some(t0));
+        }
+    }
+
+    #[test]
+    fn first_reply_leaves_a_fixed_scale_animation_alone() {
+        let t0 = Instant::now();
+        let mut states = vec![target()];
+        let mut c = settled(&mut states, 100.0, t0);
+        c.update(&mut states, 300.0, t0);
+        c.data_arrived(&mut states, false);
+        assert_eq!(c.update(&mut states, 300.0, t0), 300.0);
+        assert_eq!(states[0].graph_anim_start, Some(t0));
+    }
+
+    #[test]
+    fn only_replies_count_as_data() {
+        let mut states = vec![TargetState::new("127.0.0.1".to_string())];
+        assert_eq!(global_p95(&states), f64::MIN);
+        states[0].record_sent(0);
+        states[0].record_result(0, Err(()), 0, false);
+        assert!(!states[0].waiting);
+        assert_eq!(global_p95(&states), f64::MIN);
+        states[0].record_sent(1);
+        states[0].record_result(1, Ok(35.0), 0, false);
+        assert_eq!(global_p95(&states), 35.0);
+    }
+
+    #[test]
     fn increase_animates_immediately() {
         let t0 = Instant::now();
         let mut states = vec![target()];
@@ -310,6 +403,35 @@ mod tests {
         // Back to normal afterwards.
         assert_eq!(c.update(&mut states, 200.0, t0), 200.0);
         assert!(states[0].graph_anim_start.is_some());
+    }
+
+    #[test]
+    fn auto_only_view_needs_a_jump_only_if_the_setting_differs() {
+        let mut states = vec![target()];
+        let mut c = settled(&mut states, 100.0, Instant::now());
+        // Auto everywhere: same scale in every view.
+        assert!(!c.set_auto_only(true, false));
+        assert!(!c.set_auto_only(false, false));
+        // Fixed: jump on the way in and on the way out, once each.
+        assert!(c.set_auto_only(true, true));
+        assert!(!c.set_auto_only(true, true));
+        assert!(c.set_auto_only(false, true));
+        // Back to auto while frozen: not drawn yet, so the view must jump.
+        c.user_changed();
+        assert!(c.set_auto_only(true, false));
+    }
+
+    #[test]
+    fn jump_to_skips_the_animation_and_the_hold() {
+        let t0 = Instant::now();
+        let mut states = vec![target()];
+        let mut c = settled(&mut states, 100.0, t0);
+        c.update(&mut states, 300.0, t0); // animation in flight
+        clear_anims(&mut states);
+        c.jump_to(50.0);
+        assert_eq!(c.current_or(|| 42.0), 50.0, "applies without a live frame");
+        assert_eq!(c.update(&mut states, 50.0, t0), 50.0);
+        assert!(!anim_running(&states, t0));
     }
 
     #[test]

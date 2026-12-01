@@ -160,6 +160,10 @@ pub struct TargetState {
     pub circle_history:  Vec<u8>,
     pub graph_history:   Vec<Sample>,
     pub graph_push_count: usize,              // monotonic: incremented every flush_to_graph call
+    /// Ticks (`graph_push_count` when pushed, oldest first) of the samples in
+    /// `graph_history` whose interval had a drop. A sample that also had a
+    /// reply is a `Hit`, so the drop shows up only here.
+    pub graph_drop_ticks: VecDeque<usize>,
     pub graph_col_cache:      RefCell<GraphColCache>,
     pub sparkline_col_cache:  RefCell<SparklineColCache>,
     /// Events column change tracking (ui/events_cell.rs): per glyph group,
@@ -410,6 +414,7 @@ impl TargetState {
             circle_history:  Vec::new(),
             graph_history:   Vec::new(),
             graph_push_count: 0,
+            graph_drop_ticks: VecDeque::new(),
             graph_col_cache:     RefCell::new(GraphColCache::new()),
             sparkline_col_cache: RefCell::new(SparklineColCache::new()),
             events_cell_marks: RefCell::new([(0, None); 4]),
@@ -1059,6 +1064,7 @@ impl TargetState {
     /// stats consumers, so the graph cannot fabricate data when probes lag the tick.
     pub fn flush_to_graph(&mut self, max_entries: usize) {
         if self.waiting { return; }
+        if self.graph_interval_drop { self.graph_drop_ticks.push_back(self.graph_push_count); }
         let sample = if self.graph_interval_max > 0.0 {
             let peak = self.graph_interval_max;
             self.graph_interval_max  = 0.0;
@@ -1075,6 +1081,10 @@ impl TargetState {
         if self.graph_history.len() > max_entries {
             let excess = self.graph_history.len() - max_entries;
             self.graph_history.drain(..excess);
+        }
+        let oldest = self.graph_push_count.saturating_sub(self.graph_history.len());
+        while self.graph_drop_ticks.front().is_some_and(|&t| t < oldest) {
+            self.graph_drop_ticks.pop_front();
         }
     }
 }

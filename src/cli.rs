@@ -182,9 +182,10 @@ LIVE KEYS (while running):
   k         toggle column key header
   c         show / hide columns (dialog)
   w         stats window (dialog): lifetime, preset dial, or a typed window; Enter applies
-  y         chart scale (dialog): auto, preset wheel, or a typed max
-  x         graph time axis (dialog): auto, preset dial, or a typed span up to the window
-  arrows    graph view: Up/Down chart scale, Left/Right time axis (next preset)
+  y         chart scale (dialog): auto, preset wheel, or a typed max  (not cards: always auto)
+  x         graph / ekg time axis (dialog): auto, preset dial, or a typed span up to the window
+  Up/Down   step chart scale to the next preset  (graph / ekg / bars views)
+  Lt/Rt     step time axis to the next preset  (graph / ekg views; Left = longer)
   s         cycle sort order  (multi-target): mtr → avg → none → name
   d         save current settings as defaults
   r         re-resolve DNS for all hostnames now
@@ -745,11 +746,11 @@ pub struct Args {
     #[arg(long)]
     pub reverse_sort: bool,
 
-    /// Fix the maximum range for all charts (1-60000 ms), or auto to scale to the data. Change it live with 'y'.
+    /// Fix the maximum range for all charts (1-60000 ms), or auto to scale to the data. The cards view is always auto. Change it live with 'y'.
     #[arg(long, value_name = "MS|auto", default_value = "auto", value_parser = parse_max_range)]
     pub max_range: OrAuto<f64>,
 
-    /// Time span shown by the graph, or auto (5m, or --window if shorter). The span always covers the full graph width. Change it live with 'x' (see TIME FORMAT).
+    /// Time span shown by the graph and ekg views, or auto (graph: 5m, or --window if shorter; ekg: one point per probe). The span always covers the full width. Change it live with 'x' (see TIME FORMAT).
     #[arg(long, value_name = "DURATION|auto", default_value = "auto", value_parser = parse_span)]
     pub span: OrAuto<u64>,
 

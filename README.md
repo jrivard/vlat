@@ -247,9 +247,10 @@ While `vlat` is running, you can use the following keys:
 | `t` | Change color theme (picker)                            |
 | `i` | Toggle target headers (graph / worm / radar / ekg / bubble / pong views); while hidden, their column keys and in-graph target letters are hidden too |
 | `w` | Stats window (dialog): lifetime, a preset off the dial, or a typed window up to 24h - same as `-w`. Applies on Enter, because a shorter window drops older results for good |
-| `y` | Chart scale (dialog): auto, a preset off the wheel, or a typed max - same as `--max-range` |
-| `x` | Graph time axis (graph view, dialog): auto, a preset off the wheel, or a typed span up to the stats window (24h if the window is lifetime) - same as `--span` |
-| `↑` `↓` / `←` `→` | Graph view: step the chart scale / time axis to the next preset (use `y` / `x` to go back to auto). In the single view, `↑` `↓` change the history rows |
+| `y` | Chart scale (dialog): auto, a preset off the wheel, or a typed max - same as `--max-range`. Not in the cards view, which is always auto |
+| `x` | Time axis (graph and ekg views, dialog): auto, a preset off the wheel, or a typed span up to the stats window (24h if the window is lifetime) - same as `--span` |
+| `↑` `↓` | Graph, ekg and bars views: step the chart scale to the next preset (use `y` to go back to auto). In the single view with one target, change the history rows |
+| `←` `→` | Graph and ekg views: step the time axis to the next preset, `←` for longer (use `x` to go back to auto) |
 | `r` | Re-resolve DNS for all hostnames now                   |
 | `d` | Save current settings as defaults (view, theme, sort, keys, window, scale, span, columns) |
 | `l` | Start/stop CSV or JSON logging                         |
@@ -280,8 +281,8 @@ While `vlat` is running, you can use the following keys:
 - `--theme <name>`: Start with a specific theme (`default`, `nord`, `gruvbox`, `dracula`, `solarized`, `okabe`, `highcontrast`, `phosphor`, `retro`, `nocolor`).
 - `--ascii`: Use ASCII-only characters (no braille/Unicode).
 - `--view <mode>`: Start in a specific view (`list`, `single`, `graph`, `worm`, `radar`, `ekg`, `bars`, `cards`, `bubble`, `scatter`, `pong`). Default: `single` (falls back to `list` with more than one target).
-- `--max-range <ms|auto>`: Fix Y-axis maximum, 1-60000 ms. Default: `auto`, which scales to the data; use it to override a saved value for one run. Change it while running with `y`, and save it as a default with `d`.
-- `--span <duration|auto>`: Time range shown by the graph (e.g., `10m`). Default: `auto`, which is 5 minutes, or the `-w` window if shorter. Change it while running with `x`, and save it as a default with `d`. Shortening the window with `w` also shortens a longer span to match.
+- `--max-range <ms|auto>`: Fix Y-axis maximum, 1-60000 ms. Default: `auto`, which scales to the data; use it to override a saved value for one run. The cards view ignores this and is always auto. Change it while running with `y`, and save it as a default with `d`.
+- `--span <duration|auto>`: Time range shown by the graph and ekg views (e.g., `10m`). Default: `auto`, which is 5 minutes in the graph (or the `-w` window if shorter) and one point per probe in ekg. A fixed span applies to both views; in ekg, probes that share a point show the highest latency, and drops are still marked. Change it while running with `x`, and save it as a default with `d`. Shortening the window with `w` also shortens a longer span to match.
 - `-w, --window <duration>`: Time span the stats (avg, loss, jitter, percentiles, `jitpct`, sort order) cover. Default `1h`; `0` = the whole run. The `status` and `quality` text columns always judge the last 5 minutes (or the whole window, if shorter); the loss count and % in `status` cover the window. The [exit summary](#exit-summary) always covers the whole run, its `quality` word included.
 - `--columns <name,...>`: Columns to display. Stat columns (`mtr`, `std`, `p01`, `p10`, `p50`, `p95`, `p99`, `cv`, `srtt`, `seen`, `lost`, `status`, `quality`, `jitpct`, `loss`, `events`, `recent`, `bar`) are off by default except `recent` (sparkline), `bar` (range bar), `events`, `p95` and `quality`; on narrow terminals the extras give way whole, right-to-left, before the sparkline does. Identity columns (`mode`, `name`, `port`, `addr`, `resolve`) follow automatic display rules; naming one forces it on, and `none` hides everything (values after `none` add back, e.g. `--columns none,addr,p99`). `all` shows every column; `default` is the default set and composes (e.g. `--columns default,mtr`). All columns can also be toggled at runtime with the `c` key.
 

@@ -1430,9 +1430,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     // Open the 'y' chart-scale picker (views that follow the shared scale only).
     macro_rules! open_scale_picker {
         () => {{
-            let global_p95 = states.iter().filter(|st| !st.waiting)
-                .map(|st| st.win_p95()).fold(f64::MIN, f64::max);
-            let auto_now = crate::state::scale_bucket(if global_p95 == f64::MIN { 0.0 } else { global_p95 });
+            let auto_now = crate::ui::auto_scale(scale::global_p95(&states));
             if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
                 ensure_dialog_space!(crate::ui::dialogs::SCALE_PICKER_H);
             }
@@ -1440,14 +1438,16 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
         }};
     }
 
-    // Open the 'x' time-axis picker (graph view only).
+    // Open the 'x' time-axis picker (views with a time axis only).
     macro_rules! open_span_picker {
         () => {{
             if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
                 ensure_dialog_space!(crate::ui::dialogs::SPAN_PICKER_H);
             }
             dialog = DialogMode::SpanPicker(crate::ui::dialogs::SpanPicker::new(
-                args.span, args.auto_span_secs(), args.max_span_secs(), args.window == 0,
+                args.span,
+                crate::ui::dialogs::AutoSpan::new(view_cli_name(fullscreen_view), &args, term_size().0),
+                args.max_span_secs(), args.window == 0,
             ));
         }};
     }
@@ -1462,17 +1462,20 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
         }};
     }
 
+    // The fixed chart scale as the current view sees it (None = auto).
+    macro_rules! view_max_range {
+        () => {
+            args.max_range.filter(|_| !crate::ui::dialogs::view_auto_scale_only(view_cli_name(fullscreen_view)))
+        }
+    }
+
     // Single source of truth for the chart scale: the scale draw_frame! last
     // settled on (the target of any in-flight animation, which is locked for
     // the animation's whole duration), so consecutive frames and all views
     // agree.  Before the first frame it falls back to the data-derived scale.
     macro_rules! current_scale {
         ($states:expr) => {{
-            scale.current_or(|| {
-                let global_p95 = $states.iter().filter(|s| !s.waiting)
-                    .map(|s| s.win_p95()).fold(f64::MIN, f64::max);
-                compute_scale(&args, global_p95)
-            })
+            scale.current_or(|| compute_scale(view_max_range!(), scale::global_p95(&$states)))
         }}
     }
 
@@ -1487,14 +1490,23 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
     // dispatches to whichever view is active.
     macro_rules! draw_frame {
         () => {{
-            // While frozen the scale stays wherever it was (the controller only
+            // Cards ignore a fixed scale: switch at once when entering or leaving
+            // them, even while frozen, rather than animating between views.
+            let auto_only = crate::ui::dialogs::view_auto_scale_only(view_cli_name(fullscreen_view));
+            if scale.set_auto_only(auto_only, args.max_range.is_some()) {
+                let p95 = scale::global_p95(if frozen { &states_snapshot } else { &states });
+                scale.jump_to(compute_scale(view_max_range!(), p95));
+                scale::clear_anims(&mut states);
+                scale::clear_anims(&mut states_snapshot);
+            }
+            // Otherwise the scale stays put while frozen (the controller only
             // advances on live frames).  See `scale` for the animation schedule.
             let shared_scale = if frozen {
                 current_scale!(&states_snapshot)
             } else {
-                let global_p95 = states.iter().filter(|st| !st.waiting)
-                    .map(|st| st.win_p95()).fold(f64::MIN, f64::max);
-                scale.update(&mut states, compute_scale(&args, global_p95), Instant::now())
+                let global_p95 = scale::global_p95(&states);
+                if global_p95 != f64::MIN { scale.data_arrived(&mut states, view_max_range!().is_none()); }
+                scale.update(&mut states, compute_scale(view_max_range!(), global_p95), Instant::now())
             };
             let disp: &[TargetState] = if frozen { &states_snapshot[..] } else { &states[..] };
             let col_widths = col_widths_stabilizer.apply(compute_col_widths(disp, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval));
@@ -2524,7 +2536,7 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                         identity: identity_column_states(&args, &states, &mode_labels, &targets),
                                     };
                                 }
-                                KeyCode::Up | KeyCode::Down if fullscreen_view == FullscreenView::Graph => {
+                                KeyCode::Up | KeyCode::Down if crate::ui::dialogs::view_steps_scale(view_cli_name(fullscreen_view)) => {
                                     let drawn = current_scale!(&states);
                                     let (changed, notice) = crate::ui::dialogs::step_scale(&mut args, drawn, code == KeyCode::Up);
                                     if changed { scale.user_changed(); }
@@ -2533,9 +2545,11 @@ pub async fn run(mut args: Args, session_ctx: crate::session::SessionCtx) -> Res
                                         notice,
                                     };
                                 }
-                                KeyCode::Left | KeyCode::Right if fullscreen_view == FullscreenView::Graph => {
+                                KeyCode::Left | KeyCode::Right if crate::ui::dialogs::view_uses_span(view_cli_name(fullscreen_view)) => {
                                     // Older samples are on the left, so Left reaches further back.
-                                    let notice = crate::ui::dialogs::step_span(&mut args, code == KeyCode::Left);
+                                    let notice = crate::ui::dialogs::step_span(
+                                        &mut args, view_cli_name(fullscreen_view), term_size().0, code == KeyCode::Left,
+                                    );
                                     // Only ever grows here, like the 'x' dialog.
                                     graph_max_entries = graph_max_entries.max(args.graph_history_cap());
                                     dialog = DialogMode::AxisNotice {

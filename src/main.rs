@@ -175,7 +175,7 @@ fn print_explain() {
     println!("  {}   one line per target, no graph", bld("list   "));
     println!("  {}   detailed view for one target - only available with a single target", bld("single "));
     println!("  {}   fullscreen area chart - Y-axis, gridlines, {} / {} reference lines  ({} sets the chart scale, {} the time axis)", bld("graph  "), dim("avg"), dim("p95"), bld("y"), bld("x"));
-    println!("           arrow keys adjust them directly: Up/Down scale, Left/Right time axis");
+    println!("           arrow keys adjust them directly: Up/Down scale (also in ekg, bars), Left/Right time axis (also in ekg)");
     println!("  {}   EKG monitor - scrolling latency trace", bld("ekg    "));
     println!("  {}   radar sweep - targets plotted by RTT", bld("radar  "));
     println!("  {}   vertical bar chart", bld("bars   "));
@@ -225,7 +225,7 @@ fn print_explain() {
     }
     println!();
     println!("  Press {} to set the window at runtime (0 = lifetime; resets the graph).", bld("w"));
-    println!("  Use {} or {} to set the graph time axis, and {} to set the starting window.", bld("x"), bld("--span"), bld("-w"));
+    println!("  Use {} or {} to set the graph and ekg time axis, and {} to set the starting window.", bld("x"), bld("--span"), bld("-w"));
 
     // Sorting
     println!();
