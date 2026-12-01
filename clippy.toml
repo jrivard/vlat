@@ -1,0 +1,2 @@
+# Max lines per function before clippy::too_many_lines fires (clippy's default).
+too-many-lines-threshold = 100
