@@ -179,6 +179,28 @@ fn is_elevated() -> bool {
     false
 }
 
+/// Decide whether this run's exec targets may start, from the target specs
+/// alone so it can be called before any probe exists.  `Ok(true)` means they
+/// may, but need the startup warning; `Err` is the message to exit with.
+fn check_exec_privileges(args: &Args, elevated: bool) -> Result<bool, &'static str> {
+    // --demo ignores the target list and never runs commands.  A spec that
+    // doesn't parse can't start a probe; target setup reports its error.
+    let has_exec = !args.demo
+        && args
+            .targets
+            .iter()
+            .any(|spec| parse_target_spec(spec, args).is_ok_and(|p| p.mode == PingMode::Exec));
+    if !has_exec || !elevated {
+        return Ok(false);
+    }
+    if args.allow_elevated_exec {
+        return Ok(true);
+    }
+    Err("error: exec probes cannot run as root.
+       Shell commands from your config would execute with root privileges.
+       Pass --allow-elevated-exec to override (a startup warning will be shown).")
+}
+
 #[derive(Clone, Copy, PartialEq)]
 #[allow(dead_code)]
 enum FullscreenView {
@@ -936,6 +958,16 @@ pub async fn run(
         }
     }
 
+    // Must run before any probe task is spawned: a task can launch its command
+    // on another worker thread before process::exit stops the process.
+    let warn_elevated_exec = match check_exec_privileges(&args, is_elevated()) {
+        Ok(warn) => warn,
+        Err(msg) => {
+            eprintln!("{msg}");
+            process::exit(1);
+        }
+    };
+
     // Stable task_id → state-slot mapping; per-task cancel senders.
     let mut next_task_id: usize = 0;
     let mut task_id_to_state: HashMap<usize, usize> = HashMap::new();
@@ -1231,16 +1263,6 @@ pub async fn run(
         drop(init_resolve_tx); // clones held by tasks; drop ours so channel closes when all done
     }
     // Keep probe_tx alive so rx.recv() only returns None on cancel, not on task exit.
-
-    let has_exec_targets = targets.iter().any(|t| t.mode == PingMode::Exec);
-    if has_exec_targets && is_elevated() && !args.allow_elevated_exec {
-        eprintln!("error: exec probes cannot run with elevated privileges (running as root or with CAP_NET_RAW).");
-        eprintln!("       Shell commands from your config would execute with those privileges.");
-        eprintln!(
-            "       Pass --allow-elevated-exec to override (a startup warning will be shown)."
-        );
-        process::exit(1);
-    }
 
     // File output
     let mut output_file: Option<OutputFile> = if let Some(ref path) = args.output {
@@ -1792,7 +1814,7 @@ pub async fn run(
         };
     }
 
-    let mut dialog = if has_exec_targets && is_elevated() && args.allow_elevated_exec {
+    let mut dialog = if warn_elevated_exec {
         DialogMode::Warning {
             dismiss_at: std::time::Instant::now() + Duration::from_secs(WARNING_DISMISS_SECS),
             message: "WARNING: exec probes running as root \u{2014} shell commands inherit elevated privileges".to_string(),
@@ -5162,6 +5184,46 @@ mod exit_summary_ansi_tests {
         );
         assert!(s.contains("\x1b[38;2;255;0;0m\x1b[1m9\x1b[0m"), "{s:?}");
         assert!(s.contains("\x1b[2m ms\x1b[0m"), "{s:?}");
+    }
+}
+
+#[cfg(test)]
+mod exec_privilege_tests {
+    use super::*;
+
+    fn check(argv: &[&str], elevated: bool) -> Result<bool, &'static str> {
+        let argv = std::iter::once(&"vlat").chain(argv);
+        check_exec_privileges(&<Args as clap::Parser>::parse_from(argv), elevated)
+    }
+
+    #[test]
+    fn root_is_refused_for_any_exec_target() {
+        for argv in [
+            &["box:exec,exec=true"][..],
+            &["box:exec", "--exec-cmd", "true"],
+            &["1.1.1.1", "box:exec,exec=true"],
+            &["box", "--mode", "exec", "--exec-cmd", "true"],
+            // A bad spec must not hide an exec target next to it.
+            &["1.1.1.1,ip=bad", "box:exec,exec=true"],
+        ] {
+            let msg = check(argv, true).expect_err("must be refused");
+            assert!(msg.contains("--allow-elevated-exec"), "{argv:?}: {msg}");
+            assert!(!msg.contains("CAP_NET_RAW"), "only root is checked: {msg}");
+        }
+    }
+
+    #[test]
+    fn override_allows_root_with_a_warning() {
+        let argv = ["box:exec,exec=true", "--allow-elevated-exec"];
+        assert_eq!(check(&argv, true), Ok(true));
+        assert_eq!(check(&argv, false), Ok(false), "no warning unless root");
+    }
+
+    #[test]
+    fn unprivileged_non_exec_and_demo_runs_are_unaffected() {
+        assert_eq!(check(&["box:exec,exec=true"], false), Ok(false));
+        assert_eq!(check(&["1.1.1.1", "example.org:tcp:443"], true), Ok(false));
+        assert_eq!(check(&["--demo"], true), Ok(false));
     }
 }
 

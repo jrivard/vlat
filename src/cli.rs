@@ -931,7 +931,7 @@ pub struct Args {
     #[arg(long, hide = true)]
     pub no_icmp_warn: bool,
 
-    /// Allow exec probes to run with elevated privileges (root or CAP_NET_RAW); shows a startup warning
+    /// Allow exec probes to run as root; shows a startup warning
     #[arg(long)]
     pub allow_elevated_exec: bool,
 
