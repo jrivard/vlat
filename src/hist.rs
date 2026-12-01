@@ -34,16 +34,24 @@ pub const HIGH_MS: f64 = 120_000.0;
 /// Ratio between consecutive bucket bounds.
 pub const GROWTH: f64 = 1.01;
 
-fn bucket_count() -> usize { 2 + ((HIGH_MS / LOW_MS).ln() / GROWTH.ln()).ceil() as usize }
+fn bucket_count() -> usize {
+    2 + ((HIGH_MS / LOW_MS).ln() / GROWTH.ln()).ceil() as usize
+}
 
 fn bucket_of(v: f64) -> u16 {
-    if v.is_nan() || v < LOW_MS { return 0; }
+    if v.is_nan() || v < LOW_MS {
+        return 0;
+    }
     (1 + ((v / LOW_MS).ln() / GROWTH.ln()) as usize).min(bucket_count() - 1) as u16
 }
 
 /// One occupied bucket: index, how many values, and their sum (for the mean).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct Bucket { k: u16, n: u32, sum: f64 }
+struct Bucket {
+    k: u16,
+    n: u32,
+    sum: f64,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LogHistogram {
@@ -59,35 +67,59 @@ pub struct LogHistogram {
 }
 
 impl LogHistogram {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> u64 { self.n }
-    pub fn is_empty(&self) -> bool { self.n == 0 }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> u64 {
+        self.n
+    }
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
 
     pub fn insert(&mut self, v: f64) {
         let k = bucket_of(v);
         match self.buckets.binary_search_by_key(&k, |b| b.k) {
-            Ok(i)  => { let b = &mut self.buckets[i]; b.n = b.n.saturating_add(1); b.sum += v; }
+            Ok(i) => {
+                let b = &mut self.buckets[i];
+                b.n = b.n.saturating_add(1);
+                b.sum += v;
+            }
             Err(i) => self.buckets.insert(i, Bucket { k, n: 1, sum: v }),
         }
-        if self.n == 0 { self.min = v; self.max = v; } else { self.min = self.min.min(v); self.max = self.max.max(v); }
+        if self.n == 0 {
+            self.min = v;
+            self.max = v;
+        } else {
+            self.min = self.min.min(v);
+            self.max = self.max.max(v);
+        }
         self.n += 1;
     }
 
     /// The value at 0-based `rank` in sorted order (see module docs for accuracy).
     fn at_rank(&self, rank: u64) -> f64 {
-        if rank == 0 { return self.min; }
-        if rank + 1 >= self.n { return self.max; }
+        if rank == 0 {
+            return self.min;
+        }
+        if rank + 1 >= self.n {
+            return self.max;
+        }
         let mut seen = 0u64;
         for b in &self.buckets {
             seen += b.n as u64;
-            if seen > rank { return (b.sum / b.n as f64).clamp(self.min, self.max); }
+            if seen > rank {
+                return (b.sum / b.n as f64).clamp(self.min, self.max);
+            }
         }
         self.max
     }
 
     /// Same rank rule as the exact window percentiles: floor(n * pct).
     pub fn percentile(&self, pct: f64) -> f64 {
-        if self.n == 0 { return 0.0; }
+        if self.n == 0 {
+            return 0.0;
+        }
         self.at_rank(((self.n as f64 * pct) as u64).min(self.n - 1))
     }
 
@@ -112,25 +144,42 @@ mod tests {
 
     #[test]
     fn percentiles_are_within_one_percent_and_exact_at_the_ends() {
-        let vals: Vec<f64> = (0..10_000).map(|i| 0.2 + ((i * 7919) % 10_007) as f64 * 0.37).collect();
+        let vals: Vec<f64> = (0..10_000)
+            .map(|i| 0.2 + ((i * 7919) % 10_007) as f64 * 0.37)
+            .collect();
         let mut h = LogHistogram::new();
-        for &v in &vals { h.insert(v); }
+        for &v in &vals {
+            h.insert(v);
+        }
         for p in [0.01, 0.10, 0.50, 0.95, 0.99] {
             let (got, want) = (h.percentile(p), exact(&vals, p));
             assert!((got / want - 1.0).abs() <= 0.01, "p{p}: {got} vs {want}");
         }
-        assert_eq!(h.percentile(0.0), vals.iter().cloned().fold(f64::MAX, f64::min));
-        assert_eq!(h.percentile(1.0), vals.iter().cloned().fold(f64::MIN, f64::max));
+        assert_eq!(
+            h.percentile(0.0),
+            vals.iter().cloned().fold(f64::MAX, f64::min)
+        );
+        assert_eq!(
+            h.percentile(1.0),
+            vals.iter().cloned().fold(f64::MIN, f64::max)
+        );
     }
 
     #[test]
     fn steady_and_two_valued_series_come_out_exact() {
         let mut h = LogHistogram::new();
-        for _ in 0..100 { h.insert(10.0); }
+        for _ in 0..100 {
+            h.insert(10.0);
+        }
         assert_eq!((h.median(), h.percentile(0.99)), (10.0, 10.0));
         let mut h = LogHistogram::new();
-        for i in 0..100 { h.insert(if i % 2 == 0 { 5.0 } else { 25.0 }); }
-        assert_eq!((h.percentile(0.01), h.percentile(0.99), h.median()), (5.0, 25.0, 15.0));
+        for i in 0..100 {
+            h.insert(if i % 2 == 0 { 5.0 } else { 25.0 });
+        }
+        assert_eq!(
+            (h.percentile(0.01), h.percentile(0.99), h.median()),
+            (5.0, 25.0, 15.0)
+        );
     }
 
     #[test]
@@ -145,7 +194,9 @@ mod tests {
     #[test]
     fn round_trips_through_its_sparse_session_form() {
         let mut h = LogHistogram::new();
-        for i in 0..500 { h.insert(1.0 + i as f64 * 0.3); }
+        for i in 0..500 {
+            h.insert(1.0 + i as f64 * 0.3);
+        }
         let json = serde_json::to_string(&h).unwrap();
         assert!(json.len() < 12_000, "sparse: {} bytes", json.len());
         let back: LogHistogram = serde_json::from_str(&json).unwrap();
@@ -155,6 +206,9 @@ mod tests {
             assert!((back.percentile(p) - h.percentile(p)).abs() < 1e-9, "p{p}");
         }
         assert!(h.buckets.len() < 400, "{} buckets", h.buckets.len());
-        assert_eq!(serde_json::from_str::<LogHistogram>("{}").unwrap(), LogHistogram::new());
+        assert_eq!(
+            serde_json::from_str::<LogHistogram>("{}").unwrap(),
+            LogHistogram::new()
+        );
     }
 }

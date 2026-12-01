@@ -13,45 +13,55 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use std::{net::{IpAddr, Ipv4Addr, SocketAddr}, sync::Arc};
-use tokio::net::lookup_host;
+use crate::cli::{parse_interval, Args, PingMode};
+use crate::types::{IpVersion, ResolvedTarget};
 use hickory_resolver::{
     config::{ConnectionConfig, NameServerConfig, ProtocolConfig, ResolverConfig},
     net::runtime::TokioRuntimeProvider,
     Resolver, TokioResolver,
 };
-use crate::cli::{Args, PingMode, parse_interval};
-use crate::types::{IpVersion, ResolvedTarget};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
+};
+use tokio::net::lookup_host;
 
 pub type DnsResolver = Arc<TokioResolver>;
 
 pub struct TargetOverrides {
-    pub interval:         Option<u64>,
-    pub timeout:          Option<f64>,
+    pub interval: Option<u64>,
+    pub timeout: Option<f64>,
     pub resolve_interval: Option<u64>,
-    pub label:            Option<String>,
-    pub http_path:        Option<String>,
-    pub exec_cmd:         Option<String>,
-    pub ip_version:       Option<IpVersion>,
+    pub label: Option<String>,
+    pub http_path: Option<String>,
+    pub exec_cmd: Option<String>,
+    pub ip_version: Option<IpVersion>,
 }
 
 pub struct ParsedSpec<'a> {
-    pub host:      &'a str,
-    pub mode:      PingMode,
-    pub port:      u16,
+    pub host: &'a str,
+    pub mode: PingMode,
+    pub port: u16,
     pub overrides: TargetOverrides,
 }
 
 /// Parse a DNS server address spec (after the scheme is stripped) into a SocketAddr
 /// and an optional SNI hostname (present when the spec is a hostname, not an IP literal).
-async fn parse_server_addr(spec: &str, default_port: u16) -> Result<(SocketAddr, Option<String>), String> {
+async fn parse_server_addr(
+    spec: &str,
+    default_port: u16,
+) -> Result<(SocketAddr, Option<String>), String> {
     // Bracketed IPv6: [addr] or [addr]:port
     if spec.starts_with('[') {
-        let close = spec.find(']').ok_or_else(|| format!("unmatched '[' in '{}'", spec))?;
-        let ip: IpAddr = spec[1..close].parse()
+        let close = spec
+            .find(']')
+            .ok_or_else(|| format!("unmatched '[' in '{}'", spec))?;
+        let ip: IpAddr = spec[1..close]
+            .parse()
             .map_err(|_| format!("invalid IPv6 address in '{}'", spec))?;
         let port = match spec.get(close + 1..) {
-            Some(s) if s.starts_with(':') => s[1..].parse::<u16>()
+            Some(s) if s.starts_with(':') => s[1..]
+                .parse::<u16>()
                 .map_err(|_| format!("invalid port in '{}'", spec))?,
             _ => default_port,
         };
@@ -74,7 +84,8 @@ async fn parse_server_addr(spec: &str, default_port: u16) -> Result<(SocketAddr,
         None => (spec, default_port),
     };
     let sni = hostname.to_string();
-    let addr = lookup_host(format!("{}:{}", hostname, port)).await
+    let addr = lookup_host(format!("{}:{}", hostname, port))
+        .await
         .map_err(|_| format!("cannot resolve DNS server hostname '{}'", hostname))?
         .next()
         .ok_or_else(|| format!("no address found for DNS server '{}'", hostname))?;
@@ -84,41 +95,53 @@ async fn parse_server_addr(spec: &str, default_port: u16) -> Result<(SocketAddr,
 /// Build a hickory async resolver pointed at a single explicit DNS server.
 /// `spec` format: `[scheme://]host[:port]`
 /// Schemes: `udp` (default), `tcp`, `tls` (DoT), `https` (DoH), `quic` (DoQ).
-pub async fn build_dns_resolver(spec: &str) -> Result<DnsResolver, Box<dyn std::error::Error + Send + Sync>> {
+pub async fn build_dns_resolver(
+    spec: &str,
+) -> Result<DnsResolver, Box<dyn std::error::Error + Send + Sync>> {
     let (scheme, host_port) = match spec.find("://") {
         Some(idx) => (&spec[..idx], &spec[idx + 3..]),
-        None      => ("udp", spec),
+        None => ("udp", spec),
     };
     let default_port = match scheme {
-        "udp" | "tcp"   => 53u16,
-        "tls" | "quic"  => 853u16,
-        "https"         => 443u16,
-        other => return Err(format!(
-            "unknown DNS scheme '{}' - valid: udp://, tcp://, tls://, https://, quic://", other
-        ).into()),
+        "udp" | "tcp" => 53u16,
+        "tls" | "quic" => 853u16,
+        "https" => 443u16,
+        other => {
+            return Err(format!(
+                "unknown DNS scheme '{}' - valid: udp://, tcp://, tls://, https://, quic://",
+                other
+            )
+            .into())
+        }
     };
     // Separate an optional URL path (e.g. /dns-query for https) from the host part.
     let (host_part, path) = match host_port.find('/') {
         Some(idx) => (&host_port[..idx], Some(Arc::<str>::from(&host_port[idx..]))),
-        None      => (host_port, None),
+        None => (host_port, None),
     };
-    let (addr, sni) = parse_server_addr(host_part, default_port).await
+    let (addr, sni) = parse_server_addr(host_part, default_port)
+        .await
         .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
     // Encrypted transports need a TLS server name; fall back to the IP for literals.
     let server_name = || Arc::<str>::from(sni.clone().unwrap_or_else(|| addr.ip().to_string()));
     let protocol = match scheme {
-        "udp"   => ProtocolConfig::Udp,
-        "tcp"   => ProtocolConfig::Tcp,
-        "tls"   => ProtocolConfig::Tls { server_name: server_name() },
-        "quic"  => ProtocolConfig::Quic { server_name: server_name() },
+        "udp" => ProtocolConfig::Udp,
+        "tcp" => ProtocolConfig::Tcp,
+        "tls" => ProtocolConfig::Tls {
+            server_name: server_name(),
+        },
+        "quic" => ProtocolConfig::Quic {
+            server_name: server_name(),
+        },
         "https" => ConnectionConfig::https(server_name(), path).protocol,
-        _       => unreachable!(),
+        _ => unreachable!(),
     };
     let mut connection = ConnectionConfig::new(protocol);
     connection.port = addr.port();
     let ns = NameServerConfig::new(addr.ip(), true, vec![connection]);
     let config = ResolverConfig::from_parts(None, Vec::new(), vec![ns]);
-    let resolver = Resolver::builder_with_config(config, TokioRuntimeProvider::default()).build()?;
+    let resolver =
+        Resolver::builder_with_config(config, TokioRuntimeProvider::default()).build()?;
     Ok(Arc::new(resolver))
 }
 
@@ -131,15 +154,26 @@ pub async fn resolve_ip(
     resolver: Option<&DnsResolver>,
 ) -> Result<IpAddr, String> {
     let pick = |ip: IpAddr| -> bool {
-        if prefer_v4 { ip.is_ipv4() } else if prefer_v6 { ip.is_ipv6() } else { true }
+        if prefer_v4 {
+            ip.is_ipv4()
+        } else if prefer_v6 {
+            ip.is_ipv6()
+        } else {
+            true
+        }
     };
     if let Some(r) = resolver {
-        let lookup = r.lookup_ip(host).await
+        let lookup = r
+            .lookup_ip(host)
+            .await
             .map_err(|e| format!("cannot resolve '{}': {}", host, e))?;
-        lookup.iter().find(|&ip| pick(ip))
+        lookup
+            .iter()
+            .find(|&ip| pick(ip))
             .ok_or_else(|| format!("no matching IP for '{}'", host))
     } else {
-        lookup_host(format!("{}:0", host)).await
+        lookup_host(format!("{}:0", host))
+            .await
             .map_err(|_| format!("cannot resolve '{}'", host))?
             .find(|a| pick(a.ip()))
             .map(|a| a.ip())
@@ -153,13 +187,17 @@ pub fn ip_prefs(ip_version: Option<IpVersion>, args: &Args) -> (bool, bool) {
     match ip_version {
         Some(IpVersion::V4) => (true, false),
         Some(IpVersion::V6) => (false, true),
-        None                => (args.ipv4, args.ipv6),
+        None => (args.ipv4, args.ipv6),
     }
 }
 
 /// Normalise a bare HTTP path: ensure it starts with `/`.
 fn normalise_http_path(path: &str) -> String {
-    if path.starts_with('/') { path.to_string() } else { format!("/{}", path) }
+    if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{}", path)
+    }
 }
 
 pub async fn parse_and_resolve(
@@ -179,30 +217,32 @@ pub async fn parse_and_resolve(
             return Err(format!(
                 "exec target '{}' requires a command - use exec=<cmd> inline or --exec-cmd",
                 host_part
-            ).into());
+            )
+            .into());
         }
         let (label, label_is_custom) = match parsed.overrides.label.clone() {
             Some(custom) => (custom, true),
-            None         => (host_part.to_string(), false),
+            None => (host_part.to_string(), false),
         };
         return Ok(ResolvedTarget {
-            ip:               "0.0.0.0".parse().unwrap(),
+            ip: "0.0.0.0".parse().unwrap(),
             label,
             label_is_custom,
-            hostname:         Some(host_part.to_string()),
-            mode:             inline_mode,
-            port:             inline_port,
-            interval:         parsed.overrides.interval,
-            timeout:          parsed.overrides.timeout,
+            hostname: Some(host_part.to_string()),
+            mode: inline_mode,
+            port: inline_port,
+            interval: parsed.overrides.interval,
+            timeout: parsed.overrides.timeout,
             resolve_interval: parsed.overrides.resolve_interval,
-            http_path:        parsed.overrides.http_path,
-            exec_cmd:         parsed.overrides.exec_cmd,
-            ip_version:       None,
+            http_path: parsed.overrides.http_path,
+            exec_cmd: parsed.overrides.exec_cmd,
+            ip_version: None,
         });
     }
 
     let (prefer_v4, prefer_v6) = ip_prefs(parsed.overrides.ip_version, args);
-    let ip = resolve_ip(host_part, prefer_v4, prefer_v6, dns_resolver).await
+    let ip = resolve_ip(host_part, prefer_v4, prefer_v6, dns_resolver)
+        .await
         .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
     let input_is_ip = host_part.parse::<std::net::IpAddr>().is_ok();
     let auto_label = if input_is_ip {
@@ -212,9 +252,13 @@ pub async fn parse_and_resolve(
     };
     let (label, label_is_custom) = match parsed.overrides.label {
         Some(custom) => (custom, true),
-        None         => (auto_label, false),
+        None => (auto_label, false),
     };
-    let hostname = if input_is_ip { None } else { Some(host_part.to_string()) };
+    let hostname = if input_is_ip {
+        None
+    } else {
+        Some(host_part.to_string())
+    };
     Ok(ResolvedTarget {
         ip,
         label,
@@ -222,12 +266,12 @@ pub async fn parse_and_resolve(
         hostname,
         mode: inline_mode,
         port: inline_port,
-        interval:         parsed.overrides.interval,
-        timeout:          parsed.overrides.timeout,
+        interval: parsed.overrides.interval,
+        timeout: parsed.overrides.timeout,
         resolve_interval: parsed.overrides.resolve_interval,
-        http_path:        parsed.overrides.http_path,
-        exec_cmd:         parsed.overrides.exec_cmd,
-        ip_version:       parsed.overrides.ip_version,
+        http_path: parsed.overrides.http_path,
+        exec_cmd: parsed.overrides.exec_cmd,
+        ip_version: parsed.overrides.ip_version,
     })
 }
 
@@ -250,10 +294,14 @@ fn expand_cidr(host: &str) -> Result<Option<Vec<String>>, String> {
         Ok(a) => a,
         Err(_) => return Ok(None),
     };
-    let prefix: u32 = prefix_part.parse()
+    let prefix: u32 = prefix_part
+        .parse()
         .map_err(|_| format!("invalid CIDR prefix '/{}' in '{}'", prefix_part, host))?;
     if prefix > 32 {
-        return Err(format!("invalid CIDR prefix '/{}' in '{}' - must be 0-32", prefix, host));
+        return Err(format!(
+            "invalid CIDR prefix '/{}' in '{}' - must be 0-32",
+            prefix, host
+        ));
     }
     let host_bits = 32 - prefix;
     let block_size: u64 = 1u64 << host_bits;
@@ -265,10 +313,15 @@ fn expand_cidr(host: &str) -> Result<Option<Vec<String>>, String> {
     if end - start + 1 > MAX_CIDR_EXPANSION {
         return Err(format!(
             "CIDR block '{}' expands to too many hosts - vlat allows at most {} targets total",
-            host, crate::constants::MAX_TARGETS
+            host,
+            crate::constants::MAX_TARGETS
         ));
     }
-    let network = if host_bits == 32 { 0u32 } else { u32::from(base) & (!0u32 << host_bits) };
+    let network = if host_bits == 32 {
+        0u32
+    } else {
+        u32::from(base) & (!0u32 << host_bits)
+    };
     let out = (start..=end)
         .map(|offset| Ipv4Addr::from(network.wrapping_add(offset as u32)).to_string())
         .collect();
@@ -285,31 +338,50 @@ fn expand_octet_range(host: &str) -> Result<Option<Vec<String>>, String> {
     let prefix = &host[..last_dot];
     let last = &host[last_dot + 1..];
     let octets: Vec<&str> = prefix.split('.').collect();
-    if octets.len() != 3 || octets.iter().any(|o| o.is_empty() || !o.chars().all(|c| c.is_ascii_digit())) {
+    if octets.len() != 3
+        || octets
+            .iter()
+            .any(|o| o.is_empty() || !o.chars().all(|c| c.is_ascii_digit()))
+    {
         return Ok(None);
     }
     let (start_str, end_str) = match last.split_once('-') {
         Some(parts) => parts,
         None => return Ok(None),
     };
-    if start_str.is_empty() || end_str.is_empty()
+    if start_str.is_empty()
+        || end_str.is_empty()
         || !start_str.chars().all(|c| c.is_ascii_digit())
-        || !end_str.chars().all(|c| c.is_ascii_digit()) {
+        || !end_str.chars().all(|c| c.is_ascii_digit())
+    {
         return Ok(None);
     }
     // Shape matches - from here, any problem is a real error, not "not a range".
     for o in &octets {
-        o.parse::<u8>().map_err(|_| format!("invalid octet '{}' in range '{}'", o, host))?;
+        o.parse::<u8>()
+            .map_err(|_| format!("invalid octet '{}' in range '{}'", o, host))?;
     }
-    let start: u16 = start_str.parse().map_err(|_| format!("invalid range start '{}' in '{}'", start_str, host))?;
-    let end: u16 = end_str.parse().map_err(|_| format!("invalid range end '{}' in '{}'", end_str, host))?;
+    let start: u16 = start_str
+        .parse()
+        .map_err(|_| format!("invalid range start '{}' in '{}'", start_str, host))?;
+    let end: u16 = end_str
+        .parse()
+        .map_err(|_| format!("invalid range end '{}' in '{}'", end_str, host))?;
     if start > 255 || end > 255 {
-        return Err(format!("octet range '{}' out of bounds (0-255) in '{}'", last, host));
+        return Err(format!(
+            "octet range '{}' out of bounds (0-255) in '{}'",
+            last, host
+        ));
     }
     if start > end {
-        return Err(format!("range start {} is greater than end {} in '{}'", start, end, host));
+        return Err(format!(
+            "range start {} is greater than end {} in '{}'",
+            start, end, host
+        ));
     }
-    Ok(Some((start..=end).map(|v| format!("{}.{}", prefix, v)).collect()))
+    Ok(Some(
+        (start..=end).map(|v| format!("{}.{}", prefix, v)).collect(),
+    ))
 }
 
 /// Expand a single target spec into one or more concrete specs if its host portion
@@ -332,10 +404,16 @@ pub fn expand_target_spec(spec: &str) -> Result<Vec<String>, String> {
     let suffix = &base[host_end..]; // ":mode:port" or ""
 
     if let Some(hosts) = expand_cidr(host)? {
-        return Ok(hosts.into_iter().map(|h| format!("{}{}{}", h, suffix, kv_part)).collect());
+        return Ok(hosts
+            .into_iter()
+            .map(|h| format!("{}{}{}", h, suffix, kv_part))
+            .collect());
     }
     if let Some(hosts) = expand_octet_range(host)? {
-        return Ok(hosts.into_iter().map(|h| format!("{}{}{}", h, suffix, kv_part)).collect());
+        return Ok(hosts
+            .into_iter()
+            .map(|h| format!("{}{}{}", h, suffix, kv_part))
+            .collect());
     }
     Ok(vec![spec.to_string()])
 }
@@ -358,13 +436,13 @@ pub fn parse_target_spec<'a>(spec: &'a str, args: &Args) -> Result<ParsedSpec<'a
     };
 
     // Parse key=val overrides
-    let mut ov_interval:         Option<u64>    = None;
-    let mut ov_timeout:          Option<f64>    = None;
-    let mut ov_resolve_interval: Option<u64>    = None;
-    let mut ov_label:            Option<String> = None;
-    let mut ov_http_path:        Option<String> = None;
-    let mut ov_exec_cmd:         Option<String> = None;
-    let mut ov_ip_version:       Option<IpVersion> = None;
+    let mut ov_interval: Option<u64> = None;
+    let mut ov_timeout: Option<f64> = None;
+    let mut ov_resolve_interval: Option<u64> = None;
+    let mut ov_label: Option<String> = None;
+    let mut ov_http_path: Option<String> = None;
+    let mut ov_exec_cmd: Option<String> = None;
+    let mut ov_ip_version: Option<IpVersion> = None;
 
     if !kv_part.is_empty() {
         for pair in kv_part.split(',') {
@@ -408,7 +486,12 @@ pub fn parse_target_spec<'a>(spec: &'a str, args: &Args) -> Result<ParsedSpec<'a
                     ov_ip_version = Some(match val.to_lowercase().as_str() {
                         "4" | "v4" | "ipv4" => IpVersion::V4,
                         "6" | "v6" | "ipv6" => IpVersion::V6,
-                        _ => return Err(format!("invalid ip='{}' in '{}' (use ip=4 or ip=6)", val, spec)),
+                        _ => {
+                            return Err(format!(
+                                "invalid ip='{}' in '{}' (use ip=4 or ip=6)",
+                                val, spec
+                            ))
+                        }
                     });
                 }
                 _ => {}
@@ -422,8 +505,12 @@ pub fn parse_target_spec<'a>(spec: &'a str, args: &Args) -> Result<ParsedSpec<'a
     }
     if let (Some(want), Some(ip)) = (ov_ip_version, ip_literal(host)) {
         if ip.is_ipv4() != (want == IpVersion::V4) {
-            return Err(format!("'{}' is an IP{} address but ip={} was requested",
-                host, if ip.is_ipv4() { "v4" } else { "v6" }, if want == IpVersion::V4 { 4 } else { 6 }));
+            return Err(format!(
+                "'{}' is an IP{} address but ip={} was requested",
+                host,
+                if ip.is_ipv4() { "v4" } else { "v6" },
+                if want == IpVersion::V4 { 4 } else { 6 }
+            ));
         }
     }
 
@@ -432,20 +519,24 @@ pub fn parse_target_spec<'a>(spec: &'a str, args: &Args) -> Result<ParsedSpec<'a
         mode,
         port,
         overrides: TargetOverrides {
-            interval:         ov_interval,
-            timeout:          ov_timeout,
+            interval: ov_interval,
+            timeout: ov_timeout,
             resolve_interval: ov_resolve_interval,
-            label:            ov_label,
-            http_path:        ov_http_path,
-            exec_cmd:         ov_exec_cmd,
-            ip_version:       ov_ip_version,
+            label: ov_label,
+            http_path: ov_http_path,
+            exec_cmd: ov_exec_cmd,
+            ip_version: ov_ip_version,
         },
     })
 }
 
 /// Parse `host` as an IP address, accepting the bracketed IPv6 form (`[::1]`).
 fn ip_literal(host: &str) -> Option<IpAddr> {
-    host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host).parse().ok()
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+        .parse()
+        .ok()
 }
 
 /// `--dual-stack`: replace each hostname target with an `ip=4` and an `ip=6` copy.
@@ -456,7 +547,10 @@ pub fn expand_dual_stack(specs: &[String], args: &Args) -> Result<Vec<String>, S
     let mut out = Vec::with_capacity(specs.len() * 2);
     for spec in specs {
         let parsed = parse_target_spec(spec, args)?;
-        if parsed.mode == PingMode::Exec || parsed.overrides.ip_version.is_some() || ip_literal(parsed.host).is_some() {
+        if parsed.mode == PingMode::Exec
+            || parsed.overrides.ip_version.is_some()
+            || ip_literal(parsed.host).is_some()
+        {
             out.push(spec.clone());
             continue;
         }
@@ -499,7 +593,9 @@ fn scheme_to_mode(scheme: &str) -> Result<PingMode, String> {
 /// IPv6 hosts must be bracketed, per URI syntax (RFC 3986) - `scheme://[::1]:443/path`.
 fn split_uri_authority(remainder: &str) -> Result<(&str, Option<u16>, Option<&str>), String> {
     if remainder.starts_with('[') {
-        let close = remainder.find(']').ok_or_else(|| format!("unmatched '[' in '{}'", remainder))?;
+        let close = remainder
+            .find(']')
+            .ok_or_else(|| format!("unmatched '[' in '{}'", remainder))?;
         let host = &remainder[..=close];
         let mut rest = &remainder[close + 1..];
         let mut port = None;
@@ -508,7 +604,11 @@ fn split_uri_authority(remainder: &str) -> Result<(&str, Option<u16>, Option<&st
                 Some(i) => (&r[..i], &r[i..]),
                 None => (r, ""),
             };
-            port = Some(port_str.parse::<u16>().map_err(|_| format!("invalid port '{}' in '{}'", port_str, remainder))?);
+            port = Some(
+                port_str
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid port '{}' in '{}'", port_str, remainder))?,
+            );
             rest = after;
         }
         let path = if rest.is_empty() { None } else { Some(rest) };
@@ -536,19 +636,31 @@ fn split_uri_authority(remainder: &str) -> Result<(&str, Option<u16>, Option<&st
 
 /// Parse a `scheme://host[:port][/path]` target spec. `path` is only accepted for
 /// http/https (fed into the hpath override); any other scheme with a path is an error.
-fn parse_uri_spec<'a>(scheme: &str, remainder: &'a str, args: &Args) -> Result<(&'a str, PingMode, u16, Option<String>), String> {
+fn parse_uri_spec<'a>(
+    scheme: &str,
+    remainder: &'a str,
+    args: &Args,
+) -> Result<(&'a str, PingMode, u16, Option<String>), String> {
     let mode = scheme_to_mode(scheme)?;
     let (host, port_opt, path_opt) = split_uri_authority(remainder)?;
     let port = port_opt.unwrap_or_else(|| mode.default_port(args));
     let path = match path_opt {
         None => None,
         Some(p) if matches!(mode, PingMode::Http | PingMode::Https) => Some(normalise_http_path(p)),
-        Some(p) => return Err(format!("path '{}' is not supported for {}:// targets", p, scheme)),
+        Some(p) => {
+            return Err(format!(
+                "path '{}' is not supported for {}:// targets",
+                p, scheme
+            ))
+        }
     };
     Ok((host, mode, port, path))
 }
 
-fn parse_base_spec<'a>(spec: &'a str, args: &Args) -> Result<(&'a str, PingMode, u16, Option<String>), String> {
+fn parse_base_spec<'a>(
+    spec: &'a str,
+    args: &Args,
+) -> Result<(&'a str, PingMode, u16, Option<String>), String> {
     if let Some(idx) = spec.find("://") {
         let scheme = &spec[..idx];
         let remainder = &spec[idx + 3..];
@@ -556,8 +668,8 @@ fn parse_base_spec<'a>(spec: &'a str, args: &Args) -> Result<(&'a str, PingMode,
     }
     if spec.starts_with('[') {
         let close = spec.find(']').unwrap_or(spec.len() - 1);
-        let host  = &spec[..=close];
-        let rest  = &spec[close + 1..];
+        let host = &spec[..=close];
+        let rest = &spec[close + 1..];
         let (mode, port) = parse_mode_port(rest.trim_start_matches(':'), args)?;
         return Ok((host, mode, port, None));
     }
@@ -566,8 +678,27 @@ fn parse_base_spec<'a>(spec: &'a str, args: &Args) -> Result<(&'a str, PingMode,
         // More than 2 colons is always an IPv6 address.
         // With exactly 2 colons, check whether the middle segment is a mode keyword
         // (e.g. "host:tcp:443") - if so, fall through to normal host:mode:port parsing.
-        let second_is_mode = spec.split(':').nth(1)
-            .map(|s| matches!(s.to_lowercase().as_str(), "tcp" | "udp" | "icmp" | "http" | "https" | "dns" | "tls" | "ntp" | "ssh" | "smtp" | "smtps" | "exec" | "quic"))
+        let second_is_mode = spec
+            .split(':')
+            .nth(1)
+            .map(|s| {
+                matches!(
+                    s.to_lowercase().as_str(),
+                    "tcp"
+                        | "udp"
+                        | "icmp"
+                        | "http"
+                        | "https"
+                        | "dns"
+                        | "tls"
+                        | "ntp"
+                        | "ssh"
+                        | "smtp"
+                        | "smtps"
+                        | "exec"
+                        | "quic"
+                )
+            })
             .unwrap_or(false);
         if !second_is_mode {
             let mode = args.mode.clone().unwrap_or(PingMode::Icmp);
@@ -577,7 +708,11 @@ fn parse_base_spec<'a>(spec: &'a str, args: &Args) -> Result<(&'a str, PingMode,
     }
     let parts: Vec<&str> = spec.splitn(3, ':').collect();
     let host = parts[0];
-    let rest = if parts.len() > 1 { parts[1..].join(":") } else { String::new() };
+    let rest = if parts.len() > 1 {
+        parts[1..].join(":")
+    } else {
+        String::new()
+    };
     let (mode, port) = parse_mode_port(&rest, args)?;
     Ok((host, mode, port, None))
 }
@@ -591,20 +726,20 @@ pub fn parse_mode_port(rest: &str, args: &Args) -> Result<(PingMode, u16), Strin
     let parts: Vec<&str> = rest.splitn(2, ':').collect();
     let mode_str = parts[0].to_lowercase();
     let mode = match mode_str.as_str() {
-        "tcp"   => PingMode::Tcp,
-        "udp"   => PingMode::Udp,
-        "icmp"  => PingMode::Icmp,
-        "http"  => PingMode::Http,
+        "tcp" => PingMode::Tcp,
+        "udp" => PingMode::Udp,
+        "icmp" => PingMode::Icmp,
+        "http" => PingMode::Http,
         "https" => PingMode::Https,
-        "dns"   => PingMode::Dns,
-        "tls"   => PingMode::Tls,
-        "ntp"   => PingMode::Ntp,
-        "ssh"   => PingMode::Ssh,
-        "smtp"  => PingMode::Smtp,
+        "dns" => PingMode::Dns,
+        "tls" => PingMode::Tls,
+        "ntp" => PingMode::Ntp,
+        "ssh" => PingMode::Ssh,
+        "smtp" => PingMode::Smtp,
         "smtps" => PingMode::Smtps,
-        "exec"  => PingMode::Exec,
-        "quic"  => PingMode::Quic,
-        other   => {
+        "exec" => PingMode::Exec,
+        "quic" => PingMode::Quic,
+        other => {
             // If it looks like a port number, treat as default mode + explicit port.
             if let Ok(p) = other.parse::<u16>() {
                 return Ok((default_mode, p));
@@ -612,25 +747,34 @@ pub fn parse_mode_port(rest: &str, args: &Args) -> Result<(PingMode, u16), Strin
             return Err(format!("unknown probe mode '{}' - valid modes: icmp, udp, tcp, http, https, dns, tls, ntp, ssh, smtp, smtps, exec, quic", other));
         }
     };
-    let port = parts.get(1).and_then(|p| p.parse::<u16>().ok()).unwrap_or(mode.default_port(args));
+    let port = parts
+        .get(1)
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(mode.default_port(args));
     Ok((mode, port))
 }
 
 pub fn fire_resolve(
-    indices:   Vec<usize>,
-    host:      String,
+    indices: Vec<usize>,
+    host: String,
     prefer_v4: bool,
     prefer_v6: bool,
-    tx:        tokio::sync::mpsc::UnboundedSender<crate::types::ResolveResult>,
+    tx: tokio::sync::mpsc::UnboundedSender<crate::types::ResolveResult>,
     dns_resolver: Option<DnsResolver>,
 ) {
     tokio::spawn(async move {
-        let new_ip = resolve_ip(&host, prefer_v4, prefer_v6, dns_resolver.as_ref()).await.ok();
+        let new_ip = resolve_ip(&host, prefer_v4, prefer_v6, dns_resolver.as_ref())
+            .await
+            .ok();
         let new_label = match new_ip {
             Some(ip) => format!("{} ({})", host, ip),
-            None     => format!("{} (?)", host),
+            None => format!("{} (?)", host),
         };
-        let _ = tx.send(crate::types::ResolveResult { indices, new_ip, new_label });
+        let _ = tx.send(crate::types::ResolveResult {
+            indices,
+            new_ip,
+            new_label,
+        });
     });
 }
 
@@ -967,7 +1111,14 @@ mod tests {
     #[test]
     fn range_octet_range_with_mode_port() {
         let out = expand_target_spec("192.168.1.1-3:tcp:443").unwrap();
-        assert_eq!(out, vec!["192.168.1.1:tcp:443", "192.168.1.2:tcp:443", "192.168.1.3:tcp:443"]);
+        assert_eq!(
+            out,
+            vec![
+                "192.168.1.1:tcp:443",
+                "192.168.1.2:tcp:443",
+                "192.168.1.3:tcp:443"
+            ]
+        );
     }
 
     #[test]
@@ -1010,7 +1161,13 @@ mod tests {
     #[test]
     fn range_cidr_with_mode_and_overrides() {
         let out = expand_target_spec("192.168.1.0/30:tcp:443,label=cam").unwrap();
-        assert_eq!(out, vec!["192.168.1.1:tcp:443,label=cam", "192.168.1.2:tcp:443,label=cam"]);
+        assert_eq!(
+            out,
+            vec![
+                "192.168.1.1:tcp:443,label=cam",
+                "192.168.1.2:tcp:443,label=cam"
+            ]
+        );
     }
 
     #[test]
@@ -1063,14 +1220,18 @@ mod tests {
 
     #[test]
     fn range_expand_target_specs_multiple() {
-        let out = expand_target_specs(&["192.168.1.1-2".to_string(), "example.org".to_string()]).unwrap();
+        let out =
+            expand_target_specs(&["192.168.1.1-2".to_string(), "example.org".to_string()]).unwrap();
         assert_eq!(out, vec!["192.168.1.1", "192.168.1.2", "example.org"]);
     }
 
     // --- ip= override / --dual-stack ---
 
     fn ip_of(spec: &str) -> Option<IpVersion> {
-        parse_target_spec(spec, &default_args()).unwrap().overrides.ip_version
+        parse_target_spec(spec, &default_args())
+            .unwrap()
+            .overrides
+            .ip_version
     }
 
     fn specs(v: &[&str]) -> Vec<String> {
@@ -1118,25 +1279,46 @@ mod tests {
 
     #[test]
     fn dual_stack_expands_hostnames_and_uris() {
-        let out = expand_dual_stack(&specs(&["example.org:tcp:443", "https://www.google.com"]), &default_args()).unwrap();
-        assert_eq!(out, vec![
-            "example.org:tcp:443,ip=4", "example.org:tcp:443,ip=6",
-            "https://www.google.com,ip=4", "https://www.google.com,ip=6",
-        ]);
+        let out = expand_dual_stack(
+            &specs(&["example.org:tcp:443", "https://www.google.com"]),
+            &default_args(),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            vec![
+                "example.org:tcp:443,ip=4",
+                "example.org:tcp:443,ip=6",
+                "https://www.google.com,ip=4",
+                "https://www.google.com,ip=6",
+            ]
+        );
     }
 
     #[test]
     fn dual_stack_suffixes_custom_label() {
         let out = expand_dual_stack(&specs(&["example.org,label=web"]), &default_args()).unwrap();
-        let labels: Vec<_> = out.iter()
-            .map(|s| parse_target_spec(s, &default_args()).unwrap().overrides.label.unwrap())
+        let labels: Vec<_> = out
+            .iter()
+            .map(|s| {
+                parse_target_spec(s, &default_args())
+                    .unwrap()
+                    .overrides
+                    .label
+                    .unwrap()
+            })
             .collect();
         assert_eq!(labels, vec!["web v4", "web v6"]);
     }
 
     #[test]
     fn dual_stack_leaves_literals_exec_and_explicit_ip_alone() {
-        let input = specs(&["10.0.0.1", "[::1]:tcp:22", "box:exec,exec=true", "example.org,ip=6"]);
+        let input = specs(&[
+            "10.0.0.1",
+            "[::1]:tcp:22",
+            "box:exec,exec=true",
+            "example.org,ip=6",
+        ]);
         let out = expand_dual_stack(&input, &default_args()).unwrap();
         assert_eq!(out, input);
         // Re-expanding already-expanded specs (e.g. a restarted session) is a no-op.

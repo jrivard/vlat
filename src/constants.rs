@@ -14,16 +14,16 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 // CLI defaults
-pub const DEFAULT_TCP_PORT: u16       = 80;
-pub const DEFAULT_UDP_PORT: u16       = 33434;
-pub const DEFAULT_DNS_PORT: u16       = 53;
-pub const DEFAULT_TLS_PORT: u16       = 443;
-pub const DEFAULT_NTP_PORT: u16       = 123;
-pub const DEFAULT_SSH_PORT: u16       = 22;
-pub const DEFAULT_SMTP_PORT: u16      = 25;
-pub const DEFAULT_SMTPS_PORT: u16     = 465;
-pub const DEFAULT_QUIC_PORT: u16      = 443;
-pub const DEFAULT_DNS_QUERY: &str     = "example.net";
+pub const DEFAULT_TCP_PORT: u16 = 80;
+pub const DEFAULT_UDP_PORT: u16 = 33434;
+pub const DEFAULT_DNS_PORT: u16 = 53;
+pub const DEFAULT_TLS_PORT: u16 = 443;
+pub const DEFAULT_NTP_PORT: u16 = 123;
+pub const DEFAULT_SSH_PORT: u16 = 22;
+pub const DEFAULT_SMTP_PORT: u16 = 25;
+pub const DEFAULT_SMTPS_PORT: u16 = 465;
+pub const DEFAULT_QUIC_PORT: u16 = 443;
+pub const DEFAULT_DNS_QUERY: &str = "example.net";
 
 // Probe timeout ceiling - applies to all probe types
 pub const MAX_PROBE_TIMEOUT_SECS: f64 = 60.0;
@@ -34,14 +34,14 @@ pub const MAX_PROBE_TIMEOUT_SECS: f64 = 60.0;
 pub const MAX_TARGETS: usize = 256;
 
 // App timing
-pub const UI_TICK_MS: u64             = 1000;
-pub const FAST_TICK_MS: u64           = 200;
-pub const WARNING_DISMISS_SECS: u64   = 5;
-pub const HELP_DISMISS_SECS: u64      = 60;
+pub const UI_TICK_MS: u64 = 1000;
+pub const FAST_TICK_MS: u64 = 200;
+pub const WARNING_DISMISS_SECS: u64 = 5;
+pub const HELP_DISMISS_SECS: u64 = 60;
 
 // Sessions
-pub const SESSION_MAX_UNNAMED: usize  = 10;      // unnamed sessions kept; named are exempt
-pub const SESSION_SAVE_SECS: u64      = 60;      // periodic session-save interval
+pub const SESSION_MAX_UNNAMED: usize = 10; // unnamed sessions kept; named are exempt
+pub const SESSION_SAVE_SECS: u64 = 60; // periodic session-save interval
 
 // --summary-json: how often the summary snapshot file is rewritten when no
 // explicit --summary-json-interval is given.
@@ -56,12 +56,12 @@ pub const SUMMARY_JSON_DEFAULT_SECS: u64 = 5;
 // crosses at the same moment: it pulses bold/normal for PULSE_BEATS beats,
 // holds plain, turns to a lighter glyph shape at MID_BEAT, and to the lightest
 // shape, dimmed, at LIGHT_BEAT.
-pub const EVENTS_FLASH_SECS: f64    = 0.6;
-pub const EVENTS_BEAT_SECS: f64     = 2.0;
-pub const EVENTS_PULSE_BEATS: u64   = 4;
-pub const EVENTS_MID_BEAT: u64      = 6;
-pub const EVENTS_LIGHT_BEAT: u64    = 9;
-pub const EVENTS_EVENT_SECS: f64    = 30.0;
+pub const EVENTS_FLASH_SECS: f64 = 0.6;
+pub const EVENTS_BEAT_SECS: f64 = 2.0;
+pub const EVENTS_PULSE_BEATS: u64 = 4;
+pub const EVENTS_MID_BEAT: u64 = 6;
+pub const EVENTS_LIGHT_BEAT: u64 = 9;
+pub const EVENTS_EVENT_SECS: f64 = 30.0;
 pub const EVENTS_IP_EVENT_SECS: f64 = 60.0;
 
 // Status text: how long without a failure before a target that has had losses
@@ -74,15 +74,15 @@ pub const STATUS_ALL_CLEAR_SECS: u64 = 3_600;
 //
 // Loss grades use window loss %, once the window holds enough resolved probes.
 pub const GRADE_LOSS_MIN_SAMPLES: usize = 20;
-pub const GRADE_LOSSY_ENTER_PCT: f64      = 5.0;
-pub const GRADE_LOSSY_STAY_PCT: f64       = 3.0;
+pub const GRADE_LOSSY_ENTER_PCT: f64 = 5.0;
+pub const GRADE_LOSSY_STAY_PCT: f64 = 3.0;
 pub const GRADE_STRUGGLING_ENTER_PCT: f64 = 25.0;
-pub const GRADE_STRUGGLING_STAY_PCT: f64  = 20.0;
+pub const GRADE_STRUGGLING_STAY_PCT: f64 = 20.0;
 // An outage is this many consecutive drops; 2+ outages in the window = flapping.
 // 3, not 2: heavy random loss produces pairs of drops by chance, and that's
 // "struggling", not on/off flapping.
-pub const GRADE_OUTAGE_MIN_DROPS: u32     = 3;
-pub const GRADE_FLAPPING_OUTAGES: usize   = 2;
+pub const GRADE_OUTAGE_MIN_DROPS: u32 = 3;
+pub const GRADE_FLAPPING_OUTAGES: usize = 2;
 // The text columns (status, quality) and the grades behind them describe
 // recent behaviour: they judge only the last GRADE_SPAN_SECS of the stats
 // window (all of it, if shorter), whatever --window is. Lifetime mode keeps a
@@ -101,65 +101,65 @@ pub const GRADE_MEDIANS_FULL_N: usize = 1_000;
 pub const GRADE_MEDIANS_REFRESH_SECS: f64 = 1.0;
 pub const GRADE_MEDIANS_MAX_REFRESH_SECS: f64 = 30.0;
 // slow: window median vs --warn-rtt (enter at it, stay above this fraction of it).
-pub const GRADE_SLOW_STAY_FRAC: f64       = 0.9;
+pub const GRADE_SLOW_STAY_FRAC: f64 = 0.9;
 // degraded: window median vs the target's own slow-moving baseline, both as a
 // ratio and an absolute gap (so 0.3ms -> 0.7ms on a LAN isn't "degraded").
-pub const GRADE_BASELINE_TAU_SECS: f64    = 3_600.0;
+pub const GRADE_BASELINE_TAU_SECS: f64 = 3_600.0;
 // No "degraded" until the baseline is this old (it has nothing to compare to yet).
 pub const GRADE_BASELINE_WARMUP_SECS: f64 = 120.0;
 pub const GRADE_DEGRADED_ENTER_RATIO: f64 = 2.0;
-pub const GRADE_DEGRADED_STAY_RATIO: f64  = 1.5;
-pub const GRADE_DEGRADED_ENTER_MS: f64    = 5.0;
-pub const GRADE_DEGRADED_STAY_MS: f64     = 3.0;
+pub const GRADE_DEGRADED_STAY_RATIO: f64 = 1.5;
+pub const GRADE_DEGRADED_ENTER_MS: f64 = 5.0;
+pub const GRADE_DEGRADED_STAY_MS: f64 = 3.0;
 // jittery: median probe-to-probe jitter vs median RTT.
-pub const GRADE_JITTERY_ENTER_RATIO: f64  = 0.3;
-pub const GRADE_JITTERY_STAY_RATIO: f64   = 0.2;
-pub const GRADE_JITTERY_ENTER_MS: f64     = 2.0;
-pub const GRADE_JITTERY_STAY_MS: f64      = 1.5;
+pub const GRADE_JITTERY_ENTER_RATIO: f64 = 0.3;
+pub const GRADE_JITTERY_STAY_RATIO: f64 = 0.2;
+pub const GRADE_JITTERY_ENTER_MS: f64 = 2.0;
+pub const GRADE_JITTERY_STAY_MS: f64 = 1.5;
 // spiky: p99 vs median RTT - mostly fine, with occasional big outliers.
-pub const GRADE_SPIKY_ENTER_RATIO: f64    = 4.0;
-pub const GRADE_SPIKY_STAY_RATIO: f64     = 3.0;
-pub const GRADE_SPIKY_ENTER_MS: f64       = 20.0;
-pub const GRADE_SPIKY_STAY_MS: f64        = 15.0;
+pub const GRADE_SPIKY_ENTER_RATIO: f64 = 4.0;
+pub const GRADE_SPIKY_STAY_RATIO: f64 = 3.0;
+pub const GRADE_SPIKY_ENTER_MS: f64 = 20.0;
+pub const GRADE_SPIKY_STAY_MS: f64 = 15.0;
 // Trends (improving / worsening): the last RECENT_SECS of the stats window vs
 // the rest of it, each side needing MIN_SAMPLES resolved probes. Only clear
 // changes count (both a ratio and an absolute gap), with hysteresis.
-pub const GRADE_TREND_RECENT_SECS: f64     = 60.0;
-pub const GRADE_TREND_MIN_SAMPLES: usize   = 10;
-pub const GRADE_LOSS_TREND_ENTER_PP: f64   = 5.0;  // percentage points
-pub const GRADE_LOSS_TREND_STAY_PP: f64    = 2.0;
+pub const GRADE_TREND_RECENT_SECS: f64 = 60.0;
+pub const GRADE_TREND_MIN_SAMPLES: usize = 10;
+pub const GRADE_LOSS_TREND_ENTER_PP: f64 = 5.0; // percentage points
+pub const GRADE_LOSS_TREND_STAY_PP: f64 = 2.0;
 pub const GRADE_LOSS_TREND_ENTER_RATIO: f64 = 1.5;
 pub const GRADE_LATENCY_TREND_ENTER_RATIO: f64 = 1.25; // of the median
-pub const GRADE_LATENCY_TREND_STAY_RATIO: f64  = 1.1;
-pub const GRADE_LATENCY_TREND_ENTER_MS: f64    = 5.0;
-pub const GRADE_LATENCY_TREND_STAY_MS: f64     = 3.0;
+pub const GRADE_LATENCY_TREND_STAY_RATIO: f64 = 1.1;
+pub const GRADE_LATENCY_TREND_ENTER_MS: f64 = 5.0;
+pub const GRADE_LATENCY_TREND_STAY_MS: f64 = 3.0;
 
 // Window / graph-width limits
-pub const WINDOW_MIN_SECS: u64        = 10;
+pub const WINDOW_MIN_SECS: u64 = 10;
 /// Default stats window (`--window`; must match its clap default_value).
 /// Long enough to be a stable picture, short enough to still move; lifetime
 /// is `-w 0`.
-pub const DEFAULT_WINDOW_SECS: u64    = 3_600;
-pub const WINDOW_MAX_SECS: u64        = 86_400; // 24 h
+pub const DEFAULT_WINDOW_SECS: u64 = 3_600;
+pub const WINDOW_MAX_SECS: u64 = 86_400; // 24 h
 
 // Animation
-pub const GRAPH_ANIM_SECS: f64        = 1.5;
-pub const BAR_ANIM_SECS:   f64        = 6.0;
+pub const GRAPH_ANIM_SECS: f64 = 1.5;
+pub const BAR_ANIM_SECS: f64 = 6.0;
 pub const SCALE_DECREASE_HOLD_SECS: f64 = 30.0;
 /// Auto chart scale (ms) until any target has replied.
-pub const INITIAL_SCALE_MS: f64       = 10.0;
+pub const INITIAL_SCALE_MS: f64 = 10.0;
 
 // Latency coloring tiers (pct deviation from recent p95)
-pub const TIER_FAST_PCT:  f64 = -0.75; // below this → fast (green)
-pub const TIER_HIGH_PCT:  f64 =  0.75; // above this → high (red)
+pub const TIER_FAST_PCT: f64 = -0.75; // below this → fast (green)
+pub const TIER_HIGH_PCT: f64 = 0.75; // above this → high (red)
 
 // UI layout
-pub const SINGLE_HISTORY_ROWS: u16    = 0;   // history rows shown above stats in single view (adjust with Up/Down)
-pub const DIALOG_ROWS: u16            = 12;
-pub const SORT_ARROW_SECS:    u64     = 5;
-pub const FREEZE_NOTICE_SECS: u64     = 5;
-pub const SORT_NOTICE_SECS:   u64     = 5;
-pub const THEME_NOTICE_SECS:  u64     = 5;
-pub const AXIS_NOTICE_SECS:   u64     = 5;
-pub const VIEW_NOTICE_SECS:   u64     = 5;
-pub const THEME_LABEL_SECS:   u64     = 3;
+pub const SINGLE_HISTORY_ROWS: u16 = 0; // history rows shown above stats in single view (adjust with Up/Down)
+pub const DIALOG_ROWS: u16 = 12;
+pub const SORT_ARROW_SECS: u64 = 5;
+pub const FREEZE_NOTICE_SECS: u64 = 5;
+pub const SORT_NOTICE_SECS: u64 = 5;
+pub const THEME_NOTICE_SECS: u64 = 5;
+pub const AXIS_NOTICE_SECS: u64 = 5;
+pub const VIEW_NOTICE_SECS: u64 = 5;
+pub const THEME_LABEL_SECS: u64 = 3;

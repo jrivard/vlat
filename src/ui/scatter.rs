@@ -22,23 +22,23 @@
 //! each dot shows its last few sampled positions, giving a sense of motion
 //! between frames.
 
+use crate::time::Instant;
 use std::collections::VecDeque;
 use std::time::Duration;
-use crate::time::Instant;
 
+use super::ViewCtx;
+use super::{
+    compute_no_data,
+    dialogs::draw_axis_picker_dialog,
+    layout::{draw_too_small, render_dialogs, render_window_label},
+    lerp_rgb, DialogMode,
+};
+use crate::state::TargetState;
 use ratatui::{
-    Frame,
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     widgets::Block,
-};
-use crate::state::TargetState;
-use super::ViewCtx;
-use super::{
-    compute_no_data, lerp_rgb,
-    DialogMode,
-    dialogs::draw_axis_picker_dialog,
-    layout::{draw_too_small, render_dialogs, render_window_label},
+    Frame,
 };
 
 // ── Layout constants ──────────────────────────────────────────────────────────
@@ -70,26 +70,37 @@ pub enum AxisMetric {
 
 impl AxisMetric {
     pub const ALL: [AxisMetric; 9] = [
-        AxisMetric::Avg, AxisMetric::Jitter, AxisMetric::StdDev, AxisMetric::Median,
-        AxisMetric::P95, AxisMetric::P99, AxisMetric::Loss, AxisMetric::Cv, AxisMetric::Mtr,
+        AxisMetric::Avg,
+        AxisMetric::Jitter,
+        AxisMetric::StdDev,
+        AxisMetric::Median,
+        AxisMetric::P95,
+        AxisMetric::P99,
+        AxisMetric::Loss,
+        AxisMetric::Cv,
+        AxisMetric::Mtr,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            AxisMetric::Avg    => "avg RTT",
+            AxisMetric::Avg => "avg RTT",
             AxisMetric::Jitter => "jitter",
             AxisMetric::StdDev => "stddev",
             AxisMetric::Median => "median",
-            AxisMetric::P95    => "p95",
-            AxisMetric::P99    => "p99",
-            AxisMetric::Loss   => "loss",
-            AxisMetric::Cv     => "cv",
-            AxisMetric::Mtr    => "mtr",
+            AxisMetric::P95 => "p95",
+            AxisMetric::P99 => "p99",
+            AxisMetric::Loss => "loss",
+            AxisMetric::Cv => "cv",
+            AxisMetric::Mtr => "mtr",
         }
     }
 
     pub fn unit(self) -> &'static str {
-        if self.is_percent() { "%" } else { "ms" }
+        if self.is_percent() {
+            "%"
+        } else {
+            "ms"
+        }
     }
 
     pub fn is_percent(self) -> bool {
@@ -98,15 +109,68 @@ impl AxisMetric {
 
     pub fn value(self, state: &TargetState, is_window: bool) -> f64 {
         match self {
-            AxisMetric::Avg    => if is_window { state.win_avg() }        else { state.avg_latency() },
-            AxisMetric::Jitter => if is_window { state.win_jitter_avg() } else { state.avg_jitter() },
-            AxisMetric::StdDev => if is_window { state.win_stddev() }     else { state.life_stddev() },
-            AxisMetric::Median => if is_window { state.win_median() }     else { state.life_median() },
-            AxisMetric::P95    => if is_window { state.win_p95() }        else { state.life_p95() },
-            AxisMetric::P99    => if is_window { state.win_p99() }        else { state.life_p99() },
-            AxisMetric::Loss   => if is_window { state.win_loss_pct() }   else { state.life_loss_pct() },
-            AxisMetric::Cv     => if is_window { state.win_cv() }         else { state.life_cv() },
-            AxisMetric::Mtr    => (if is_window { state.win_mtr() } else { state.life_mtr() }).unwrap_or(0.0),
+            AxisMetric::Avg => {
+                if is_window {
+                    state.win_avg()
+                } else {
+                    state.avg_latency()
+                }
+            }
+            AxisMetric::Jitter => {
+                if is_window {
+                    state.win_jitter_avg()
+                } else {
+                    state.avg_jitter()
+                }
+            }
+            AxisMetric::StdDev => {
+                if is_window {
+                    state.win_stddev()
+                } else {
+                    state.life_stddev()
+                }
+            }
+            AxisMetric::Median => {
+                if is_window {
+                    state.win_median()
+                } else {
+                    state.life_median()
+                }
+            }
+            AxisMetric::P95 => {
+                if is_window {
+                    state.win_p95()
+                } else {
+                    state.life_p95()
+                }
+            }
+            AxisMetric::P99 => {
+                if is_window {
+                    state.win_p99()
+                } else {
+                    state.life_p99()
+                }
+            }
+            AxisMetric::Loss => {
+                if is_window {
+                    state.win_loss_pct()
+                } else {
+                    state.life_loss_pct()
+                }
+            }
+            AxisMetric::Cv => {
+                if is_window {
+                    state.win_cv()
+                } else {
+                    state.life_cv()
+                }
+            }
+            AxisMetric::Mtr => (if is_window {
+                state.win_mtr()
+            } else {
+                state.life_mtr()
+            })
+            .unwrap_or(0.0),
         }
     }
 }
@@ -124,10 +188,10 @@ pub struct ScatterState {
     pub x_axis: AxisMetric,
     pub y_axis: AxisMetric,
     /// Log1p-scale the X axis instead of linear. Toggled from the axis picker.
-    pub log_x:  bool,
+    pub log_x: bool,
     /// Per-target ring buffer of recent (x, y) samples, oldest first, used to
     /// draw a short fading motion trail behind each dot.
-    history:     Vec<VecDeque<(f64, f64)>>,
+    history: Vec<VecDeque<(f64, f64)>>,
     last_sample: Instant,
 }
 
@@ -140,46 +204,68 @@ impl Default for ScatterState {
 impl ScatterState {
     pub fn new() -> Self {
         Self {
-            x_axis:      AxisMetric::Avg,
-            y_axis:      AxisMetric::Loss,
-            log_x:       false,
-            history:     Vec::new(),
+            x_axis: AxisMetric::Avg,
+            y_axis: AxisMetric::Loss,
+            log_x: false,
+            history: Vec::new(),
             // Backdate so the first step() call samples immediately instead of waiting
             // a full interval.
-            last_sample: Instant::now().checked_sub(TRAIL_SAMPLE_INTERVAL).unwrap_or_else(Instant::now),
+            last_sample: Instant::now()
+                .checked_sub(TRAIL_SAMPLE_INTERVAL)
+                .unwrap_or_else(Instant::now),
         }
     }
 
     /// Like `new()`, but starting on the given axes instead of the avg/loss
     /// default - used to seed the view from `--scatter-x` / `--scatter-y`.
     pub fn with_axes(x_axis: AxisMetric, y_axis: AxisMetric) -> Self {
-        Self { x_axis, y_axis, ..Self::new() }
+        Self {
+            x_axis,
+            y_axis,
+            ..Self::new()
+        }
     }
 
     pub fn set_x_axis(&mut self, m: AxisMetric) {
-        if self.x_axis != m { self.x_axis = m; self.history.clear(); }
+        if self.x_axis != m {
+            self.x_axis = m;
+            self.history.clear();
+        }
     }
 
     pub fn set_y_axis(&mut self, m: AxisMetric) {
-        if self.y_axis != m { self.y_axis = m; self.history.clear(); }
+        if self.y_axis != m {
+            self.y_axis = m;
+            self.history.clear();
+        }
     }
 
-    pub fn toggle_log_x(&mut self) { self.log_x = !self.log_x; }
+    pub fn toggle_log_x(&mut self) {
+        self.log_x = !self.log_x;
+    }
 
     /// Samples the current axis values for each active target, at most every
     /// `TRAIL_SAMPLE_INTERVAL`. Called from the fast ticker while the scatter
     /// view is active.
     pub fn step(&mut self, states: &[TargetState], is_window: bool) {
-        if self.history.len() != states.len() { self.history.resize(states.len(), VecDeque::new()); }
-        if self.last_sample.elapsed() < TRAIL_SAMPLE_INTERVAL { return; }
+        if self.history.len() != states.len() {
+            self.history.resize(states.len(), VecDeque::new());
+        }
+        if self.last_sample.elapsed() < TRAIL_SAMPLE_INTERVAL {
+            return;
+        }
         self.last_sample = Instant::now();
         for (i, state) in states.iter().enumerate() {
-            if state.waiting || scatter_is_down(state, is_window) { continue; }
+            if state.waiting || scatter_is_down(state, is_window) {
+                continue;
+            }
             let x = self.x_axis.value(state, is_window);
             let y = self.y_axis.value(state, is_window);
             let h = &mut self.history[i];
             h.push_back((x, y));
-            if h.len() > TRAIL_LEN { h.pop_front(); }
+            if h.len() > TRAIL_LEN {
+                h.pop_front();
+            }
         }
     }
 }
@@ -202,11 +288,17 @@ fn scatter_is_down(state: &TargetState, is_window: bool) -> bool {
 
 /// Percent-axis ceiling: smallest "nice" value that accommodates `max_pct`.
 fn pct_scale_max(max_pct: f64) -> f64 {
-    if      max_pct <=  5.0  {  5.0 }
-    else if max_pct <= 10.0  { 10.0 }
-    else if max_pct <= 25.0  { 25.0 }
-    else if max_pct <= 50.0  { 50.0 }
-    else                     { 100.0 }
+    if max_pct <= 5.0 {
+        5.0
+    } else if max_pct <= 10.0 {
+        10.0
+    } else if max_pct <= 25.0 {
+        25.0
+    } else if max_pct <= 50.0 {
+        50.0
+    } else {
+        100.0
+    }
 }
 
 /// Axis ceiling appropriate to the metric's unit: "nice" percent buckets for
@@ -214,7 +306,11 @@ fn pct_scale_max(max_pct: f64) -> f64 {
 /// everything else. Also used by the radar view to scale its single picked
 /// metric against the reference rings.
 pub(crate) fn axis_scale_max(max_val: f64, metric: AxisMetric) -> f64 {
-    if metric.is_percent() { pct_scale_max(max_val) } else { crate::state::scale_bucket(max_val).max(10.0) }
+    if metric.is_percent() {
+        pct_scale_max(max_val)
+    } else {
+        crate::state::scale_bucket(max_val).max(10.0)
+    }
 }
 
 /// Five evenly-spaced ticks from 0 to `max`, for a linear axis.
@@ -225,40 +321,62 @@ fn axis_ticks(max: f64) -> [f64; 5] {
 /// Five ticks evenly spaced in log1p-space from 0 to `max`, matching the dot
 /// placement formula in [`norm_log`] so tick marks line up with the data.
 fn axis_ticks_log(max: f64) -> [f64; 5] {
-    if max <= 0.0 { return [0.0; 5]; }
+    if max <= 0.0 {
+        return [0.0; 5];
+    }
     let l = (max + 1.0).ln();
     [0.0, 0.25, 0.5, 0.75, 1.0].map(|f| (l * f).exp() - 1.0)
 }
 
 /// Normalized [0,1] position of `v` on a log1p scale capped at `max`.
 fn norm_log(v: f64, max: f64) -> f64 {
-    if max <= 0.0 { return 0.0; }
+    if max <= 0.0 {
+        return 0.0;
+    }
     ((v.max(0.0) + 1.0).ln() / (max + 1.0).ln()).clamp(0.0, 1.0)
 }
 
 /// Tick-label value; 0 → "0" (not "~"), otherwise no decimals.
 fn fmt_axis_tick(v: f64) -> String {
-    if v <= 0.0 { "0".to_string() } else { format!("{:.0}", v) }
+    if v <= 0.0 {
+        "0".to_string()
+    } else {
+        format!("{:.0}", v)
+    }
 }
 
 // ── Draw ──────────────────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
 #[expect(clippy::too_many_lines)]
-pub fn draw_scatter(
-    frame:             &mut Frame,
-    states:            &[TargetState],
-    ss:                &ScatterState,
-    ctx:   &ViewCtx,
-) {
-    let &ViewCtx { args, mode_labels, col_widths, log_fmt, tick, dialog, sort_order, sort_mode, sort_mode_changed, frozen, show_headers, show_col_keys, .. } = ctx;
+pub fn draw_scatter(frame: &mut Frame, states: &[TargetState], ss: &ScatterState, ctx: &ViewCtx) {
+    let &ViewCtx {
+        args,
+        mode_labels,
+        col_widths,
+        log_fmt,
+        tick,
+        dialog,
+        sort_order,
+        sort_mode,
+        sort_mode_changed,
+        frozen,
+        show_headers,
+        show_col_keys,
+        ..
+    } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
     let col_keys = super::col_keys_visible("scatter", show_col_keys, show_headers);
     let area = frame.area();
     {
         let (min_w, min_h) = super::min_size(
-            "scatter", states.len(), show_col_keys, show_headers,
-            col_widths, mode_labels, args.column_vis.mode,
+            "scatter",
+            states.len(),
+            show_col_keys,
+            show_headers,
+            col_widths,
+            mode_labels,
+            args.column_vis.mode,
         );
         if area.width < min_w || area.height < min_h {
             draw_too_small(frame, area.width, area.height, min_w, min_h, &args.theme);
@@ -292,16 +410,37 @@ pub fn draw_scatter(
         .split(area);
 
     let col_keys_offset = if col_keys { 2usize } else { 0 };
-    let plot_idx        = col_keys_offset + (n * rows_per_target) as usize;
+    let plot_idx = col_keys_offset + (n * rows_per_target) as usize;
 
-    let col_key_areas = if col_keys { Some((chunks[0], chunks[1])) } else { None };
-    super::render_screensaver_headers(frame, states, ctx, &chunks[col_keys_offset..], true, col_key_areas);
+    let col_key_areas = if col_keys {
+        Some((chunks[0], chunks[1]))
+    } else {
+        None
+    };
+    super::render_screensaver_headers(
+        frame,
+        states,
+        ctx,
+        &chunks[col_keys_offset..],
+        true,
+        col_key_areas,
+    );
 
-    render_window_label(frame, area, states, args, sort_mode, sort_mode_changed, !super::dialogs::columns_hidden_by_headers("scatter", show_headers));
+    render_window_label(
+        frame,
+        area,
+        states,
+        args,
+        sort_mode,
+        sort_mode_changed,
+        !super::dialogs::columns_hidden_by_headers("scatter", show_headers),
+    );
 
     // ── Plot area ─────────────────────────────────────────────────────────────
     let plot_area = chunks[plot_idx];
-    if plot_area.width <= Y_AXIS_W || plot_area.height <= X_AXIS_H + 1 { return; }
+    if plot_area.width <= Y_AXIS_W || plot_area.height <= X_AXIS_H + 1 {
+        return;
+    }
 
     // Horizontal split: Y-axis strip | inner area.
     let h_chunks = Layout::default()
@@ -312,10 +451,16 @@ pub fn draw_scatter(
 
     // Vertical split of inner: data canvas | x-rule | x-labels.
     let data_h = inner.height.saturating_sub(X_AXIS_H);
-    if data_h == 0 { return; }
+    if data_h == 0 {
+        return;
+    }
     let v_chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(data_h), Constraint::Length(1), Constraint::Length(1)])
+        .constraints([
+            Constraint::Length(data_h),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
         .split(inner);
     let (data_area, rule_area, xlabel_area) = (v_chunks[0], v_chunks[1], v_chunks[2]);
 
@@ -327,11 +472,17 @@ pub fn draw_scatter(
     let mut active: Vec<(usize, f64, f64)> = Vec::new();
     let mut down_slots: Vec<usize> = Vec::new();
     for &s in sort_order {
-        if states[s].waiting { continue; }
+        if states[s].waiting {
+            continue;
+        }
         if scatter_is_down(&states[s], is_win) {
             down_slots.push(s);
         } else {
-            active.push((s, ss.x_axis.value(&states[s], is_win), ss.y_axis.value(&states[s], is_win)));
+            active.push((
+                s,
+                ss.x_axis.value(&states[s], is_win),
+                ss.y_axis.value(&states[s], is_win),
+            ));
         }
     }
 
@@ -346,19 +497,23 @@ pub fn draw_scatter(
     } else {
         ("│", "─", "└", "┤", "┬")
     };
-    let dot_ch   = if args.ascii { "o" } else { "●" };
+    let dot_ch = if args.ascii { "o" } else { "●" };
     let trail_ch = if args.ascii { "." } else { "\u{00b7}" };
     // Half-bubble for "down" targets: flat edge resting on the bottom row.
     let bubble_ch = if args.ascii { "n" } else { "◠" };
     // Leader-line connector for labels nudged off the dot's own row.
     let leader_ch = if args.ascii { ":" } else { "┊" };
 
-    let axis_col  = y_strip.x + y_strip.width.saturating_sub(1);
-    let data_h_f  = data_h.saturating_sub(1) as f64;
-    let data_w_f  = data_area.width.saturating_sub(1) as f64;
+    let axis_col = y_strip.x + y_strip.width.saturating_sub(1);
+    let data_h_f = data_h.saturating_sub(1) as f64;
+    let data_w_f = data_area.width.saturating_sub(1) as f64;
 
     let map_x = |x_val: f64| -> f64 {
-        if ss.log_x { norm_log(x_val, x_range) } else { (x_val / x_range).clamp(0.0, 1.0) }
+        if ss.log_x {
+            norm_log(x_val, x_range)
+        } else {
+            (x_val / x_range).clamp(0.0, 1.0)
+        }
     };
 
     {
@@ -405,7 +560,9 @@ pub fn draw_scatter(
             let label_start = label_end.saturating_sub(label.len() as u16);
             for (i, ch) in label.chars().enumerate() {
                 let sc = label_start + i as u16;
-                if sc >= label_end { break; }
+                if sc >= label_end {
+                    break;
+                }
                 let cell = &mut buf[(sc, sr)];
                 cell.set_symbol(&ch.to_string());
                 cell.set_style(Style::default().fg(Color::Gray).bg(Color::Black));
@@ -413,13 +570,21 @@ pub fn draw_scatter(
         }
 
         // X-axis tick marks + labels.
-        let x_tick_vals = if ss.log_x { axis_ticks_log(x_range) } else { axis_ticks(x_range) };
+        let x_tick_vals = if ss.log_x {
+            axis_ticks_log(x_range)
+        } else {
+            axis_ticks(x_range)
+        };
         for &tv in &x_tick_vals {
-            if data_area.width == 0 { break; }
+            if data_area.width == 0 {
+                break;
+            }
             let norm = map_x(tv);
             let col_in_data = (norm * data_w_f).round() as u16;
             let sc = data_area.x + col_in_data;
-            if sc >= rule_area.x + rule_area.width { continue; }
+            if sc >= rule_area.x + rule_area.width {
+                continue;
+            }
 
             // Tick mark on the rule (don't overwrite the corner).
             {
@@ -436,7 +601,9 @@ pub fn draw_scatter(
             let label_start = sc.saturating_sub(lw / 2);
             for (i, ch) in label.chars().enumerate() {
                 let c = label_start + i as u16;
-                if c < xlabel_area.x || c >= xlabel_area.x + xlabel_area.width { continue; }
+                if c < xlabel_area.x || c >= xlabel_area.x + xlabel_area.width {
+                    continue;
+                }
                 let cell = &mut buf[(c, xlabel_area.y)];
                 if cell.symbol() == " " {
                     cell.set_symbol(&ch.to_string());
@@ -447,12 +614,19 @@ pub fn draw_scatter(
 
         // Axis title in the label row (right edge, after tick labels).
         let log_suffix = if ss.log_x { " [log]" } else { "" };
-        let x_title = format!("{} ({}){} \u{2192}", ss.x_axis.label(), ss.x_axis.unit(), log_suffix);
+        let x_title = format!(
+            "{} ({}){} \u{2192}",
+            ss.x_axis.label(),
+            ss.x_axis.unit(),
+            log_suffix
+        );
         if xlabel_area.width as usize > x_title.len() + 2 {
             let ts = xlabel_area.x + xlabel_area.width - x_title.len() as u16;
             for (i, ch) in x_title.chars().enumerate() {
                 let c = ts + i as u16;
-                if c >= xlabel_area.x + xlabel_area.width { break; }
+                if c >= xlabel_area.x + xlabel_area.width {
+                    break;
+                }
                 let cell = &mut buf[(c, xlabel_area.y)];
                 if cell.symbol() == " " {
                     cell.set_symbol(&ch.to_string());
@@ -467,16 +641,24 @@ pub fn draw_scatter(
             // theirs so a legitimate 0-value dot can't land on top of a
             // down-bubble and garble both labels.
             let reserve_bottom = !down_slots.is_empty() && data_h > 1;
-            let plot_h_f   = if reserve_bottom { (data_h - 2) as f64 } else { data_h_f };
-            let plot_max_row = if reserve_bottom { data_area.height - 2 } else { data_area.height - 1 };
+            let plot_h_f = if reserve_bottom {
+                (data_h - 2) as f64
+            } else {
+                data_h_f
+            };
+            let plot_max_row = if reserve_bottom {
+                data_area.height - 2
+            } else {
+                data_area.height - 1
+            };
 
             let map_cell = |x_val: f64, y_val: f64| -> (u16, u16) {
-                let norm_x  = map_x(x_val);
-                let norm_y  = (y_val / y_range).clamp(0.0, 1.0);
+                let norm_x = map_x(x_val);
+                let norm_y = (y_val / y_range).clamp(0.0, 1.0);
                 let dot_col = (norm_x * data_w_f).round() as u16;
                 // Low value at bottom → invert row.
                 let dot_row = ((1.0 - norm_y) * plot_h_f).round() as u16;
-                let sc = data_area.x + dot_col.min(data_area.width  - 1);
+                let sc = data_area.x + dot_col.min(data_area.width - 1);
                 let sr = data_area.y + dot_row.min(plot_max_row);
                 (sc, sr)
             };
@@ -485,19 +667,29 @@ pub fn draw_scatter(
             // position, oldest = dimmest. Drawn first so the main dot/label
             // pass below always wins on overlap.
             for &(slot, _, _) in &active {
-                let Some(hist) = ss.history.get(slot) else { continue };
+                let Some(hist) = ss.history.get(slot) else {
+                    continue;
+                };
                 let n_hist = hist.len();
-                if n_hist == 0 { continue; }
+                if n_hist == 0 {
+                    continue;
+                }
                 let (cr, cg, cb) = args.theme.target_color(slot);
                 for (j, &(hx, hy)) in hist.iter().enumerate() {
-                    let t = if n_hist > 1 { j as f64 / (n_hist - 1) as f64 } else { 1.0 };
+                    let t = if n_hist > 1 {
+                        j as f64 / (n_hist - 1) as f64
+                    } else {
+                        1.0
+                    };
                     let dim = 0.78 - 0.55 * t; // oldest ~0.78 toward black, newest ~0.23
                     let (tr, tg, tb) = lerp_rgb(cr, cg, cb, 0, 0, 0, dim);
                     let (sc, sr) = map_cell(hx, hy);
                     let cell = &mut buf[(sc, sr)];
                     if cell.symbol() == " " {
                         cell.set_symbol(trail_ch);
-                        cell.set_style(Style::default().fg(Color::Rgb(tr, tg, tb)).bg(Color::Black));
+                        cell.set_style(
+                            Style::default().fg(Color::Rgb(tr, tg, tb)).bg(Color::Black),
+                        );
                     }
                 }
             }
@@ -506,21 +698,38 @@ pub fn draw_scatter(
             // so overlapping values don't fully hide one another. Offsets are
             // chosen by arrival order in `sort_order`, which is stable
             // frame-to-frame, so the spread doesn't jitter/flicker.
-            let mut points: Vec<(usize, f64, f64, u16, u16)> = active.iter().map(|&(slot, x_val, y_val)| {
-                let (sc, sr) = map_cell(x_val, y_val);
-                (slot, x_val, y_val, sc, sr)
-            }).collect();
+            let mut points: Vec<(usize, f64, f64, u16, u16)> = active
+                .iter()
+                .map(|&(slot, x_val, y_val)| {
+                    let (sc, sr) = map_cell(x_val, y_val);
+                    (slot, x_val, y_val, sc, sr)
+                })
+                .collect();
 
-            const OVERLAP_NUDGES: [(i32, i32); 8] =
-                [(0, 0), (1, 0), (-1, 0), (0, -1), (0, 1), (1, -1), (-1, 1), (1, 1)];
-            let mut seen: std::collections::HashMap<(u16, u16), usize> = std::collections::HashMap::new();
+            const OVERLAP_NUDGES: [(i32, i32); 8] = [
+                (0, 0),
+                (1, 0),
+                (-1, 0),
+                (0, -1),
+                (0, 1),
+                (1, -1),
+                (-1, 1),
+                (1, 1),
+            ];
+            let mut seen: std::collections::HashMap<(u16, u16), usize> =
+                std::collections::HashMap::new();
             for p in &mut points {
-                let base    = (p.3, p.4);
+                let base = (p.3, p.4);
                 let dup_idx = seen.entry(base).or_insert(0);
                 let (dc, dr) = OVERLAP_NUDGES[(*dup_idx).min(OVERLAP_NUDGES.len() - 1)];
                 *dup_idx += 1;
-                p.3 = (base.0 as i32 + dc).clamp(data_area.x as i32, (data_area.x + data_area.width  - 1) as i32) as u16;
-                p.4 = (base.1 as i32 + dr).clamp(data_area.y as i32, (data_area.y + plot_max_row) as i32) as u16;
+                p.3 = (base.0 as i32 + dc).clamp(
+                    data_area.x as i32,
+                    (data_area.x + data_area.width - 1) as i32,
+                ) as u16;
+                p.4 = (base.1 as i32 + dr)
+                    .clamp(data_area.y as i32, (data_area.y + plot_max_row) as i32)
+                    as u16;
             }
 
             // Label placement: try the dot's own row first. If the full label
@@ -538,7 +747,10 @@ pub fn draw_scatter(
             // plenty of vertical room to offset a label into.
             const LABEL_ROW_REACH: i32 = 12;
             let mut label_row_search: Vec<i32> = vec![0];
-            for d in 1..=LABEL_ROW_REACH { label_row_search.push(-d); label_row_search.push(d); }
+            for d in 1..=LABEL_ROW_REACH {
+                label_row_search.push(-d);
+                label_row_search.push(d);
+            }
             let row_min = data_area.y;
             let row_max = data_area.y + plot_max_row;
             let right_edge = data_area.x + data_area.width;
@@ -546,12 +758,17 @@ pub fn draw_scatter(
             // Column intervals already spoken for on each row, keyed by row.
             // Seeded with every dot's own cell so labels never sit on top of
             // an unrelated dot.
-            let mut row_occupied: std::collections::HashMap<u16, Vec<(u16, u16)>> = std::collections::HashMap::new();
+            let mut row_occupied: std::collections::HashMap<u16, Vec<(u16, u16)>> =
+                std::collections::HashMap::new();
             for &(_, _, _, sc, sr) in &points {
                 row_occupied.entry(sr).or_default().push((sc, sc + 1));
             }
-            let fits = |occ: &std::collections::HashMap<u16, Vec<(u16, u16)>>, row: u16, start: u16, end: u16| {
-                occ.get(&row).is_none_or(|ivs| ivs.iter().all(|&(a, b)| end <= a || start >= b))
+            let fits = |occ: &std::collections::HashMap<u16, Vec<(u16, u16)>>,
+                        row: u16,
+                        start: u16,
+                        end: u16| {
+                occ.get(&row)
+                    .is_none_or(|ivs| ivs.iter().all(|&(a, b)| end <= a || start >= b))
             };
 
             // Left-to-right so labels pack greedily without leapfrogging.
@@ -559,7 +776,10 @@ pub fn draw_scatter(
             label_order.sort_by_key(|&i| (points[i].3, points[i].4));
 
             // Resolved (row, text) per point; empty text = no label drawn.
-            let mut placed: Vec<(u16, String)> = points.iter().map(|&(_, _, _, _, sr)| (sr, String::new())).collect();
+            let mut placed: Vec<(u16, String)> = points
+                .iter()
+                .map(|&(_, _, _, _, sr)| (sr, String::new()))
+                .collect();
 
             for &idx in &label_order {
                 let (slot, _, _, sc, sr) = points[idx];
@@ -584,11 +804,15 @@ pub fn draw_scatter(
                 let mut chosen: Option<(u16, String)> = None;
                 'search: for &dy in &label_row_search {
                     let row = sr as i32 + dy;
-                    if row < row_min as i32 || row > row_max as i32 { continue; }
+                    if row < row_min as i32 || row > row_max as i32 {
+                        continue;
+                    }
                     let row = row as u16;
                     let text_start = sc + 1;
-                    let text_end   = (text_start + label.len() as u16).min(right_edge);
-                    if text_end <= text_start { continue; }
+                    let text_end = (text_start + label.len() as u16).min(right_edge);
+                    if text_end <= text_start {
+                        continue;
+                    }
                     let check_start = if dy == 0 { text_start } else { sc };
                     if fits(&row_occupied, row, check_start, text_end) {
                         chosen = Some((row, label.clone()));
@@ -598,9 +822,12 @@ pub fn draw_scatter(
 
                 if let Some((row, text)) = chosen {
                     let text_start = sc + 1;
-                    let text_end   = (text_start + text.len() as u16).min(right_edge);
+                    let text_end = (text_start + text.len() as u16).min(right_edge);
                     let reserve_start = if row == sr { text_start } else { sc };
-                    row_occupied.entry(row).or_default().push((reserve_start, text_end));
+                    row_occupied
+                        .entry(row)
+                        .or_default()
+                        .push((reserve_start, text_end));
                     placed[idx] = (row, text);
                 }
             }
@@ -614,16 +841,25 @@ pub fn draw_scatter(
                 let color = Color::Rgb(cr, cg, cb);
                 let cell = &mut buf[(sc, sr)];
                 cell.set_symbol(dot_ch);
-                cell.set_style(Style::default().fg(color).bg(Color::Black).add_modifier(Modifier::BOLD));
+                cell.set_style(
+                    Style::default()
+                        .fg(color)
+                        .bg(Color::Black)
+                        .add_modifier(Modifier::BOLD),
+                );
             }
             for (idx, &(slot, _, _, sc, _)) in points.iter().enumerate() {
                 let (label_row, ref label) = placed[idx];
-                if label.is_empty() { continue; }
+                if label.is_empty() {
+                    continue;
+                }
                 let (cr, cg, cb) = args.theme.target_color(slot);
                 let color = Color::Rgb(cr, cg, cb);
                 for (i, ch) in label.chars().enumerate() {
                     let c = sc + 1 + i as u16;
-                    if c >= data_area.x + data_area.width { break; }
+                    if c >= data_area.x + data_area.width {
+                        break;
+                    }
                     let cell = &mut buf[(c, label_row)];
                     if cell.symbol() == " " || cell.symbol() == trail_ch {
                         cell.set_symbol(&ch.to_string());
@@ -633,15 +869,23 @@ pub fn draw_scatter(
             }
             for (idx, &(slot, _, _, sc, sr)) in points.iter().enumerate() {
                 let (label_row, ref label) = placed[idx];
-                if label.is_empty() || label_row == sr { continue; }
+                if label.is_empty() || label_row == sr {
+                    continue;
+                }
                 let (cr, cg, cb) = args.theme.target_color(slot);
                 let (lr, lg, lb) = lerp_rgb(cr, cg, cb, 0, 0, 0, 0.45);
-                let (lo, hi) = if label_row > sr { (sr + 1, label_row) } else { (label_row, sr - 1) };
+                let (lo, hi) = if label_row > sr {
+                    (sr + 1, label_row)
+                } else {
+                    (label_row, sr - 1)
+                };
                 for row in lo..=hi {
                     let cell = &mut buf[(sc, row)];
                     if cell.symbol() == " " || cell.symbol() == trail_ch {
                         cell.set_symbol(leader_ch);
-                        cell.set_style(Style::default().fg(Color::Rgb(lr, lg, lb)).bg(Color::Black));
+                        cell.set_style(
+                            Style::default().fg(Color::Rgb(lr, lg, lb)).bg(Color::Black),
+                        );
                     }
                 }
             }
@@ -656,7 +900,9 @@ pub fn draw_scatter(
             let n = down_slots.len() as u16;
             for (i, &slot) in down_slots.iter().enumerate() {
                 let i = i as u16;
-                let col_offset = if n <= 1 { 0 } else {
+                let col_offset = if n <= 1 {
+                    0
+                } else {
                     (i * (data_area.width - 1)) / n
                 };
                 let sc = data_area.x + col_offset.min(data_area.width - 1);
@@ -669,10 +915,15 @@ pub fn draw_scatter(
                 {
                     let cell = &mut buf[(sc, sr)];
                     cell.set_symbol(bubble_ch);
-                    cell.set_style(Style::default().fg(color).bg(Color::Black).add_modifier(Modifier::BOLD));
+                    cell.set_style(
+                        Style::default()
+                            .fg(color)
+                            .bg(Color::Black)
+                            .add_modifier(Modifier::BOLD),
+                    );
                 }
 
-                let full_label  = format!(" {} (down)", state.label);
+                let full_label = format!(" {} (down)", state.label);
                 let short_label = format!(" {}", state.label);
                 let space_right = (data_area.x + data_area.width).saturating_sub(sc + 1);
                 let label: &str = if space_right as usize >= full_label.len() {
@@ -684,7 +935,9 @@ pub fn draw_scatter(
                 };
                 for (i, ch) in label.chars().enumerate() {
                     let c = sc + 1 + i as u16;
-                    if c >= data_area.x + data_area.width { break; }
+                    if c >= data_area.x + data_area.width {
+                        break;
+                    }
                     let cell = &mut buf[(c, sr)];
                     if cell.symbol() == " " {
                         cell.set_symbol(&ch.to_string());
@@ -695,14 +948,17 @@ pub fn draw_scatter(
         }
 
         // Waiting-for-data placeholder.
-        if active.is_empty() && down_slots.is_empty() && data_area.width > 0 && data_area.height > 0 {
+        if active.is_empty() && down_slots.is_empty() && data_area.width > 0 && data_area.height > 0
+        {
             let msg = "waiting for data\u{2026}";
             let msg_len = msg.chars().count() as u16;
             let sc = data_area.x + data_area.width.saturating_sub(msg_len) / 2;
             let sr = data_area.y + data_area.height / 2;
             for (i, ch) in msg.chars().enumerate() {
                 let c = sc + i as u16;
-                if c >= data_area.x + data_area.width { break; }
+                if c >= data_area.x + data_area.width {
+                    break;
+                }
                 let cell = &mut buf[(c, sr)];
                 cell.set_symbol(&ch.to_string());
                 cell.set_style(Style::default().fg(Color::DarkGray).bg(Color::Black));
@@ -719,12 +975,15 @@ pub fn draw_scatter(
             y_title,
             Style::default().fg(Color::DarkGray).bg(Color::Black),
         ));
-        frame.render_widget(Paragraph::new(line), ratatui::layout::Rect {
-            x: y_strip.x,
-            y: y_strip.y,
-            width: y_strip.width.saturating_sub(1),
-            height: 1,
-        });
+        frame.render_widget(
+            Paragraph::new(line),
+            ratatui::layout::Rect {
+                x: y_strip.x,
+                y: y_strip.y,
+                width: y_strip.width.saturating_sub(1),
+                height: 1,
+            },
+        );
     }
 
     // ── Dialog overlay ────────────────────────────────────────────────────────
@@ -732,13 +991,34 @@ pub fn draw_scatter(
     // shared render_dialogs() helper doesn't carry - draw it directly here and
     // fall through to the shared path for every other dialog.
     if let DialogMode::AxisPicker { cursor, field } = dialog {
-        draw_axis_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, *field, ss.x_axis, ss.y_axis, ss.log_x);
+        draw_axis_picker_dialog(
+            frame,
+            area,
+            args.ascii,
+            &args.theme,
+            *cursor,
+            *field,
+            ss.x_axis,
+            ss.y_axis,
+            ss.log_x,
+        );
     } else {
         let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
         render_dialogs(
-            frame, area, args, dialog, frozen, sort_mode,
-            states.len(), "scatter", tick, !log_fmt.is_empty(),
-            0u32, no_data, show_col_keys, show_headers,
+            frame,
+            area,
+            args,
+            dialog,
+            frozen,
+            sort_mode,
+            states.len(),
+            "scatter",
+            tick,
+            !log_fmt.is_empty(),
+            0u32,
+            no_data,
+            show_col_keys,
+            show_headers,
         );
     }
 

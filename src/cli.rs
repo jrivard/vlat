@@ -13,10 +13,10 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use crate::ui::Theme;
 use clap::{Parser, ValueEnum};
 #[cfg(feature = "native")]
 use clap_complete::Shell;
-use crate::ui::Theme;
 
 pub const AFTER_HELP: &str = "\
 EXAMPLES:
@@ -223,31 +223,43 @@ pub fn vlat_styles() -> clap::builder::styling::Styles {
 /// Returns milliseconds as u64.  Examples: `1`, `0.5`, `1s`, `500ms`, `2m`, `1h30m`
 pub fn parse_duration_ms(s: &str) -> Result<u64, String> {
     parse_single_unit_ms(s).or_else(|e| {
-        parse_window_input_secs(s).and_then(|secs| secs.checked_mul(1000)).ok_or(e)
+        parse_window_input_secs(s)
+            .and_then(|secs| secs.checked_mul(1000))
+            .ok_or(e)
     })
 }
 
 fn parse_single_unit_ms(s: &str) -> Result<u64, String> {
     let err = || format!("invalid duration '{}' - examples: 500ms, 1s, 5m, 1h", s);
     if let Some(ms) = s.strip_suffix("ms") {
-        ms.parse::<f64>().map(|v| v.round() as u64).map_err(|_| err())
+        ms.parse::<f64>()
+            .map(|v| v.round() as u64)
+            .map_err(|_| err())
     } else if let Some(h) = s.strip_suffix('h') {
-        h.parse::<f64>().map(|v| (v * 3_600_000.0).round() as u64).map_err(|_| err())
+        h.parse::<f64>()
+            .map(|v| (v * 3_600_000.0).round() as u64)
+            .map_err(|_| err())
     } else if let Some(m) = s.strip_suffix('m') {
-        m.parse::<f64>().map(|v| (v * 60_000.0).round() as u64).map_err(|_| err())
+        m.parse::<f64>()
+            .map(|v| (v * 60_000.0).round() as u64)
+            .map_err(|_| err())
     } else {
         let secs = s.strip_suffix('s').unwrap_or(s);
-        secs.parse::<f64>().map(|v| (v * 1000.0).round() as u64).map_err(|_| err())
+        secs.parse::<f64>()
+            .map(|v| (v * 1000.0).round() as u64)
+            .map_err(|_| err())
     }
 }
 
 /// Returns whole seconds (u64) - used for --window.
-pub fn parse_interval(s: &str) -> Result<u64, String> { parse_duration_ms(s) }
+pub fn parse_interval(s: &str) -> Result<u64, String> {
+    parse_duration_ms(s)
+}
 
 /// Returns milliseconds (u64), must be non-zero - used for --duration.
 fn parse_duration_limit(s: &str) -> Result<u64, String> {
     match parse_duration_ms(s)? {
-        0  => Err("must be greater than 0".to_string()),
+        0 => Err("must be greater than 0".to_string()),
         ms => Ok(ms),
     }
 }
@@ -255,13 +267,21 @@ fn parse_duration_limit(s: &str) -> Result<u64, String> {
 /// Returns whole seconds (u64); 0 is allowed (means lifetime mode) - used for --window.
 fn parse_window_secs(s: &str) -> Result<u64, String> {
     let ms = parse_duration_ms(s)?;
-    if ms == 0 { return Ok(0); }
+    if ms == 0 {
+        return Ok(0);
+    }
     let secs = (ms / 1000).max(1);
     if secs < crate::constants::WINDOW_MIN_SECS {
-        return Err(format!("must be at least {}s, or 0 for lifetime mode", crate::constants::WINDOW_MIN_SECS));
+        return Err(format!(
+            "must be at least {}s, or 0 for lifetime mode",
+            crate::constants::WINDOW_MIN_SECS
+        ));
     }
     if secs > crate::constants::WINDOW_MAX_SECS {
-        return Err(format!("must be at most {}s (24h)", crate::constants::WINDOW_MAX_SECS));
+        return Err(format!(
+            "must be at most {}s (24h)",
+            crate::constants::WINDOW_MAX_SECS
+        ));
     }
     Ok(secs)
 }
@@ -270,10 +290,16 @@ fn parse_window_secs(s: &str) -> Result<u64, String> {
 fn parse_nonzero_window_secs(s: &str) -> Result<u64, String> {
     let secs = parse_duration_ms(s).map(|ms| (ms / 1000).max(1))?;
     if secs < crate::constants::WINDOW_MIN_SECS {
-        return Err(format!("must be at least {}s", crate::constants::WINDOW_MIN_SECS));
+        return Err(format!(
+            "must be at least {}s",
+            crate::constants::WINDOW_MIN_SECS
+        ));
     }
     if secs > crate::constants::WINDOW_MAX_SECS {
-        return Err(format!("must be at most {}s (24h)", crate::constants::WINDOW_MAX_SECS));
+        return Err(format!(
+            "must be at most {}s (24h)",
+            crate::constants::WINDOW_MAX_SECS
+        ));
     }
     Ok(secs)
 }
@@ -285,29 +311,42 @@ pub type OrAuto<T> = Option<T>;
 
 /// Used for --span.
 fn parse_span(s: &str) -> Result<OrAuto<u64>, String> {
-    if s == "auto" { return Ok(None); }
+    if s == "auto" {
+        return Ok(None);
+    }
     parse_nonzero_window_secs(s).map(Some)
 }
 
 /// Used for --max-range: same limits as the 'y' dialog.
 fn parse_max_range(s: &str) -> Result<OrAuto<f64>, String> {
     use crate::ui::dialogs::{parse_scale_input, SCALE_CUSTOM_MAX, SCALE_CUSTOM_MIN};
-    if s == "auto" { return Ok(None); }
-    parse_scale_input(s).map(Some)
+    if s == "auto" {
+        return Ok(None);
+    }
+    parse_scale_input(s)
+        .map(Some)
         .ok_or_else(|| format!("must be auto, or {SCALE_CUSTOM_MIN}-{SCALE_CUSTOM_MAX} (ms)"))
 }
 
 /// Format seconds as a compact human-readable string (e.g. "2h3m10s", "5m", "30s").
 /// Returns "lifetime" for 0.
 pub fn format_window_hms(secs: u64) -> String {
-    if secs == 0 { return "lifetime".to_string(); }
+    if secs == 0 {
+        return "lifetime".to_string();
+    }
     let h = secs / 3600;
     let m = (secs % 3600) / 60;
     let s = secs % 60;
     let mut out = String::new();
-    if h > 0 { out.push_str(&format!("{}h", h)); }
-    if m > 0 { out.push_str(&format!("{}m", m)); }
-    if s > 0 || out.is_empty() { out.push_str(&format!("{}s", s)); }
+    if h > 0 {
+        out.push_str(&format!("{}h", h));
+    }
+    if m > 0 {
+        out.push_str(&format!("{}m", m));
+    }
+    if s > 0 || out.is_empty() {
+        out.push_str(&format!("{}s", s));
+    }
     out
 }
 
@@ -315,7 +354,9 @@ pub fn format_window_hms(secs: u64) -> String {
 /// Returns None for unparseable input; 0 means lifetime.
 pub fn parse_window_input_secs(s: &str) -> Option<u64> {
     let s = s.trim();
-    if let Ok(n) = s.parse::<u64>() { return Some(n); }
+    if let Ok(n) = s.parse::<u64>() {
+        return Some(n);
+    }
     let mut rem = s;
     let mut total = 0u64;
     let mut found = false;
@@ -330,14 +371,21 @@ pub fn parse_window_input_secs(s: &str) -> Option<u64> {
             }
         }
     }
-    if found && rem.is_empty() { Some(total) } else { None }
+    if found && rem.is_empty() {
+        Some(total)
+    } else {
+        None
+    }
 }
 
 /// Returns seconds as f64 - used for --timeout.
 fn parse_timeout_secs(s: &str) -> Result<f64, String> {
     let v = parse_duration_ms(s).map(|ms| ms as f64 / 1000.0)?;
     if v > crate::constants::MAX_PROBE_TIMEOUT_SECS {
-        return Err(format!("timeout cannot exceed {}s", crate::constants::MAX_PROBE_TIMEOUT_SECS));
+        return Err(format!(
+            "timeout cannot exceed {}s",
+            crate::constants::MAX_PROBE_TIMEOUT_SECS
+        ));
     }
     Ok(v)
 }
@@ -376,18 +424,18 @@ impl ThemeName {
     /// Build the corresponding `Theme` value.
     pub fn to_theme(&self) -> Theme {
         match self {
-            ThemeName::Default      => Theme::colorful(),
-            ThemeName::Nord         => Theme::nord(),
-            ThemeName::Gruvbox      => Theme::gruvbox(),
-            ThemeName::Dracula      => Theme::dracula(),
-            ThemeName::Solarized    => Theme::solarized(),
-            ThemeName::Okabe        => Theme::okabe(),
+            ThemeName::Default => Theme::colorful(),
+            ThemeName::Nord => Theme::nord(),
+            ThemeName::Gruvbox => Theme::gruvbox(),
+            ThemeName::Dracula => Theme::dracula(),
+            ThemeName::Solarized => Theme::solarized(),
+            ThemeName::Okabe => Theme::okabe(),
             ThemeName::Highcontrast => Theme::highcontrast(),
-            ThemeName::Phosphor     => Theme::phosphor(),
-            ThemeName::Retro        => Theme::retro(),
-            ThemeName::Nocolor      => Theme::nocolor(),
-            ThemeName::Worm         => Theme::worm(),
-            ThemeName::Random       => Theme::colorful(), // resolved before this is called
+            ThemeName::Phosphor => Theme::phosphor(),
+            ThemeName::Retro => Theme::retro(),
+            ThemeName::Nocolor => Theme::nocolor(),
+            ThemeName::Worm => Theme::worm(),
+            ThemeName::Random => Theme::colorful(), // resolved before this is called
         }
     }
 
@@ -413,7 +461,10 @@ impl ThemeName {
     /// `Theme::name`, e.g. `args.theme.name`) in `Shift+T` cycle order.
     pub fn cycle_next(current_name: &str) -> ThemeName {
         let n = crate::ui::HELP_THEMES.len();
-        let idx = crate::ui::HELP_THEMES.iter().position(|&t| t == current_name).unwrap_or(0);
+        let idx = crate::ui::HELP_THEMES
+            .iter()
+            .position(|&t| t == current_name)
+            .unwrap_or(0);
         Self::at_idx((idx + 1) % n)
     }
 }
@@ -481,15 +532,15 @@ impl ScatterAxis {
     pub fn to_axis_metric(self) -> crate::ui::AxisMetric {
         use crate::ui::AxisMetric;
         match self {
-            ScatterAxis::Avg    => AxisMetric::Avg,
+            ScatterAxis::Avg => AxisMetric::Avg,
             ScatterAxis::Jitter => AxisMetric::Jitter,
             ScatterAxis::Stddev => AxisMetric::StdDev,
             ScatterAxis::Median => AxisMetric::Median,
-            ScatterAxis::P95    => AxisMetric::P95,
-            ScatterAxis::P99    => AxisMetric::P99,
-            ScatterAxis::Loss   => AxisMetric::Loss,
-            ScatterAxis::Cv     => AxisMetric::Cv,
-            ScatterAxis::Mtr    => AxisMetric::Mtr,
+            ScatterAxis::P95 => AxisMetric::P95,
+            ScatterAxis::P99 => AxisMetric::P99,
+            ScatterAxis::Loss => AxisMetric::Loss,
+            ScatterAxis::Cv => AxisMetric::Cv,
+            ScatterAxis::Mtr => AxisMetric::Mtr,
         }
     }
 }
@@ -501,7 +552,6 @@ pub enum OutputFormat {
     /// Newline-delimited JSON (one object per probe)
     Json,
 }
-
 
 /// Multi-target fullscreen sort order.
 #[derive(Clone, ValueEnum, Debug, PartialEq)]
@@ -545,23 +595,23 @@ pub enum SortMode {
 impl SortMode {
     pub fn as_str(&self) -> &'static str {
         match self {
-            SortMode::None   => "none",
-            SortMode::Name   => "name",
-            SortMode::Mtr    => "mtr",
-            SortMode::Avg    => "avg",
-            SortMode::Loss   => "loss",
-            SortMode::Std    => "std",
+            SortMode::None => "none",
+            SortMode::Name => "name",
+            SortMode::Mtr => "mtr",
+            SortMode::Avg => "avg",
+            SortMode::Loss => "loss",
+            SortMode::Std => "std",
             SortMode::Jitter => "jitter",
-            SortMode::P50    => "p50",
-            SortMode::P95    => "p95",
-            SortMode::P99    => "p99",
-            SortMode::P01    => "p01",
-            SortMode::P10    => "p10",
-            SortMode::Cv     => "cv",
+            SortMode::P50 => "p50",
+            SortMode::P95 => "p95",
+            SortMode::P99 => "p99",
+            SortMode::P01 => "p01",
+            SortMode::P10 => "p10",
+            SortMode::Cv => "cv",
             SortMode::Jitpct => "jitpct",
-            SortMode::Srtt   => "srtt",
-            SortMode::Seen   => "seen",
-            SortMode::Lost   => "lost",
+            SortMode::Srtt => "srtt",
+            SortMode::Seen => "seen",
+            SortMode::Lost => "lost",
         }
     }
 }
@@ -599,17 +649,17 @@ pub enum PingMode {
 impl PingMode {
     pub fn default_port(&self, args: &Args) -> u16 {
         match self {
-            PingMode::Tcp   => args.tcp_port,
-            PingMode::Http  => 80,
+            PingMode::Tcp => args.tcp_port,
+            PingMode::Http => 80,
             PingMode::Https | PingMode::Tls => crate::constants::DEFAULT_TLS_PORT,
-            PingMode::Dns   => crate::constants::DEFAULT_DNS_PORT,
-            PingMode::Ntp   => crate::constants::DEFAULT_NTP_PORT,
-            PingMode::Ssh   => crate::constants::DEFAULT_SSH_PORT,
-            PingMode::Smtp  => crate::constants::DEFAULT_SMTP_PORT,
+            PingMode::Dns => crate::constants::DEFAULT_DNS_PORT,
+            PingMode::Ntp => crate::constants::DEFAULT_NTP_PORT,
+            PingMode::Ssh => crate::constants::DEFAULT_SSH_PORT,
+            PingMode::Smtp => crate::constants::DEFAULT_SMTP_PORT,
             PingMode::Smtps => crate::constants::DEFAULT_SMTPS_PORT,
-            PingMode::Quic  => crate::constants::DEFAULT_QUIC_PORT,
-            PingMode::Exec  => 0,
-            _               => args.udp_port,
+            PingMode::Quic => crate::constants::DEFAULT_QUIC_PORT,
+            PingMode::Exec => 0,
+            _ => args.udp_port,
         }
     }
 }
@@ -671,11 +721,22 @@ pub struct Args {
 
     // ── Display / output ──────────────────────────────────────────────────────
     /// Display layout to start with (list, single, graph, worm, radar, ekg, bars, cards, bubble, scatter)
-    #[arg(short = 'v', long = "view", value_enum, default_value = "single", overrides_with = "view")]
+    #[arg(
+        short = 'v',
+        long = "view",
+        value_enum,
+        default_value = "single",
+        overrides_with = "view"
+    )]
     pub view: ViewMode,
 
     /// Color theme
-    #[arg(long = "theme", value_enum, default_value = "default", overrides_with = "theme_name")]
+    #[arg(
+        long = "theme",
+        value_enum,
+        default_value = "default",
+        overrides_with = "theme_name"
+    )]
     pub theme_name: ThemeName,
 
     /// Scatter view: metric for the X axis (also changeable in-app with 'a')
@@ -720,7 +781,12 @@ pub struct Args {
     /// Pseudo-values: all (all columns), none (reset to empty), default (default set).
     /// 'none' may be combined: --columns none,mtr shows only mtr; 'all' is exclusive.
     /// Can be repeated or comma-separated: --columns p99,mtr  or  --columns p99 --columns mtr
-    #[arg(long = "columns", value_name = "NAME", value_delimiter = ',', default_value = "default")]
+    #[arg(
+        long = "columns",
+        value_name = "NAME",
+        value_delimiter = ',',
+        default_value = "default"
+    )]
     pub extra_stats: Vec<ExtraStat>,
 
     /// Runtime-hidden default stat columns (toggled via 'c' dialog, not a CLI flag).
@@ -738,7 +804,7 @@ pub struct Args {
     #[arg(skip)]
     pub input_files: Vec<InputFile>,
 
-/// Sort order in multi-target fullscreen mode (toggleable with 's')
+    /// Sort order in multi-target fullscreen mode (toggleable with 's')
     #[arg(long = "sort", default_value = "none", overrides_with = "sort")]
     pub sort: SortMode,
 
@@ -953,21 +1019,44 @@ pub struct Args {
 }
 
 impl Args {
-    pub fn is_window(&self) -> bool { self.window > 0 }
+    pub fn is_window(&self) -> bool {
+        self.window > 0
+    }
 
     pub fn config_log_lines(&self) -> Vec<String> {
-        let mode = self.mode.as_ref()
+        let mode = self
+            .mode
+            .as_ref()
             .map(|m| format!("{:?}", m).to_lowercase())
             .unwrap_or_else(|| "auto".to_string());
-        let count = self.count.map(|c| c.to_string()).unwrap_or_else(|| "unlimited".to_string());
-        let duration = self.duration.map(|ms| format!("{}ms", ms)).unwrap_or_else(|| "unlimited".to_string());
-        let mut stats: Vec<String> = self.extra_stats.iter()
-            .map(|s| format!("{:?}", s).to_lowercase()).collect();
-        let vis_str = |v: Option<bool>| match v { Some(true) => "on", Some(false) => "off", None => "auto" };
-        for (name, v) in [("mode", self.column_vis.mode), ("name", self.column_vis.name),
-                          ("port", self.column_vis.port), ("addr", self.column_vis.addr),
-                          ("resolve", self.column_vis.resolve)] {
-            if v.is_some() { stats.push(format!("{}={}", name, vis_str(v))); }
+        let count = self
+            .count
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "unlimited".to_string());
+        let duration = self
+            .duration
+            .map(|ms| format!("{}ms", ms))
+            .unwrap_or_else(|| "unlimited".to_string());
+        let mut stats: Vec<String> = self
+            .extra_stats
+            .iter()
+            .map(|s| format!("{:?}", s).to_lowercase())
+            .collect();
+        let vis_str = |v: Option<bool>| match v {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "auto",
+        };
+        for (name, v) in [
+            ("mode", self.column_vis.mode),
+            ("name", self.column_vis.name),
+            ("port", self.column_vis.port),
+            ("addr", self.column_vis.addr),
+            ("resolve", self.column_vis.resolve),
+        ] {
+            if v.is_some() {
+                stats.push(format!("{}={}", name, vis_str(v)));
+            }
         }
         let tls_ver = match self.tls_version {
             TlsVersionArg::Any => "any",
@@ -1017,13 +1106,21 @@ impl Args {
 
     /// The graph span used when `--span` isn't set: 5m, or the window if shorter.
     pub fn auto_span_secs(&self) -> u64 {
-        if self.window > 0 { self.window.min(300) } else { 300 }
+        if self.window > 0 {
+            self.window.min(300)
+        } else {
+            300
+        }
     }
 
     /// Longest span the 'x' picker offers: the stats window, or the `--span`
     /// limit when the window is lifetime (0).
     pub fn max_span_secs(&self) -> u64 {
-        if self.window > 0 { self.window } else { crate::constants::WINDOW_MAX_SECS }
+        if self.window > 0 {
+            self.window
+        } else {
+            crate::constants::WINDOW_MAX_SECS
+        }
     }
 
     /// Samples graph_history must keep to back both the window and the span.
@@ -1049,7 +1146,12 @@ impl Args {
 
 /// Base stat columns that are shown by default but can be hidden at runtime.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum BaseStat { Avg, Range, Jitter, Drops }
+pub enum BaseStat {
+    Avg,
+    Range,
+    Jitter,
+    Drops,
+}
 
 /// Forced visibility for the identity columns on the target row.
 /// `None` = automatic: the column follows its built-in conditional display rule
@@ -1057,10 +1159,10 @@ pub enum BaseStat { Avg, Range, Jitter, Drops }
 /// 2+ IP changes, …). `Some(bool)` = forced on/off via --columns or the 'c' dialog.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ColumnVis {
-    pub mode:    Option<bool>,
-    pub name:    Option<bool>,
-    pub port:    Option<bool>,
-    pub addr:    Option<bool>,
+    pub mode: Option<bool>,
+    pub name: Option<bool>,
+    pub port: Option<bool>,
+    pub addr: Option<bool>,
     pub resolve: Option<bool>,
 }
 
@@ -1138,11 +1240,24 @@ pub enum ExtraStat {
 /// next to `Seen`/`Lost`) so its bit/index position never shifts the ones already assigned
 /// to `Recent`/`Bar` in the toggle dialog and the space_hidden/no_data bitmasks.
 pub const EXTRA_STAT_ALL: &[ExtraStat] = &[
-    ExtraStat::Mtr, ExtraStat::Std,
-    ExtraStat::P01, ExtraStat::P10, ExtraStat::P50, ExtraStat::P95, ExtraStat::P99,
-    ExtraStat::Cv, ExtraStat::Srtt, ExtraStat::Seen, ExtraStat::Lost,
-    ExtraStat::Recent, ExtraStat::Bar,
-    ExtraStat::Status, ExtraStat::Quality, ExtraStat::Jitpct, ExtraStat::Loss, ExtraStat::Events,
+    ExtraStat::Mtr,
+    ExtraStat::Std,
+    ExtraStat::P01,
+    ExtraStat::P10,
+    ExtraStat::P50,
+    ExtraStat::P95,
+    ExtraStat::P99,
+    ExtraStat::Cv,
+    ExtraStat::Srtt,
+    ExtraStat::Seen,
+    ExtraStat::Lost,
+    ExtraStat::Recent,
+    ExtraStat::Bar,
+    ExtraStat::Status,
+    ExtraStat::Quality,
+    ExtraStat::Jitpct,
+    ExtraStat::Loss,
+    ExtraStat::Events,
 ];
 
 /// Left-to-right display order of the extra columns, independent of how they
@@ -1157,23 +1272,44 @@ pub const EXTRA_STAT_ALL: &[ExtraStat] = &[
 pub const EXTRA_STAT_DISPLAY_ORDER: &[ExtraStat] = &[
     ExtraStat::Loss,
     ExtraStat::Quality,
-    ExtraStat::P01, ExtraStat::P10, ExtraStat::P50, ExtraStat::P95, ExtraStat::P99,
-    ExtraStat::Mtr, ExtraStat::Srtt,
-    ExtraStat::Std, ExtraStat::Cv, ExtraStat::Jitpct,
-    ExtraStat::Seen, ExtraStat::Lost,
+    ExtraStat::P01,
+    ExtraStat::P10,
+    ExtraStat::P50,
+    ExtraStat::P95,
+    ExtraStat::P99,
+    ExtraStat::Mtr,
+    ExtraStat::Srtt,
+    ExtraStat::Std,
+    ExtraStat::Cv,
+    ExtraStat::Jitpct,
+    ExtraStat::Seen,
+    ExtraStat::Lost,
     ExtraStat::Status,
-    ExtraStat::Recent, ExtraStat::Bar, ExtraStat::Events,
+    ExtraStat::Recent,
+    ExtraStat::Bar,
+    ExtraStat::Events,
 ];
 
 /// Sorts extra columns into `EXTRA_STAT_DISPLAY_ORDER`.
 pub fn sort_extra_stats(stats: &mut [ExtraStat]) {
-    stats.sort_by_key(|s| EXTRA_STAT_DISPLAY_ORDER.iter().position(|a| a == s).unwrap_or(usize::MAX));
+    stats.sort_by_key(|s| {
+        EXTRA_STAT_DISPLAY_ORDER
+            .iter()
+            .position(|a| a == s)
+            .unwrap_or(usize::MAX)
+    });
 }
 
 /// The default set: sparkline, range bar, recent events, quality and p95.
 /// Other extras are opt-in. On narrow rows the extras give way right-to-left.
 pub fn default_extra_stats() -> Vec<ExtraStat> {
-    let mut v = vec![ExtraStat::Recent, ExtraStat::Bar, ExtraStat::Events, ExtraStat::Quality, ExtraStat::P95];
+    let mut v = vec![
+        ExtraStat::Recent,
+        ExtraStat::Bar,
+        ExtraStat::Events,
+        ExtraStat::Quality,
+        ExtraStat::P95,
+    ];
     sort_extra_stats(&mut v);
     v
 }
@@ -1191,37 +1327,50 @@ pub fn resolve_columns(raw: &[ExtraStat]) -> Result<(Vec<ExtraStat>, ColumnVis),
     }
     if has_all {
         let vis = ColumnVis {
-            mode: Some(true), name: Some(true), port: Some(true),
-            addr: Some(true), resolve: Some(true),
+            mode: Some(true),
+            name: Some(true),
+            port: Some(true),
+            addr: Some(true),
+            resolve: Some(true),
         };
         let mut all = EXTRA_STAT_ALL.to_vec();
         sort_extra_stats(&mut all);
         return Ok((all, vis));
     }
     let mut seen = std::collections::HashSet::new();
-    let mut out  = Vec::new();
-    let mut vis  = ColumnVis::default();
+    let mut out = Vec::new();
+    let mut vis = ColumnVis::default();
     for stat in raw {
         match stat {
             ExtraStat::None => {
-                seen.clear(); out.clear();
+                seen.clear();
+                out.clear();
                 vis = ColumnVis {
-                    mode: Some(false), name: Some(false), port: Some(false),
-                    addr: Some(false), resolve: Some(false),
+                    mode: Some(false),
+                    name: Some(false),
+                    port: Some(false),
+                    addr: Some(false),
+                    resolve: Some(false),
                 };
             }
             ExtraStat::Default => {
                 for s in default_extra_stats() {
-                    if seen.insert(s.clone()) { out.push(s); }
+                    if seen.insert(s.clone()) {
+                        out.push(s);
+                    }
                 }
             }
-            ExtraStat::Mode    => vis.mode    = Some(true),
-            ExtraStat::Name    => vis.name    = Some(true),
-            ExtraStat::Port    => vis.port    = Some(true),
-            ExtraStat::Addr    => vis.addr    = Some(true),
+            ExtraStat::Mode => vis.mode = Some(true),
+            ExtraStat::Name => vis.name = Some(true),
+            ExtraStat::Port => vis.port = Some(true),
+            ExtraStat::Addr => vis.addr = Some(true),
             ExtraStat::Resolve => vis.resolve = Some(true),
             ExtraStat::All => unreachable!(),
-            s => if seen.insert(s.clone()) { out.push(s.clone()); }
+            s => {
+                if seen.insert(s.clone()) {
+                    out.push(s.clone());
+                }
+            }
         }
     }
     sort_extra_stats(&mut out);
@@ -1231,26 +1380,33 @@ pub fn resolve_columns(raw: &[ExtraStat]) -> Result<(Vec<ExtraStat>, ColumnVis),
 /// One file vlat read (or looked for) at startup, for the about dialog.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct InputFile {
-    pub role: &'static str,        // e.g. "defaults", "args file", "session", "tls cert"
-    pub path: String,              // display path (home shown as ~)
+    pub role: &'static str, // e.g. "defaults", "args file", "session", "tls cert"
+    pub path: String,       // display path (home shown as ~)
     pub note: Option<&'static str>, // e.g. "not found", "skipped: session restored"
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum TlsVersionArg { Any, V12, V13 }
+pub enum TlsVersionArg {
+    Any,
+    V12,
+    V13,
+}
 
 fn parse_tls_version(s: &str) -> Result<TlsVersionArg, String> {
     match s {
         "any" => Ok(TlsVersionArg::Any),
         "1.2" => Ok(TlsVersionArg::V12),
         "1.3" => Ok(TlsVersionArg::V13),
-        other => Err(format!("unknown TLS version '{}' - valid: any, 1.2, 1.3", other)),
+        other => Err(format!(
+            "unknown TLS version '{}' - valid: any, 1.2, 1.3",
+            other
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_interval, parse_duration_limit};
+    use super::{parse_duration_limit, parse_interval};
 
     #[test]
     fn default_window_matches_its_constant() {
@@ -1264,18 +1420,44 @@ mod tests {
         use clap::Parser;
         // The defaults file's flags come first, the typed ones after.
         let a = super::Args::try_parse_from([
-            "vlat", "--span=15m", "--max-range=100", "--window=30m", "--keys=true", "--ascii",
-            "127.0.0.1", "--span", "30m", "--max-range", "200", "-w", "2h", "--keys", "false", "--ascii",
-        ]).unwrap();
-        assert_eq!((a.span, a.max_range, a.window, a.keys, a.ascii), (Some(1800), Some(200.0), 7200, false, true));
+            "vlat",
+            "--span=15m",
+            "--max-range=100",
+            "--window=30m",
+            "--keys=true",
+            "--ascii",
+            "127.0.0.1",
+            "--span",
+            "30m",
+            "--max-range",
+            "200",
+            "-w",
+            "2h",
+            "--keys",
+            "false",
+            "--ascii",
+        ])
+        .unwrap();
+        assert_eq!(
+            (a.span, a.max_range, a.window, a.keys, a.ascii),
+            (Some(1800), Some(200.0), 7200, false, true)
+        );
     }
 
     #[test]
     fn auto_overrides_an_earlier_value_and_counts_as_typed() {
         use clap::{parser::ValueSource, CommandFactory, Parser};
         let a = super::Args::try_parse_from([
-            "vlat", "--span=15m", "--max-range=100", "127.0.0.1", "--span", "auto", "--max-range", "auto",
-        ]).unwrap();
+            "vlat",
+            "--span=15m",
+            "--max-range=100",
+            "127.0.0.1",
+            "--span",
+            "auto",
+            "--max-range",
+            "auto",
+        ])
+        .unwrap();
         assert_eq!((a.span, a.max_range), (None, None));
         // Session restore keeps saved values unless the flag was typed.
         let m = super::Args::command().get_matches_from(["vlat", "--span", "auto", "127.0.0.1"]);
@@ -1286,7 +1468,10 @@ mod tests {
     #[test]
     fn max_range_has_the_same_limits_as_the_y_dialog() {
         for ok in ["1", "12.5", "200ms", "60000"] {
-            assert!(super::parse_max_range(ok).is_ok_and(|v| v.is_some()), "{ok}");
+            assert!(
+                super::parse_max_range(ok).is_ok_and(|v| v.is_some()),
+                "{ok}"
+            );
         }
         for bad in ["0", "0.5", "-5", "60001", "nan", "inf", "", "fast"] {
             assert!(super::parse_max_range(bad).is_err(), "{bad}");
@@ -1306,20 +1491,28 @@ mod tests {
     #[test]
     fn span_defaults_limits_and_history_cap() {
         use clap::Parser;
-        let parse = |extra: &[&str]| {
-            super::Args::parse_from(["vlat", "127.0.0.1"].iter().chain(extra))
-        };
+        let parse =
+            |extra: &[&str]| super::Args::parse_from(["vlat", "127.0.0.1"].iter().chain(extra));
         let a = parse(&[]);
-        assert_eq!((a.span_ms(), a.max_span_secs(), a.graph_history_cap()), (300_000, 3600, 3601));
+        assert_eq!(
+            (a.span_ms(), a.max_span_secs(), a.graph_history_cap()),
+            (300_000, 3600, 3601)
+        );
         let a = parse(&["-w", "2m"]);
         assert_eq!((a.span_ms(), a.max_span_secs()), (120_000, 120));
         // Lifetime window: the span may go up to the --span limit.
         let mut a = parse(&["-w", "0"]);
-        assert_eq!((a.span_ms(), a.max_span_secs(), a.graph_history_cap()), (300_000, 86_400, 301));
+        assert_eq!(
+            (a.span_ms(), a.max_span_secs(), a.graph_history_cap()),
+            (300_000, 86_400, 301)
+        );
         a.span = Some(7200);
         assert_eq!(a.graph_history_cap(), 7200);
         // A sample interval longer than the span must not give a zero-sample graph.
-        assert_eq!(parse(&["--span", "10s", "--graph-interval", "60s"]).graph_span_cols(), 1);
+        assert_eq!(
+            parse(&["--span", "10s", "--graph-interval", "60s"]).graph_span_cols(),
+            1
+        );
     }
 
     #[test]
@@ -1404,7 +1597,7 @@ mod tests {
         assert!(parse_interval("xms").is_err());
     }
 
-    use super::{resolve_columns, default_extra_stats, ColumnVis, ExtraStat, EXTRA_STAT_ALL};
+    use super::{default_extra_stats, resolve_columns, ColumnVis, ExtraStat, EXTRA_STAT_ALL};
 
     #[test]
     fn columns_default_keeps_identity_auto() {
@@ -1415,7 +1608,8 @@ mod tests {
 
     #[test]
     fn columns_identity_value_forces_on() {
-        let (stats, vis) = resolve_columns(&[ExtraStat::Default, ExtraStat::Resolve, ExtraStat::Port]).unwrap();
+        let (stats, vis) =
+            resolve_columns(&[ExtraStat::Default, ExtraStat::Resolve, ExtraStat::Port]).unwrap();
         assert_eq!(stats, default_extra_stats());
         assert_eq!(vis.resolve, Some(true));
         assert_eq!(vis.port, Some(true));
@@ -1436,7 +1630,8 @@ mod tests {
 
     #[test]
     fn columns_none_then_add_back() {
-        let (stats, vis) = resolve_columns(&[ExtraStat::None, ExtraStat::Addr, ExtraStat::Mtr]).unwrap();
+        let (stats, vis) =
+            resolve_columns(&[ExtraStat::None, ExtraStat::Addr, ExtraStat::Mtr]).unwrap();
         assert_eq!(stats, vec![ExtraStat::Mtr]);
         assert_eq!(vis.addr, Some(true));
         assert_eq!(vis.name, Some(false));
@@ -1455,24 +1650,45 @@ mod tests {
 
     #[test]
     fn columns_display_order_ignores_cli_order() {
-        let (a, _) = resolve_columns(&[ExtraStat::Mtr, ExtraStat::Default, ExtraStat::Loss]).unwrap();
-        let (b, _) = resolve_columns(&[ExtraStat::Loss, ExtraStat::Default, ExtraStat::Mtr]).unwrap();
+        let (a, _) =
+            resolve_columns(&[ExtraStat::Mtr, ExtraStat::Default, ExtraStat::Loss]).unwrap();
+        let (b, _) =
+            resolve_columns(&[ExtraStat::Loss, ExtraStat::Default, ExtraStat::Mtr]).unwrap();
         assert_eq!(a, b);
-        let extras: Vec<_> = a.into_iter().filter(|s| !matches!(s, ExtraStat::Recent | ExtraStat::Bar | ExtraStat::Events)).collect();
-        assert_eq!(extras, vec![ExtraStat::Loss, ExtraStat::Quality, ExtraStat::P95, ExtraStat::Mtr]);
+        let extras: Vec<_> = a
+            .into_iter()
+            .filter(|s| !matches!(s, ExtraStat::Recent | ExtraStat::Bar | ExtraStat::Events))
+            .collect();
+        assert_eq!(
+            extras,
+            vec![
+                ExtraStat::Loss,
+                ExtraStat::Quality,
+                ExtraStat::P95,
+                ExtraStat::Mtr
+            ]
+        );
     }
 
     #[test]
     fn display_order_covers_every_extra_stat_once() {
         assert_eq!(super::EXTRA_STAT_DISPLAY_ORDER.len(), EXTRA_STAT_ALL.len());
         for s in EXTRA_STAT_ALL {
-            assert_eq!(super::EXTRA_STAT_DISPLAY_ORDER.iter().filter(|d| *d == s).count(), 1, "{s:?}");
+            assert_eq!(
+                super::EXTRA_STAT_DISPLAY_ORDER
+                    .iter()
+                    .filter(|d| *d == s)
+                    .count(),
+                1,
+                "{s:?}"
+            );
         }
     }
 
     #[test]
     fn columns_identity_never_lands_in_stat_list() {
-        let (stats, _) = resolve_columns(&[ExtraStat::Mode, ExtraStat::Name, ExtraStat::P99]).unwrap();
+        let (stats, _) =
+            resolve_columns(&[ExtraStat::Mode, ExtraStat::Name, ExtraStat::P99]).unwrap();
         assert_eq!(stats, vec![ExtraStat::P99]);
     }
 }

@@ -68,12 +68,12 @@
 //! *how* it's worded ([`StatusSummary::parts`]). Every wording is pinned by the
 //! snapshot test at the bottom of this file; see `snapshots/status_text.txt`.
 
-use ratatui::{style::Style, text::Span};
-use crate::constants::STATUS_ALL_CLEAR_SECS as ALL_CLEAR_SECS;
-use crate::state::{LossGrade, TargetState};
-pub use crate::state::Trend;
-use crate::time::Instant;
 use super::{fmt_count, fmt_loss, Theme};
+use crate::constants::STATUS_ALL_CLEAR_SECS as ALL_CLEAR_SECS;
+pub use crate::state::Trend;
+use crate::state::{LossGrade, TargetState};
+use crate::time::Instant;
+use ratatui::{style::Style, text::Span};
 
 /// Human-friendly duration for the probe/uptime summary text: more precision for
 /// small values, progressively coarser as the value grows, so a long-running
@@ -84,16 +84,34 @@ fn format_elapsed(elapsed_secs: f64) -> String {
     // Whole seconds only - a ticking tenth just flickers. Truncated rather than
     // rounded, like a clock: "0s" until a full second has actually passed.
     let secs = elapsed_secs.max(0.0) as u64;
-    if secs < 60 { return format!("{}s", secs); }
+    if secs < 60 {
+        return format!("{}s", secs);
+    }
 
     let (mins, secs) = (secs / 60, secs % 60);
-    if mins < 60 { return if mins < 4 { format!("{}m {}s", mins, secs) } else { format!("{}m", mins) }; }
+    if mins < 60 {
+        return if mins < 4 {
+            format!("{}m {}s", mins, secs)
+        } else {
+            format!("{}m", mins)
+        };
+    }
 
     let (hours, mins) = (mins / 60, mins % 60);
-    if hours < 24 { return if hours < 4 { format!("{}h {}m", hours, mins) } else { format!("{}h", hours) }; }
+    if hours < 24 {
+        return if hours < 4 {
+            format!("{}h {}m", hours, mins)
+        } else {
+            format!("{}h", hours)
+        };
+    }
 
     let (days, hours) = (hours / 24, hours % 24);
-    if days < 4 { format!("{}d {}h", days, hours) } else { format!("{}d", days) }
+    if days < 4 {
+        format!("{}d {}h", days, hours)
+    } else {
+        format!("{}d", days)
+    }
 }
 
 /// How old (seconds) an event must be before its age is shown. Younger ages are
@@ -108,7 +126,11 @@ fn settle_secs(interval_ms: u64) -> f64 {
 /// Separator between the segments of the probe-status text. Both forms are 3
 /// columns wide, so column widths don't depend on --ascii.
 pub fn status_sep(ascii: bool) -> &'static str {
-    if ascii { " - " } else { " \u{00b7} " }
+    if ascii {
+        " - "
+    } else {
+        " \u{00b7} "
+    }
 }
 
 /// The "now" slot: whether the target is answering right now.
@@ -139,7 +161,12 @@ pub enum Now {
 
 /// How well it answers, when it does - at most one is shown.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Quality { Slow, Degraded, Jittery, Spiky }
+pub enum Quality {
+    Slow,
+    Degraded,
+    Jittery,
+    Spiky,
+}
 
 impl Quality {
     pub fn word(self) -> &'static str {
@@ -159,19 +186,31 @@ impl Quality {
 /// by `TargetState::regrade`, so it's cheap to call every frame.
 pub fn probe_quality(state: &TargetState) -> Option<Quality> {
     let q = state.grade.quality;
-    [(q.slow, Quality::Slow), (q.degraded, Quality::Degraded), (q.jittery, Quality::Jittery), (q.spiky, Quality::Spiky)]
-        .into_iter().find(|&(on, _)| on).map(|(_, w)| w)
+    [
+        (q.slow, Quality::Slow),
+        (q.degraded, Quality::Degraded),
+        (q.jittery, Quality::Jittery),
+        (q.spiky, Quality::Spiky),
+    ]
+    .into_iter()
+    .find(|&(on, _)| on)
+    .map(|(_, w)| w)
 }
 
 impl Trend {
     pub fn word(self) -> &'static str {
-        match self { Trend::Improving => "improving", Trend::Worsening => "worsening" }
+        match self {
+            Trend::Improving => "improving",
+            Trend::Worsening => "worsening",
+        }
     }
     /// Compact form for a narrow column (matches the mtr trend arrows).
     pub fn arrow(self, ascii: bool) -> &'static str {
         match (self, ascii) {
-            (Trend::Improving, false) => "\u{2198}", (Trend::Worsening, false) => "\u{2197}",
-            (Trend::Improving, true) => "v", (Trend::Worsening, true) => "^",
+            (Trend::Improving, false) => "\u{2198}",
+            (Trend::Worsening, false) => "\u{2197}",
+            (Trend::Improving, true) => "v",
+            (Trend::Worsening, true) => "^",
         }
     }
 }
@@ -207,11 +246,17 @@ impl QualityCell {
 /// data distinction. Like `probe_quality`, independent of the verdict.
 pub fn probe_quality_cell(state: &TargetState) -> QualityCell {
     let min = crate::constants::GRADE_QUALITY_MIN_SAMPLES;
-    if state.span.replies == 0 && state.span.drops >= min { return QualityCell::NoReply; }
-    if state.span.replies < min { return QualityCell::NoData; }
+    if state.span.replies == 0 && state.span.drops >= min {
+        return QualityCell::NoReply;
+    }
+    if state.span.replies < min {
+        return QualityCell::NoData;
+    }
     match probe_quality(state) {
         None => QualityCell::Good,
-        Some(q @ (Quality::Slow | Quality::Degraded)) => QualityCell::Word(q, probe_latency_trend(state)),
+        Some(q @ (Quality::Slow | Quality::Degraded)) => {
+            QualityCell::Word(q, probe_latency_trend(state))
+        }
         Some(q) => QualityCell::Word(q, None),
     }
 }
@@ -227,30 +272,46 @@ pub fn probe_quality_cell(state: &TargetState) -> QualityCell {
 pub fn run_quality_cell(state: &TargetState, warn_rtt: Option<f64>) -> QualityCell {
     use crate::constants::*;
     let min = GRADE_QUALITY_MIN_SAMPLES;
-    if state.life_replies() == 0 && state.total_sent >= min as u64 { return QualityCell::NoReply; }
+    if state.life_replies() == 0 && state.total_sent >= min as u64 {
+        return QualityCell::NoReply;
+    }
     let m = state.life_medians();
-    if m.n < min { return QualityCell::NoData; }
-    let slow    = warn_rtt.is_some_and(|w| m.med >= w);
+    if m.n < min {
+        return QualityCell::NoData;
+    }
+    let slow = warn_rtt.is_some_and(|w| m.med >= w);
     let jittery = m.jmed >= m.med * GRADE_JITTERY_ENTER_RATIO && m.jmed >= GRADE_JITTERY_ENTER_MS;
-    let spiky   = m.p99 >= m.med * GRADE_SPIKY_ENTER_RATIO && m.p99 - m.med >= GRADE_SPIKY_ENTER_MS;
-    [(slow, Quality::Slow), (jittery, Quality::Jittery), (spiky, Quality::Spiky)]
-        .into_iter().find(|&(on, _)| on)
-        .map_or(QualityCell::Good, |(_, q)| QualityCell::Word(q, None))
+    let spiky = m.p99 >= m.med * GRADE_SPIKY_ENTER_RATIO && m.p99 - m.med >= GRADE_SPIKY_ENTER_MS;
+    [
+        (slow, Quality::Slow),
+        (jittery, Quality::Jittery),
+        (spiky, Quality::Spiky),
+    ]
+    .into_iter()
+    .find(|&(on, _)| on)
+    .map_or(QualityCell::Good, |(_, q)| QualityCell::Word(q, None))
 }
 
 /// Which way the loss rate is clearly moving (last minute vs the rest of the
 /// stats window), or `None` if steady / too little data. Usable on its own,
 /// e.g. as a column; the status line shows it only on `flapping`,
 /// `struggling` and `lossy`.
-pub fn probe_loss_trend(state: &TargetState) -> Option<Trend> { state.grade.loss_trend }
+pub fn probe_loss_trend(state: &TargetState) -> Option<Trend> {
+    state.grade.loss_trend
+}
 
 /// Which way the median RTT is clearly moving, like [`probe_loss_trend`]. The
 /// status line shows it only after the `degraded` quality word.
-pub fn probe_latency_trend(state: &TargetState) -> Option<Trend> { state.grade.latency_trend }
+pub fn probe_latency_trend(state: &TargetState) -> Option<Trend> {
+    state.grade.latency_trend
+}
 
 /// Which kind of event the record slot's "last ..." refers to.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Event { Failure, Success }
+pub enum Event {
+    Failure,
+    Success,
+}
 
 /// How long ago an event happened.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -292,7 +353,10 @@ impl StatusSummary {
     pub fn from_state(state: &TargetState, now: Instant, interval_ms: u64, window: bool) -> Self {
         let settle = settle_secs(interval_ms);
         let age = |t: Instant| now.saturating_duration_since(t).as_secs_f64();
-        let when = |t: Instant| match age(t) { a if a >= settle => When::Ago(a), _ => When::JustNow };
+        let when = |t: Instant| match age(t) {
+            a if a >= settle => When::Ago(a),
+            _ => When::JustNow,
+        };
 
         let verdict = match state.last_up {
             None if state.drops == 0 => Now::Waiting,
@@ -301,7 +365,9 @@ impl StatusSummary {
             Some(_) => match state.last_drop_at {
                 None => Now::Ok,
                 Some(_) if state.grade.loss == LossGrade::Struggling => Now::Struggling,
-                Some(_) if state.span.outages >= crate::constants::GRADE_FLAPPING_OUTAGES => Now::Flapping,
+                Some(_) if state.span.outages >= crate::constants::GRADE_FLAPPING_OUTAGES => {
+                    Now::Flapping
+                }
                 Some(_) if state.grade.loss == LossGrade::Lossy => Now::Lossy,
                 Some(_) if state.span.drop_events >= 2 => Now::Flaky,
                 Some(_) if state.span.drop_events > 0 => Now::Recovering,
@@ -352,8 +418,15 @@ impl StatusSummary {
             Now::Down => "down",
         };
         // "lossy, worsening" / "ok, degraded, improving"
-        let now = [Some(now), self.quality.map(Quality::word), self.trend.map(Trend::word)]
-            .into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let now = [
+            Some(now),
+            self.quality.map(Quality::word),
+            self.trend.map(Trend::word),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
         let mut parts = vec![now];
 
         if let (Now::Ok, Some((_, When::Ago(a)))) = (self.now, self.last) {
@@ -367,14 +440,23 @@ impl StatusSummary {
         } else if !matches!(self.now, Now::Waiting | Now::Unreachable) {
             // A failure older than the stats window: say the window is clean
             // rather than a bare "no loss" next to "last failure 20m ago".
-            let mut record = if self.lost == 0 && self.last.is_some_and(|(e, _)| e == Event::Failure) {
-                "no loss in window".to_string()
-            } else if self.lost == 0 { "no loss".to_string() } else {
-                let pct = self.loss_pct.map(|p| format!(" ({})", fmt_loss(p))).unwrap_or_default();
-                format!("{} lost{}", fmt_count(self.lost), pct)
-            };
+            let mut record =
+                if self.lost == 0 && self.last.is_some_and(|(e, _)| e == Event::Failure) {
+                    "no loss in window".to_string()
+                } else if self.lost == 0 {
+                    "no loss".to_string()
+                } else {
+                    let pct = self
+                        .loss_pct
+                        .map(|p| format!(" ({})", fmt_loss(p)))
+                        .unwrap_or_default();
+                    format!("{} lost{}", fmt_count(self.lost), pct)
+                };
             if let Some((event, when)) = self.last {
-                let event = match event { Event::Failure => "failure", Event::Success => "success" };
+                let event = match event {
+                    Event::Failure => "failure",
+                    Event::Success => "success",
+                };
                 let when = match when {
                     When::JustNow => "just now".to_string(),
                     When::Ago(a) => format!("{} ago", format_elapsed(a)),
@@ -387,24 +469,50 @@ impl StatusSummary {
         // Coverage only on a plain "ok": it's the reassuring "watched this long, no
         // trouble". Anywhere else the earlier slots are the news, and it's clutter.
         if self.now == Now::Ok && self.last.is_none() && self.show_sent {
-            parts.push(format!("{} sent over {}", fmt_count(self.sent), format_elapsed(self.watched_secs)));
+            parts.push(format!(
+                "{} sent over {}",
+                fmt_count(self.sent),
+                format_elapsed(self.watched_secs)
+            ));
         }
         parts
     }
 }
 
 /// Plain-text probe-status summary, segments joined with `status_sep`.
-pub fn probe_status_text(state: &TargetState, now: Instant, interval_ms: u64, window: bool, ascii: bool) -> String {
-    StatusSummary::from_state(state, now, interval_ms, window).parts().join(status_sep(ascii))
+pub fn probe_status_text(
+    state: &TargetState,
+    now: Instant,
+    interval_ms: u64,
+    window: bool,
+    ascii: bool,
+) -> String {
+    StatusSummary::from_state(state, now, interval_ms, window)
+        .parts()
+        .join(status_sep(ascii))
 }
 
 /// Probe-status summary as spans: segments in `style`, separators in the theme's
 /// dim `status_sep` color.
-pub fn probe_status_spans(state: &TargetState, now: Instant, interval_ms: u64, window: bool, ascii: bool, theme: &Theme, style: Style) -> Vec<Span<'static>> {
+pub fn probe_status_spans(
+    state: &TargetState,
+    now: Instant,
+    interval_ms: u64,
+    window: bool,
+    ascii: bool,
+    theme: &Theme,
+    style: Style,
+) -> Vec<Span<'static>> {
     let sep_style = Style::default().fg(theme.c(theme.status_sep));
     let mut spans = Vec::with_capacity(5);
-    for (i, part) in StatusSummary::from_state(state, now, interval_ms, window).parts().into_iter().enumerate() {
-        if i > 0 { spans.push(Span::styled(status_sep(ascii), sep_style)); }
+    for (i, part) in StatusSummary::from_state(state, now, interval_ms, window)
+        .parts()
+        .into_iter()
+        .enumerate()
+    {
+        if i > 0 {
+            spans.push(Span::styled(status_sep(ascii), sep_style));
+        }
         spans.push(Span::styled(part, style));
     }
     spans
@@ -470,10 +578,10 @@ mod tests {
 
     #[test]
     fn settle_scales_with_interval_but_floors_at_ten_seconds() {
-        assert_eq!(settle_secs(1_000), 10.0);   // 1s interval: 2s < 10s floor
-        assert_eq!(settle_secs(3_000), 10.0);   // 3s interval: 6s < 10s floor
-        assert_eq!(settle_secs(8_000), 16.0);   // 8s interval: 16s > floor
-        assert_eq!(settle_secs(30_000), 60.0);  // 30s interval: 60s > floor
+        assert_eq!(settle_secs(1_000), 10.0); // 1s interval: 2s < 10s floor
+        assert_eq!(settle_secs(3_000), 10.0); // 3s interval: 6s < 10s floor
+        assert_eq!(settle_secs(8_000), 16.0); // 8s interval: 16s > floor
+        assert_eq!(settle_secs(30_000), 60.0); // 30s interval: 60s > floor
     }
 
     // --- scenarios ---
@@ -513,40 +621,70 @@ mod tests {
             s.warn_rtt = self.warn_rtt;
             for (seq, c) in self.probes.chars().enumerate() {
                 s.record_sent(seq);
-                let rtt = match c { '.' => 10.0, 'm' => 30.0, 's' => 250.0, 'a' => 5.0, 'b' => 25.0, _ => 0.0 };
+                let rtt = match c {
+                    '.' => 10.0,
+                    'm' => 30.0,
+                    's' => 250.0,
+                    'a' => 5.0,
+                    'b' => 25.0,
+                    _ => 0.0,
+                };
                 match c {
                     'x' => s.record_result(seq, Err(()), 0, false),
                     '?' => {}
                     _ => s.record_result(seq, Ok(rtt), 0, false),
                 }
             }
-            if self.timed { return self.place_by_position(s); }
+            if self.timed {
+                return self.place_by_position(s);
+            }
             let t0 = s.first_sent_at.unwrap();
             let now = t0 + Duration::from_secs_f64(self.watched);
-            if s.last_up.is_some() { s.last_up = Some(now - Duration::from_secs_f64(self.up_ago)); }
+            if s.last_up.is_some() {
+                s.last_up = Some(now - Duration::from_secs_f64(self.up_ago));
+            }
             // Replies were recorded all at once at the start; move them to end at
             // the last reply, as a real run would have them (the grades judge
             // only the last few minutes).
             if let (Some(&(last, _)), Some(up)) = (s.window.last(), s.last_up) {
                 let shift = up.saturating_duration_since(last);
-                for e in s.window.iter_mut() { e.0 += shift; }
-                for e in s.jitter_window.iter_mut() { e.0 += shift; }
+                for e in s.window.iter_mut() {
+                    e.0 += shift;
+                }
+                for e in s.jitter_window.iter_mut() {
+                    e.0 += shift;
+                }
             }
-            if s.last_drop_at.is_some() { s.last_drop_at = Some(now - Duration::from_secs_f64(self.drop_ago)); }
+            if s.last_drop_at.is_some() {
+                s.last_drop_at = Some(now - Duration::from_secs_f64(self.drop_ago));
+            }
             // Drop streaks, most recent first, `drop_spacing` apart, pruned to the
             // window the way record_result does.
-            let streaks: Vec<usize> = self.probes.split(|c| c != 'x').filter(|r| !r.is_empty()).map(str::len).rev().collect();
+            let streaks: Vec<usize> = self
+                .probes
+                .split(|c| c != 'x')
+                .filter(|r| !r.is_empty())
+                .map(str::len)
+                .rev()
+                .collect();
             let at = |a: f64| now - Duration::from_secs_f64(a);
-            let in_window: Vec<(f64, usize)> = streaks.iter().enumerate()
+            let in_window: Vec<(f64, usize)> = streaks
+                .iter()
+                .enumerate()
                 .map(|(i, &n)| (self.drop_ago + i as f64 * self.drop_spacing, n))
                 .filter(|&(a, _)| a < self.window_secs)
                 .collect();
-            s.win_drop_times = in_window.iter().flat_map(|&(a, n)| std::iter::repeat_n(at(a), n)).collect();
+            s.win_drop_times = in_window
+                .iter()
+                .flat_map(|&(a, n)| std::iter::repeat_n(at(a), n))
+                .collect();
             s.win_drops = s.win_drop_times.len() as u32;
             s.win_drop_event_times = in_window.iter().map(|&(a, _)| at(a)).collect();
-            s.win_outage_times = in_window.iter()
+            s.win_outage_times = in_window
+                .iter()
                 .filter(|&&(_, n)| n as u32 >= crate::constants::GRADE_OUTAGE_MIN_DROPS)
-                .map(|&(a, _)| at(a)).collect();
+                .map(|&(a, _)| at(a))
+                .collect();
             let mut rtts: Vec<f64> = s.window.iter().map(|&(_, v)| v).collect();
             rtts.sort_by(|a, b| a.partial_cmp(b).unwrap());
             if !rtts.is_empty() {
@@ -567,17 +705,37 @@ mod tests {
             let at = |i: usize| now - Duration::from_secs_f64(age(i));
             let in_win = |i: usize| age(i) < self.window_secs;
             s.first_sent_at = Some(at(0));
-            s.last_up = (0..n).rev().find(|&i| !matches!(chars[i], 'x' | '?')).map(at);
+            s.last_up = (0..n)
+                .rev()
+                .find(|&i| !matches!(chars[i], 'x' | '?'))
+                .map(at);
             s.last_drop_at = (0..n).rev().find(|&i| chars[i] == 'x').map(at);
             let replies: Vec<usize> = (0..n).filter(|&i| !matches!(chars[i], 'x' | '?')).collect();
-            s.window = replies.iter().zip(s.window.iter()).filter(|&(&i, _)| in_win(i)).map(|(&i, &(_, v))| (at(i), v)).collect();
+            s.window = replies
+                .iter()
+                .zip(s.window.iter())
+                .filter(|&(&i, _)| in_win(i))
+                .map(|(&i, &(_, v))| (at(i), v))
+                .collect();
             let drops: Vec<usize> = (0..n).filter(|&i| chars[i] == 'x' && in_win(i)).collect();
             s.win_drop_times = drops.iter().map(|&i| at(i)).collect();
             s.win_drops = drops.len() as u32;
-            let streak_pos = |i: usize, k: usize| i >= k && (0..k).all(|j| chars[i - j - 1] == 'x') && (i == k || chars[i - k - 1] != 'x');
-            s.win_drop_event_times = drops.iter().filter(|&&i| streak_pos(i, 0)).map(|&i| at(i)).collect();
+            let streak_pos = |i: usize, k: usize| {
+                i >= k
+                    && (0..k).all(|j| chars[i - j - 1] == 'x')
+                    && (i == k || chars[i - k - 1] != 'x')
+            };
+            s.win_drop_event_times = drops
+                .iter()
+                .filter(|&&i| streak_pos(i, 0))
+                .map(|&i| at(i))
+                .collect();
             let k = crate::constants::GRADE_OUTAGE_MIN_DROPS as usize - 1;
-            s.win_outage_times = drops.iter().filter(|&&i| streak_pos(i, k)).map(|&i| at(i)).collect();
+            s.win_outage_times = drops
+                .iter()
+                .filter(|&&i| streak_pos(i, k))
+                .map(|&i| at(i))
+                .collect();
             let mut rtts: Vec<f64> = s.window.iter().map(|&(_, v)| v).collect();
             rtts.sort_by(|a, b| a.partial_cmp(b).unwrap());
             if !rtts.is_empty() {
@@ -587,12 +745,42 @@ mod tests {
             s.regrade_at(now);
             (s, now)
         }
-        fn timed(self) -> Self { Scenario { timed: true, ..self } }
-        fn spaced(self, drop_spacing: f64) -> Self { Scenario { drop_spacing, ..self } }
-        fn window(self, window_secs: f64) -> Self { Scenario { window_secs, ..self } }
-        fn interval(self, interval_ms: u64) -> Self { Scenario { interval_ms, ..self } }
-        fn warn(self, ms: f64) -> Self { Scenario { warn_rtt: Some(ms), ..self } }
-        fn baseline(self, ms: f64) -> Self { Scenario { baseline: Some(ms), ..self } }
+        fn timed(self) -> Self {
+            Scenario {
+                timed: true,
+                ..self
+            }
+        }
+        fn spaced(self, drop_spacing: f64) -> Self {
+            Scenario {
+                drop_spacing,
+                ..self
+            }
+        }
+        fn window(self, window_secs: f64) -> Self {
+            Scenario {
+                window_secs,
+                ..self
+            }
+        }
+        fn interval(self, interval_ms: u64) -> Self {
+            Scenario {
+                interval_ms,
+                ..self
+            }
+        }
+        fn warn(self, ms: f64) -> Self {
+            Scenario {
+                warn_rtt: Some(ms),
+                ..self
+            }
+        }
+        fn baseline(self, ms: f64) -> Self {
+            Scenario {
+                baseline: Some(ms),
+                ..self
+            }
+        }
         fn summary(&self) -> StatusSummary {
             let (s, now) = self.build();
             StatusSummary::from_state(&s, now, self.interval_ms, true)
@@ -603,15 +791,36 @@ mod tests {
         }
     }
 
-    fn sc(name: &'static str, probes: impl Into<String>, watched: f64, up_ago: f64, drop_ago: f64) -> Scenario {
-        Scenario { name, probes: probes.into(), watched, up_ago, drop_ago, drop_spacing: 1.0, warn_rtt: None, baseline: None, timed: false, window_secs: 300.0, interval_ms: 1_000 }
+    fn sc(
+        name: &'static str,
+        probes: impl Into<String>,
+        watched: f64,
+        up_ago: f64,
+        drop_ago: f64,
+    ) -> Scenario {
+        Scenario {
+            name,
+            probes: probes.into(),
+            watched,
+            up_ago,
+            drop_ago,
+            drop_spacing: 1.0,
+            warn_rtt: None,
+            baseline: None,
+            timed: false,
+            window_secs: 300.0,
+            interval_ms: 1_000,
+        }
     }
 
     /// `n` repeats of a probe char, e.g. `rep('.', 39)`.
-    fn rep(c: char, n: usize) -> String { std::iter::repeat_n(c, n).collect() }
+    fn rep(c: char, n: usize) -> String {
+        std::iter::repeat_n(c, n).collect()
+    }
 
     /// Every distinct case the line can be in. Add a row here for each new case
     /// you want pinned; the snapshot shows them all side by side.
+    #[expect(clippy::too_many_lines)]
     fn scenarios() -> Vec<Scenario> {
         vec![
             sc("first probe in flight", "?", 0.4, 0.0, 0.0),
@@ -619,24 +828,76 @@ mod tests {
             sc("first probe timed out", "x", 1.2, 0.0, 1.2),
             sc("never replied", "xxxxx", 5.0, 0.0, 0.0),
             sc("never replied, 12 lost", rep('x', 12), 12.0, 0.0, 0.0),
-            sc("down the whole window", ".".to_string() + &rep('x', 20), 0.0, 0.0, 0.0).timed().window(15.0),
+            sc(
+                "down the whole window",
+                ".".to_string() + &rep('x', 20),
+                0.0,
+                0.0,
+                0.0,
+            )
+            .timed()
+            .window(15.0),
             sc("first reply", ".", 0.5, 0.0, 0.0),
             sc("healthy", "..", 135.0, 1.0, 0.0),
-            sc("healthy, long run", rep('.', 1_500), 86_400.0 * 2.0 + 3_600.0 * 5.0, 1.0, 0.0),
+            sc(
+                "healthy, long run",
+                rep('.', 1_500),
+                86_400.0 * 2.0 + 3_600.0 * 5.0,
+                1.0,
+                0.0,
+            ),
             sc("healthy, 2s interval (count shown)", "..", 135.0, 1.0, 0.0).interval(2_000),
             sc("one drop, unsettled, back up", "x.", 2.0, 1.0, 1.0),
             sc("one drop, settled", "x.", 31.0, 1.0, 30.0),
             sc("two drops, last 45s ago (flaky)", ".x.x.", 120.0, 1.0, 45.0).spaced(30.0),
-            sc("two drops 10m apart (1 in window)", ".x.x.", 900.0, 1.0, 45.0).spaced(600.0),
+            sc(
+                "two drops 10m apart (1 in window)",
+                ".x.x.",
+                900.0,
+                1.0,
+                45.0,
+            )
+            .spaced(600.0),
             sc("flaky, many drops", ".x.x.x.x.x.", 120.0, 1.0, 5.0).spaced(20.0),
-            sc("loss 2.5%", "x".to_string() + &rep('.', 39), 40.0, 1.0, 39.0),
-            sc("loss 0.5% (hidden)", "x".to_string() + &rep('.', 199), 200.0, 1.0, 199.0),
+            sc(
+                "loss 2.5%",
+                "x".to_string() + &rep('.', 39),
+                40.0,
+                1.0,
+                39.0,
+            ),
+            sc(
+                "loss 0.5% (hidden)",
+                "x".to_string() + &rep('.', 199),
+                200.0,
+                1.0,
+                199.0,
+            ),
             sc("just went down (unsettled)", ".x", 2.0, 1.0, 0.0),
             sc("down 30s", ".xxx", 34.0, 30.0, 0.0),
-            sc("down, mostly lost (98%)", ".".to_string() + &rep('x', 39), 40.0, 39.0, 0.0),
-            sc("down, 99.5% lost (pct hidden)", ".".to_string() + &rep('x', 199), 200.0, 199.0, 0.0),
+            sc(
+                "down, mostly lost (98%)",
+                ".".to_string() + &rep('x', 39),
+                40.0,
+                39.0,
+                0.0,
+            ),
+            sc(
+                "down, 99.5% lost (pct hidden)",
+                ".".to_string() + &rep('x', 199),
+                200.0,
+                199.0,
+                0.0,
+            ),
             sc("down again after recovering", ".x.xxx", 60.0, 20.0, 0.0),
-            sc("slow poller, drop 40s ago (unsettled)", "x.", 60.0, 1.0, 40.0).interval(30_000),
+            sc(
+                "slow poller, drop 40s ago (unsettled)",
+                "x.",
+                60.0,
+                1.0,
+                40.0,
+            )
+            .interval(30_000),
             sc("slow poller, drop 90s ago", "x.", 120.0, 1.0, 90.0).interval(30_000),
             sc("slow poller, drop 20m ago", "x.", 1_500.0, 1.0, 1_200.0).interval(30_000),
             sc("recovering, 4m 59s since failure", "x.", 400.0, 1.0, 299.0),
@@ -644,32 +905,158 @@ mod tests {
             sc("short --window 10s, drop 30s ago", "x.", 60.0, 1.0, 30.0).window(10.0),
             sc("ok now, 59m since failure", ".x.", 7_200.0, 1.0, 3_599.0),
             sc("all clear, 1h since failure", ".x.", 7_200.0, 1.0, 3_600.0),
-            sc("all clear, days later", ".x.", 86_400.0 * 5.0, 1.0, 86_400.0 * 4.0),
+            sc(
+                "all clear, days later",
+                ".x.",
+                86_400.0 * 5.0,
+                1.0,
+                86_400.0 * 4.0,
+            ),
             // loss grades (need 20+ resolved probes in the window)
-            sc("loss 4.9% (just under lossy)", rep('.', 82) + &"..x.".repeat(5), 110.0, 1.0, 1.0).spaced(4.0),
-            sc("loss 5.1% (lossy)", rep('.', 78) + &"..x.".repeat(5), 110.0, 1.0, 1.0).spaced(4.0),
-            sc("lossy, fallen to 4% (hysteresis holds)", rep('.', 80) + &"...x".repeat(6) + &rep('.', 46), 160.0, 1.0, 47.0).spaced(4.0),
-            sc("lossy, fallen to 2.9% (released)", rep('.', 80) + &"...x".repeat(6) + &rep('.', 103), 200.0, 1.0, 104.0).spaced(4.0),
+            sc(
+                "loss 4.9% (just under lossy)",
+                rep('.', 82) + &"..x.".repeat(5),
+                110.0,
+                1.0,
+                1.0,
+            )
+            .spaced(4.0),
+            sc(
+                "loss 5.1% (lossy)",
+                rep('.', 78) + &"..x.".repeat(5),
+                110.0,
+                1.0,
+                1.0,
+            )
+            .spaced(4.0),
+            sc(
+                "lossy, fallen to 4% (hysteresis holds)",
+                rep('.', 80) + &"...x".repeat(6) + &rep('.', 46),
+                160.0,
+                1.0,
+                47.0,
+            )
+            .spaced(4.0),
+            sc(
+                "lossy, fallen to 2.9% (released)",
+                rep('.', 80) + &"...x".repeat(6) + &rep('.', 103),
+                200.0,
+                1.0,
+                104.0,
+            )
+            .spaced(4.0),
             sc("struggling, 1 in 3 lost", ".x.".repeat(10), 30.0, 1.0, 1.0).spaced(3.0),
             // drop patterns
             sc("one outage, recovered", ".....xxx.....", 60.0, 1.0, 20.0),
-            sc("flapping, two outages", "....xxx....xxx....", 120.0, 1.0, 20.0).spaced(40.0),
+            sc(
+                "flapping, two outages",
+                "....xxx....xxx....",
+                120.0,
+                1.0,
+                20.0,
+            )
+            .spaced(40.0),
             // quality words
-            sc("slow (median over --warn-rtt 20ms)", rep('m', 20), 20.0, 1.0, 0.0).warn(20.0),
-            sc("degraded (3x its own baseline)", rep('m', 40), 60.0, 1.0, 0.0).baseline(10.0),
+            sc(
+                "slow (median over --warn-rtt 20ms)",
+                rep('m', 20),
+                20.0,
+                1.0,
+                0.0,
+            )
+            .warn(20.0),
+            sc(
+                "degraded (3x its own baseline)",
+                rep('m', 40),
+                60.0,
+                1.0,
+                0.0,
+            )
+            .baseline(10.0),
             sc("jittery", "ab".repeat(15), 30.0, 1.0, 0.0),
             sc("spiky", (rep('.', 24) + "s").repeat(4), 100.0, 1.0, 0.0),
-            sc("recovering, jittery", "ab".repeat(15) + "x" + &"ab".repeat(3), 40.0, 1.0, 12.0),
+            sc(
+                "recovering, jittery",
+                "ab".repeat(15) + "x" + &"ab".repeat(3),
+                40.0,
+                1.0,
+                12.0,
+            ),
             // trends (timed: one probe per second, ending now; the last 60s vs the rest)
-            sc("lossy, worsening", rep('.', 240) + &".x.".repeat(20), 0.0, 0.0, 0.0).timed(),
-            sc("lossy, improving", ".........x".repeat(20) + &rep('.', 100), 0.0, 0.0, 0.0).timed(),
-            sc("lossy, steady (no trend word)", ".......x.......".repeat(20), 0.0, 0.0, 0.0).timed(),
-            sc("struggling, worsening", "....x".repeat(48) + &"x.".repeat(30), 0.0, 0.0, 0.0).timed(),
-            sc("degraded, worsening", rep('m', 240) + &rep('s', 60), 0.0, 0.0, 0.0).timed().baseline(10.0),
-            sc("degraded, improving", rep('s', 240) + &rep('m', 60), 0.0, 0.0, 0.0).timed().baseline(10.0),
-            sc("latency rising, but not degraded (no word)", rep('.', 240) + &rep('m', 60), 0.0, 0.0, 0.0).timed(),
-            sc("loss rising, but only recovering (no word)", rep('.', 290) + "x" + &rep('.', 9), 0.0, 0.0, 0.0).timed(),
-            sc("flaky hides quality", "ab".repeat(30) + "x" + &"ab".repeat(5) + "x" + &"ab".repeat(5), 90.0, 1.0, 10.0).spaced(10.0),
+            sc(
+                "lossy, worsening",
+                rep('.', 240) + &".x.".repeat(20),
+                0.0,
+                0.0,
+                0.0,
+            )
+            .timed(),
+            sc(
+                "lossy, improving",
+                ".........x".repeat(20) + &rep('.', 100),
+                0.0,
+                0.0,
+                0.0,
+            )
+            .timed(),
+            sc(
+                "lossy, steady (no trend word)",
+                ".......x.......".repeat(20),
+                0.0,
+                0.0,
+                0.0,
+            )
+            .timed(),
+            sc(
+                "struggling, worsening",
+                "....x".repeat(48) + &"x.".repeat(30),
+                0.0,
+                0.0,
+                0.0,
+            )
+            .timed(),
+            sc(
+                "degraded, worsening",
+                rep('m', 240) + &rep('s', 60),
+                0.0,
+                0.0,
+                0.0,
+            )
+            .timed()
+            .baseline(10.0),
+            sc(
+                "degraded, improving",
+                rep('s', 240) + &rep('m', 60),
+                0.0,
+                0.0,
+                0.0,
+            )
+            .timed()
+            .baseline(10.0),
+            sc(
+                "latency rising, but not degraded (no word)",
+                rep('.', 240) + &rep('m', 60),
+                0.0,
+                0.0,
+                0.0,
+            )
+            .timed(),
+            sc(
+                "loss rising, but only recovering (no word)",
+                rep('.', 290) + "x" + &rep('.', 9),
+                0.0,
+                0.0,
+                0.0,
+            )
+            .timed(),
+            sc(
+                "flaky hides quality",
+                "ab".repeat(30) + "x" + &"ab".repeat(5) + "x" + &"ab".repeat(5),
+                90.0,
+                1.0,
+                10.0,
+            )
+            .spaced(10.0),
         ]
     }
 
@@ -678,8 +1065,10 @@ mod tests {
     /// review the result with `git diff`.
     #[test]
     fn status_text_snapshot() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/snapshots/status_text.txt");
-        let actual: String = scenarios().iter()
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/ui/snapshots/status_text.txt");
+        let actual: String = scenarios()
+            .iter()
             .map(|s| format!("{:<46} | {}\n", s.name, s.text()))
             .collect();
         if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
@@ -688,7 +1077,9 @@ mod tests {
             return;
         }
         // Ignore CRs: git on Windows may check the file out with CRLF line endings.
-        let expected = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+        let expected = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         assert!(expected == actual,
             "status text snapshot differs; rerun with UPDATE_SNAPSHOTS=1 and review `git diff {}`\n--- expected\n{expected}--- actual\n{actual}",
             path.display());
@@ -697,7 +1088,11 @@ mod tests {
     // --- decisions (independent of wording) ---
 
     fn find(name: &str) -> StatusSummary {
-        scenarios().into_iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no scenario {name:?}")).summary()
+        scenarios()
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("no scenario {name:?}"))
+            .summary()
     }
 
     #[test]
@@ -709,19 +1104,45 @@ mod tests {
         assert_eq!(find("one drop, unsettled, back up").now, Now::Recovering);
         assert_eq!(find("two drops, last 45s ago (flaky)").now, Now::Flaky);
         assert_eq!(find("flaky, many drops").now, Now::Flaky);
-        assert_eq!(find("two drops 10m apart (1 in window)").now, Now::Recovering, "only one is in the 5m window");
-        assert_eq!(find("recovering, 4m 59s since failure").now, Now::Recovering);
-        assert_eq!(find("ok now, 5m since failure").now, Now::OkNow, "out of the stats window");
-        assert_eq!(find("short --window 10s, drop 30s ago").now, Now::OkNow, "window follows --window");
+        assert_eq!(
+            find("two drops 10m apart (1 in window)").now,
+            Now::Recovering,
+            "only one is in the 5m window"
+        );
+        assert_eq!(
+            find("recovering, 4m 59s since failure").now,
+            Now::Recovering
+        );
+        assert_eq!(
+            find("ok now, 5m since failure").now,
+            Now::OkNow,
+            "out of the stats window"
+        );
+        assert_eq!(
+            find("short --window 10s, drop 30s ago").now,
+            Now::OkNow,
+            "window follows --window"
+        );
         assert_eq!(find("slow poller, drop 20m ago").now, Now::OkNow);
         assert_eq!(find("ok now, 59m since failure").now, Now::OkNow);
-        assert_eq!(find("all clear, 1h since failure").now, Now::Ok, "an old enough failure isn't news");
+        assert_eq!(
+            find("all clear, 1h since failure").now,
+            Now::Ok,
+            "an old enough failure isn't news"
+        );
         assert_eq!(find("loss 4.9% (just under lossy)").now, Now::Flaky);
         assert_eq!(find("loss 5.1% (lossy)").now, Now::Lossy);
-        assert_eq!(find("lossy, fallen to 4% (hysteresis holds)").now, Now::Lossy);
+        assert_eq!(
+            find("lossy, fallen to 4% (hysteresis holds)").now,
+            Now::Lossy
+        );
         assert_eq!(find("lossy, fallen to 2.9% (released)").now, Now::Flaky);
         assert_eq!(find("struggling, 1 in 3 lost").now, Now::Struggling);
-        assert_eq!(find("one outage, recovered").now, Now::Recovering, "an outage is one event, not flaky");
+        assert_eq!(
+            find("one outage, recovered").now,
+            Now::Recovering,
+            "an outage is one event, not flaky"
+        );
         assert_eq!(find("flapping, two outages").now, Now::Flapping);
         // Down shows at once, agreeing with the badge.
         assert_eq!(find("just went down (unsettled)").now, Now::Down);
@@ -731,8 +1152,14 @@ mod tests {
     #[test]
     fn quality_word_only_after_ok_ok_now_or_recovering() {
         assert_eq!(find("healthy").quality, None);
-        assert_eq!(find("slow (median over --warn-rtt 20ms)").quality, Some(Quality::Slow));
-        assert_eq!(find("degraded (3x its own baseline)").quality, Some(Quality::Degraded));
+        assert_eq!(
+            find("slow (median over --warn-rtt 20ms)").quality,
+            Some(Quality::Slow)
+        );
+        assert_eq!(
+            find("degraded (3x its own baseline)").quality,
+            Some(Quality::Degraded)
+        );
         assert_eq!(find("jittery").quality, Some(Quality::Jittery));
         assert_eq!(find("spiky").quality, Some(Quality::Spiky));
         assert_eq!(find("recovering, jittery").quality, Some(Quality::Jittery));
@@ -750,35 +1177,77 @@ mod tests {
         for sc in scenarios() {
             let sum = sc.summary();
             if sum.trend.is_some() {
-                assert!(matches!(sum.now, Now::Flapping | Now::Struggling | Now::Lossy) || sum.quality == Some(Quality::Degraded),
-                    "{}: trend word on {:?}/{:?}", sc.name, sum.now, sum.quality);
+                assert!(
+                    matches!(sum.now, Now::Flapping | Now::Struggling | Now::Lossy)
+                        || sum.quality == Some(Quality::Degraded),
+                    "{}: trend word on {:?}/{:?}",
+                    sc.name,
+                    sum.now,
+                    sum.quality
+                );
             }
         }
     }
 
     #[test]
     fn trends_stand_alone_where_the_line_hides_them() {
-        let (s, _) = scenarios().into_iter().find(|s| s.name == "latency rising, but not degraded (no word)").unwrap().build();
+        let (s, _) = scenarios()
+            .into_iter()
+            .find(|s| s.name == "latency rising, but not degraded (no word)")
+            .unwrap()
+            .build();
         assert_eq!(probe_latency_trend(&s), Some(Trend::Worsening));
         assert_eq!(Trend::Worsening.word(), "worsening");
     }
 
     #[test]
     fn quality_cell_distinguishes_no_data_good_and_words() {
-        let cell = |name: &str| { let (s, _) = scenarios().into_iter().find(|s| s.name == name).unwrap().build(); probe_quality_cell(&s) };
-        assert_eq!(cell("healthy"), QualityCell::NoData, "2 replies is too few to judge");
-        assert_eq!(cell("never replied"), QualityCell::NoData, "5 lost is too few to call it");
+        let cell = |name: &str| {
+            let (s, _) = scenarios()
+                .into_iter()
+                .find(|s| s.name == name)
+                .unwrap()
+                .build();
+            probe_quality_cell(&s)
+        };
+        assert_eq!(
+            cell("healthy"),
+            QualityCell::NoData,
+            "2 replies is too few to judge"
+        );
+        assert_eq!(
+            cell("never replied"),
+            QualityCell::NoData,
+            "5 lost is too few to call it"
+        );
         assert_eq!(cell("never replied, 12 lost"), QualityCell::NoReply);
-        assert_eq!(cell("down the whole window"), QualityCell::NoReply, "replied once, but not in the window");
+        assert_eq!(
+            cell("down the whole window"),
+            QualityCell::NoReply,
+            "replied once, but not in the window"
+        );
         assert_eq!(QualityCell::NoReply.text(false), "no reply");
         assert_eq!(cell("healthy, long run"), QualityCell::Good);
         assert_eq!(cell("jittery"), QualityCell::Word(Quality::Jittery, None));
-        assert_eq!(cell("degraded, worsening"), QualityCell::Word(Quality::Degraded, Some(Trend::Worsening)));
-        assert_eq!(cell("flaky hides quality"), QualityCell::Word(Quality::Jittery, None), "independent of the verdict");
+        assert_eq!(
+            cell("degraded, worsening"),
+            QualityCell::Word(Quality::Degraded, Some(Trend::Worsening))
+        );
+        assert_eq!(
+            cell("flaky hides quality"),
+            QualityCell::Word(Quality::Jittery, None),
+            "independent of the verdict"
+        );
         assert_eq!(QualityCell::NoData.text(false), "~");
         assert_eq!(QualityCell::Good.text(false), "good");
-        assert_eq!(QualityCell::Word(Quality::Degraded, Some(Trend::Worsening)).text(false), "degraded\u{2197}");
-        assert_eq!(QualityCell::Word(Quality::Degraded, Some(Trend::Worsening)).text(true), "degraded^");
+        assert_eq!(
+            QualityCell::Word(Quality::Degraded, Some(Trend::Worsening)).text(false),
+            "degraded\u{2197}"
+        );
+        assert_eq!(
+            QualityCell::Word(Quality::Degraded, Some(Trend::Worsening)).text(true),
+            "degraded^"
+        );
     }
 
     #[test]
@@ -787,10 +1256,16 @@ mod tests {
         for sc in scenarios() {
             let (s, now) = sc.build();
             let line = StatusSummary::from_state(&s, now, sc.interval_ms, true).quality;
-            if line.is_some() { assert_eq!(probe_quality(&s), line, "{}", sc.name); }
+            if line.is_some() {
+                assert_eq!(probe_quality(&s), line, "{}", sc.name);
+            }
         }
         // ...and still available where the line hides it.
-        let (s, _) = scenarios().into_iter().find(|s| s.name == "flaky hides quality").unwrap().build();
+        let (s, _) = scenarios()
+            .into_iter()
+            .find(|s| s.name == "flaky hides quality")
+            .unwrap()
+            .build();
         assert_eq!(probe_quality(&s), Some(Quality::Jittery));
         assert_eq!(Quality::Jittery.word(), "jittery");
     }
@@ -800,19 +1275,42 @@ mod tests {
         use Event::*;
         assert_eq!(find("several in flight").last, None);
         assert_eq!(find("never replied").last, None);
-        assert_eq!(find("healthy").last, None, "ok and never failed: nothing to report");
-        assert_eq!(find("one drop, unsettled, back up").last, Some((Failure, When::JustNow)));
-        assert_eq!(find("one drop, settled").last, Some((Failure, When::Ago(30.0))));
-        assert_eq!(find("slow poller, drop 40s ago (unsettled)").last, Some((Failure, When::JustNow)));
-        assert_eq!(find("slow poller, drop 90s ago").last, Some((Failure, When::Ago(90.0))));
-        assert_eq!(find("just went down (unsettled)").last, Some((Success, When::JustNow)));
+        assert_eq!(
+            find("healthy").last,
+            None,
+            "ok and never failed: nothing to report"
+        );
+        assert_eq!(
+            find("one drop, unsettled, back up").last,
+            Some((Failure, When::JustNow))
+        );
+        assert_eq!(
+            find("one drop, settled").last,
+            Some((Failure, When::Ago(30.0)))
+        );
+        assert_eq!(
+            find("slow poller, drop 40s ago (unsettled)").last,
+            Some((Failure, When::JustNow))
+        );
+        assert_eq!(
+            find("slow poller, drop 90s ago").last,
+            Some((Failure, When::Ago(90.0)))
+        );
+        assert_eq!(
+            find("just went down (unsettled)").last,
+            Some((Success, When::JustNow))
+        );
         assert_eq!(find("down 30s").last, Some((Success, When::Ago(30.0))));
     }
 
     #[test]
     fn counts_are_lifetime() {
         let s = find("down again after recovering");
-        assert_eq!((s.lost, s.sent), (4, 6), "lost counts the earlier, recovered drop too");
+        assert_eq!(
+            (s.lost, s.sent),
+            (4, 6),
+            "lost counts the earlier, recovered drop too"
+        );
     }
 
     #[test]
@@ -831,10 +1329,19 @@ mod tests {
         s.record_sent(0);
         s.record_result(0, Ok(10.0), 0, false);
         let now = s.first_sent_at.unwrap() + Duration::from_secs(135);
-        assert_eq!(probe_status_text(&s, now, 2_000, true, false), "ok \u{00b7} no loss \u{00b7} 1 sent over 2m 15s");
-        assert_eq!(probe_status_text(&s, now, 2_000, true, true), "ok - no loss - 1 sent over 2m 15s");
+        assert_eq!(
+            probe_status_text(&s, now, 2_000, true, false),
+            "ok \u{00b7} no loss \u{00b7} 1 sent over 2m 15s"
+        );
+        assert_eq!(
+            probe_status_text(&s, now, 2_000, true, true),
+            "ok - no loss - 1 sent over 2m 15s"
+        );
         // At a 1s interval the count would just restate the time, so it folds away.
-        assert_eq!(probe_status_text(&s, now, 1_000, true, false), "ok \u{00b7} no loss for 2m 15s");
+        assert_eq!(
+            probe_status_text(&s, now, 1_000, true, false),
+            "ok \u{00b7} no loss for 2m 15s"
+        );
     }
 
     #[test]
@@ -848,7 +1355,12 @@ mod tests {
         assert_eq!(spans.len(), 5);
         let sep = Style::default().fg(theme.c(theme.status_sep));
         for (i, sp) in spans.iter().enumerate() {
-            assert_eq!(sp.style, if i % 2 == 1 { sep } else { base }, "span {i}: {:?}", sp.content);
+            assert_eq!(
+                sp.style,
+                if i % 2 == 1 { sep } else { base },
+                "span {i}: {:?}",
+                sp.content
+            );
         }
     }
 }

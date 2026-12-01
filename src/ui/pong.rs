@@ -33,30 +33,30 @@
 //! consistently slower targets sink toward the bottom of the field.
 //! A fading trail shows recent trajectory.  Drops flash a red ×.
 
-use std::collections::VecDeque;
-use ratatui::{
-    Frame,
-    layout::{Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
-    widgets::Block,
-};
-use crate::state::TargetState;
 use super::ViewCtx;
 use super::{
     compute_no_data,
-    layout::{render_window_label, render_dialogs, draw_too_small},
+    layout::{draw_too_small, render_dialogs, render_window_label},
 };
+use crate::state::TargetState;
+use ratatui::{
+    layout::{Constraint, Direction, Layout},
+    style::{Color, Modifier, Style},
+    widgets::Block,
+    Frame,
+};
+use std::collections::VecDeque;
 
 // ── constants ─────────────────────────────────────────────────────────────────
 
-const TRAIL_LEN:     usize = 28;
-const BRICK_W:       u16   = 3;
-const MAX_TAIL_DIST: f64   = 120.0; // chars of path length rendered as tail
+const TRAIL_LEN: usize = 28;
+const BRICK_W: u16 = 3;
+const MAX_TAIL_DIST: f64 = 120.0; // chars of path length rendered as tail
 
 // At the reference RTT the brick completes one round trip in this many 200ms
 // ticks (= ~2.4 seconds).  Used as a fallback before the shared scale is known
 // (e.g. the very first frame, before any probe has landed).
-const REF_RTT_MS:     f64 = 50.0;
+const REF_RTT_MS: f64 = 50.0;
 const REF_PERIOD_TICKS: f64 = 120.0;
 
 // Once the shared scale (same value driving the RTT color gradient) is known,
@@ -67,8 +67,8 @@ const REF_PERIOD_TICKS: f64 = 120.0;
 const SCALE_REF_FRACTION: f64 = 0.5;
 
 // Clamp period so extreme RTTs still look good.
-const MIN_PERIOD_TICKS: f64 = 40.0;   // fastest: ~8 s
-const MAX_PERIOD_TICKS: f64 = 800.0;  // slowest: ~160 s
+const MIN_PERIOD_TICKS: f64 = 40.0; // fastest: ~8 s
+const MAX_PERIOD_TICKS: f64 = 800.0; // slowest: ~160 s
 
 // Bounce angle (rows-per-col ratio) at zero and maximum jitter.
 const MIN_VY_RATIO: f64 = 0.03; // stable target: nearly flat trajectory
@@ -84,14 +84,14 @@ const GRAVITY_STRENGTH: f64 = 0.003;
 /// Brightness of a tail position at `dist` chars behind the head.
 fn tail_brightness(dist: f64) -> f64 {
     match dist as u32 {
-        0..=2   => 1.00,
-        3..=8   => 0.80,
-        9..=18  => 0.55,
+        0..=2 => 1.00,
+        3..=8 => 0.80,
+        9..=18 => 0.55,
         19..=30 => 0.35,
         31..=42 => 0.22,
         43..=55 => 0.13,
         56..=70 => 0.07,
-        _       => 0.0,
+        _ => 0.0,
     }
 }
 
@@ -110,12 +110,19 @@ const FILL_TOP: [Option<&str>; 4] = [Some("⠿"), Some("⠛"), Some("⠉"), None
 /// Shared left margin: longest display-label width + 2 gap chars.
 /// All balls bounce off this column so their left edges stay aligned.
 pub fn pong_left_margin(states: &[TargetState]) -> u16 {
-    let max_len = states.iter().map(|s| {
-        let raw = s.label.as_str();
-        let name = if s.custom_label { raw }
-                   else { raw.split_once(" (").map_or(raw, |(h, _)| h) };
-        name.chars().count()
-    }).max().unwrap_or(0);
+    let max_len = states
+        .iter()
+        .map(|s| {
+            let raw = s.label.as_str();
+            let name = if s.custom_label {
+                raw
+            } else {
+                raw.split_once(" (").map_or(raw, |(h, _)| h)
+            };
+            name.chars().count()
+        })
+        .max()
+        .unwrap_or(0);
     (max_len + 2) as u16
 }
 
@@ -124,16 +131,21 @@ pub fn pong_left_margin(states: &[TargetState]) -> u16 {
 /// known (> 0) it replaces the fixed REF_RTT_MS reference so speed stays
 /// well-spread across whatever RTT range the current targets span.
 fn speed_from_rtt(rtt_ms: f64, lane_w: u16, shared_scale: f64) -> f64 {
-    let rtt       = rtt_ms.clamp(1.0, 5_000.0);
-    let reference = if shared_scale > 0.0 { shared_scale * SCALE_REF_FRACTION } else { REF_RTT_MS };
-    let period    = (REF_PERIOD_TICKS * rtt / reference)
-        .clamp(MIN_PERIOD_TICKS, MAX_PERIOD_TICKS);
+    let rtt = rtt_ms.clamp(1.0, 5_000.0);
+    let reference = if shared_scale > 0.0 {
+        shared_scale * SCALE_REF_FRACTION
+    } else {
+        REF_RTT_MS
+    };
+    let period = (REF_PERIOD_TICKS * rtt / reference).clamp(MIN_PERIOD_TICKS, MAX_PERIOD_TICKS);
     (lane_w as f64 * 2.0) / period
 }
 
 /// Normalize a value against a global max, as `worm`/`bubble` do for jitter.
 fn norm_against(value: f64, global_max: f64) -> f64 {
-    if global_max <= 0.0 { return 0.0; }
+    if global_max <= 0.0 {
+        return 0.0;
+    }
     (value / global_max).clamp(0.0, 1.0)
 }
 
@@ -141,68 +153,80 @@ fn norm_against(value: f64, global_max: f64) -> f64 {
 
 #[derive(Clone)]
 pub struct Ball {
-    pub x:            f64,  // current x position within play area [0, max_x]
-    pub y_frac:       f64,  // vertical position [0.0, 1.0]
-    vel_x:            f64,  // chars per tick, sign = direction
-    vy_sign:          f64,  // ±1.0 - flips on top/bottom bounce
-    vy_ratio:         f64,  // rows moved per col moved - tracks jitter, recomputed per probe
-    baseline_y_frac:  f64,  // gravity target row [0.0, 1.0] - tracks avg RTT relative to shared_scale
-    pub trail:        VecDeque<(f64, f64)>,
-    pub last_rtt:     f64,
-    pub drop_flash:   u8,
+    pub x: f64,           // current x position within play area [0, max_x]
+    pub y_frac: f64,      // vertical position [0.0, 1.0]
+    vel_x: f64,           // chars per tick, sign = direction
+    vy_sign: f64,         // ±1.0 - flips on top/bottom bounce
+    vy_ratio: f64,        // rows moved per col moved - tracks jitter, recomputed per probe
+    baseline_y_frac: f64, // gravity target row [0.0, 1.0] - tracks avg RTT relative to shared_scale
+    pub trail: VecDeque<(f64, f64)>,
+    pub last_rtt: f64,
+    pub drop_flash: u8,
     #[allow(dead_code)]
-    lcg:              u64,
+    lcg: u64,
 }
 
 impl Ball {
     fn new(lane_w: u16, seed: u64, left_margin: u16) -> Self {
         let mut lcg = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let max_x   = lane_w.saturating_sub(BRICK_W + left_margin) as f64;
+        let max_x = lane_w.saturating_sub(BRICK_W + left_margin) as f64;
         let start_x = (lcg >> 33) as f64 / u32::MAX as f64 * max_x;
         lcg = lcg.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let dir_x   = if (lcg >> 63) == 0 { 1.0f64 } else { -1.0f64 };
+        let dir_x = if (lcg >> 63) == 0 { 1.0f64 } else { -1.0f64 };
         lcg = lcg.wrapping_mul(6364136223846793005).wrapping_add(1);
         let start_y = (lcg >> 33) as f64 / u32::MAX as f64;
         lcg = lcg.wrapping_mul(6364136223846793005).wrapping_add(1);
         let vy_sign = if (lcg >> 63) == 0 { 1.0f64 } else { -1.0f64 };
         lcg = lcg.wrapping_mul(6364136223846793005).wrapping_add(1);
         // Initial angle, before any jitter data has arrived; overwritten on first probe.
-        let vy_ratio = MIN_VY_RATIO + (lcg >> 33) as f64 / u32::MAX as f64 * (MAX_VY_RATIO - MIN_VY_RATIO);
+        let vy_ratio =
+            MIN_VY_RATIO + (lcg >> 33) as f64 / u32::MAX as f64 * (MAX_VY_RATIO - MIN_VY_RATIO);
         Ball {
-            x:               start_x.clamp(0.0, max_x),
-            y_frac:          start_y,
-            vel_x:           dir_x * speed_from_rtt(REF_RTT_MS, lane_w, 0.0),
+            x: start_x.clamp(0.0, max_x),
+            y_frac: start_y,
+            vel_x: dir_x * speed_from_rtt(REF_RTT_MS, lane_w, 0.0),
             vy_sign,
             vy_ratio,
             baseline_y_frac: start_y,
-            trail:           VecDeque::new(),
-            last_rtt:        REF_RTT_MS,
-            drop_flash:      0,
+            trail: VecDeque::new(),
+            last_rtt: REF_RTT_MS,
+            drop_flash: 0,
             lcg,
         }
     }
 
     #[allow(dead_code)]
     fn lcg_next(&mut self) -> f64 {
-        self.lcg = self.lcg.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.lcg = self
+            .lcg
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (self.lcg >> 33) as f64 / u32::MAX as f64
     }
 }
 
 #[derive(Clone)]
 pub struct PongState {
-    pub balls:     Vec<Ball>,
+    pub balls: Vec<Ball>,
     pub n_targets: usize,
-    prev_sent:     Vec<u64>,
-    prev_drops:    Vec<u64>,
+    prev_sent: Vec<u64>,
+    prev_drops: Vec<u64>,
 }
 
 impl PongState {
     pub fn new(n_targets: usize, lane_w: u16, left_margin: u16) -> Self {
         PongState {
-            balls:      (0..n_targets).map(|i| Ball::new(lane_w, (i as u64 + 1).wrapping_mul(0xDEAD_BEEF_1337_CAFE), left_margin)).collect(),
+            balls: (0..n_targets)
+                .map(|i| {
+                    Ball::new(
+                        lane_w,
+                        (i as u64 + 1).wrapping_mul(0xDEAD_BEEF_1337_CAFE),
+                        left_margin,
+                    )
+                })
+                .collect(),
             n_targets,
-            prev_sent:  vec![0u64; n_targets],
+            prev_sent: vec![0u64; n_targets],
             prev_drops: vec![0u64; n_targets],
         }
     }
@@ -211,7 +235,15 @@ impl PongState {
     /// `shared_scale` is the RTT scale backing the color gradient (drives speed and the
     /// height baseline); `global_max_jitter` is the largest windowed jitter across all
     /// displayed targets (drives bounce angle), same as `worm`/`bubble` use it.
-    pub fn step(&mut self, states: &[TargetState], shared_scale: f64, global_max_jitter: f64, lane_w: u16, draw_h: u16, left_margin: u16) {
+    pub fn step(
+        &mut self,
+        states: &[TargetState],
+        shared_scale: f64,
+        global_max_jitter: f64,
+        lane_w: u16,
+        draw_h: u16,
+        left_margin: u16,
+    ) {
         let n = self.n_targets.min(states.len());
         let max_x = (lane_w.saturating_sub(BRICK_W + left_margin) as f64).max(0.0);
 
@@ -255,7 +287,11 @@ impl PongState {
 
                 // Baseline row tracks avg RTT relative to shared_scale - slower targets
                 // gravitate toward the bottom of the field over time.
-                let win_avg = if !state.window.is_empty() { state.win_avg() } else { state.avg_latency() };
+                let win_avg = if !state.window.is_empty() {
+                    state.win_avg()
+                } else {
+                    state.avg_latency()
+                };
                 ball.baseline_y_frac = norm_against(win_avg, shared_scale);
             }
 
@@ -263,7 +299,7 @@ impl PongState {
             // RTT baseline row, bounce off top/bottom ─────────────────────
             // vy_ratio is rows-per-col; scale by current x-speed and field height
             // so the visual angle stays fixed even as RTT changes vel_x.
-            let vy_wobble  = ball.vy_sign * ball.vy_ratio * ball.vel_x.abs() / draw_h.max(1) as f64;
+            let vy_wobble = ball.vy_sign * ball.vy_ratio * ball.vel_x.abs() / draw_h.max(1) as f64;
             let vy_gravity = (ball.baseline_y_frac - ball.y_frac) * GRAVITY_STRENGTH;
             ball.y_frac += vy_wobble + vy_gravity;
             if ball.y_frac >= 1.0 {
@@ -277,10 +313,10 @@ impl PongState {
             // ── advance x and bounce ───────────────────────────────────────
             ball.x += ball.vel_x;
             if ball.x >= max_x {
-                ball.x    = max_x - (ball.x - max_x).abs();
+                ball.x = max_x - (ball.x - max_x).abs();
                 ball.vel_x = -ball.vel_x.abs();
             } else if ball.x <= 0.0 {
-                ball.x    = ball.x.abs();
+                ball.x = ball.x.abs();
                 ball.vel_x = ball.vel_x.abs();
             }
 
@@ -290,7 +326,9 @@ impl PongState {
                 ball.trail.pop_front();
             }
 
-            if ball.drop_flash > 0 { ball.drop_flash -= 1; }
+            if ball.drop_flash > 0 {
+                ball.drop_flash -= 1;
+            }
         }
     }
 }
@@ -299,20 +337,38 @@ impl PongState {
 
 #[allow(clippy::too_many_arguments)]
 #[expect(clippy::too_many_lines)]
-pub fn draw_pong(
-    frame:             &mut Frame,
-    states:            &[TargetState],
-    pong:              &mut PongState,
-    ctx:   &ViewCtx,
-) {
-    let &ViewCtx { args, mode_labels, col_widths, shared_scale, log_fmt, tick, dialog, sort_order, sort_mode, sort_mode_changed, frozen, show_headers, show_col_keys, .. } = ctx;
+pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState, ctx: &ViewCtx) {
+    let &ViewCtx {
+        args,
+        mode_labels,
+        col_widths,
+        shared_scale,
+        log_fmt,
+        tick,
+        dialog,
+        sort_order,
+        sort_mode,
+        sort_mode_changed,
+        frozen,
+        show_headers,
+        show_col_keys,
+        ..
+    } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
     let col_keys = super::col_keys_visible("pong", show_col_keys, show_headers);
     let area = frame.area();
-    let n    = states.len() as u16;
+    let n = states.len() as u16;
 
     {
-        let (min_w, min_h) = super::min_size("pong", states.len(), show_col_keys, show_headers, col_widths, mode_labels, args.column_vis.mode);
+        let (min_w, min_h) = super::min_size(
+            "pong",
+            states.len(),
+            show_col_keys,
+            show_headers,
+            col_widths,
+            mode_labels,
+            args.column_vis.mode,
+        );
         if area.width < min_w || area.height < min_h {
             draw_too_small(frame, area.width, area.height, min_w, min_h, &args.theme);
             return;
@@ -335,7 +391,7 @@ pub fn draw_pong(
         .split(area);
 
     let col_keys_offset = if col_keys { 2usize } else { 0 };
-    let header_rows    = (n * rows_per_target) as usize;
+    let header_rows = (n * rows_per_target) as usize;
     let pong_chunk_idx = col_keys_offset + header_rows;
 
     frame.render_widget(
@@ -343,50 +399,80 @@ pub fn draw_pong(
         area,
     );
 
-    let col_key_areas = if col_keys { Some((chunks[0], chunks[1])) } else { None };
-    super::render_screensaver_headers(frame, states, ctx, &chunks[col_keys_offset..], true, col_key_areas);
+    let col_key_areas = if col_keys {
+        Some((chunks[0], chunks[1]))
+    } else {
+        None
+    };
+    super::render_screensaver_headers(
+        frame,
+        states,
+        ctx,
+        &chunks[col_keys_offset..],
+        true,
+        col_key_areas,
+    );
 
-    render_window_label(frame, area, states, args, sort_mode, sort_mode_changed, !super::dialogs::columns_hidden_by_headers("pong", show_headers));
+    render_window_label(
+        frame,
+        area,
+        states,
+        args,
+        sort_mode,
+        sort_mode_changed,
+        !super::dialogs::columns_hidden_by_headers("pong", show_headers),
+    );
 
     let pong_area = chunks[pong_chunk_idx];
-    let field_w   = pong_area.width;
-    let field_h   = pong_area.height;
+    let field_w = pong_area.width;
+    let field_h = pong_area.height;
 
-    if field_w == 0 || field_h == 0 { return; }
+    if field_w == 0 || field_h == 0 {
+        return;
+    }
 
     let n_targets = states.len();
-    if n_targets == 0 { return; }
+    if n_targets == 0 {
+        return;
+    }
 
     // Shared left margin: wide enough for the longest label across all targets.
     let left_margin = pong_left_margin(states);
 
     // All balls share one field - no lane subdivision.
-    let draw_h   = field_h;
+    let draw_h = field_h;
     let field_top = pong_area.y;
 
     let buf = frame.buffer_mut();
 
     for &slot in sort_order.iter() {
-        if slot >= n_targets { break; }
+        if slot >= n_targets {
+            break;
+        }
 
         let (tr, tg, tb) = args.theme.target_color(slot);
-        let ball         = &pong.balls[slot];
+        let ball = &pong.balls[slot];
 
         // ── label - tracks the ball's current y row ───────────────────────
         let raw_label = &states[slot].label;
         let label = if states[slot].custom_label {
             raw_label.as_str()
         } else {
-            raw_label.split_once(" (").map_or(raw_label.as_str(), |(host, _)| host)
+            raw_label
+                .split_once(" (")
+                .map_or(raw_label.as_str(), |(host, _)| host)
         };
         let label_row = (ball.y_frac * (draw_h as f64 - 1.0)).round() as u16;
-        let cy_label  = (field_top + label_row).min(field_top + draw_h.saturating_sub(1));
+        let cy_label = (field_top + label_row).min(field_top + draw_h.saturating_sub(1));
         let label_dim = 1.0f64;
         for (i, ch) in label.chars().enumerate() {
             let lx = pong_area.x + i as u16;
-            if lx >= pong_area.x + field_w { break; }
+            if lx >= pong_area.x + field_w {
+                break;
+            }
             let cell = &mut buf[(lx, cy_label)];
-            let mut s = String::new(); s.push(ch);
+            let mut s = String::new();
+            s.push(ch);
             cell.set_symbol(&s);
             cell.set_style(Style::default().fg(Color::Rgb(
                 (tr as f64 * label_dim) as u8,
@@ -407,38 +493,47 @@ pub fn draw_pong(
             }
 
             for seg in 0..n_trail - 1 {
-                if dist_from_head[seg] > MAX_TAIL_DIST { continue; }
+                if dist_from_head[seg] > MAX_TAIL_DIST {
+                    continue;
+                }
 
                 let (x0, y0) = trail_vec[seg];
                 let (x1, y1) = trail_vec[seg + 1];
-                let dx   = x1 - x0;
+                let dx = x1 - x0;
                 let slen = dx.abs();
-                if slen < 0.5 { continue; }
+                if slen < 0.5 {
+                    continue;
+                }
 
                 let n_steps = slen.ceil() as usize;
                 for step in 0..n_steps {
-                    let t    = step as f64 / slen;
+                    let t = step as f64 / slen;
                     let dist = dist_from_head[seg + 1] + (1.0 - t) * slen;
-                    if dist > MAX_TAIL_DIST { continue; }
+                    if dist > MAX_TAIL_DIST {
+                        continue;
+                    }
 
                     let brightness = tail_brightness(dist);
-                    if brightness == 0.0 { continue; }
+                    if brightness == 0.0 {
+                        continue;
+                    }
 
                     let ix = x0 + dx * t;
                     let iy = y0 + (y1 - y0) * t;
-                    let cx = pong_area.x + left_margin
+                    let cx = pong_area.x
+                        + left_margin
                         + (ix.round() as u16).min(field_w.saturating_sub(left_margin + 1));
 
                     // Sub-pixel row: floor gives the primary cell; frac selects which
                     // quarter of the cell the line is in (0=top, 3=bottom).
-                    let exact_row  = iy * (draw_h as f64 - 1.0);
-                    let row0       = exact_row.floor() as i32;
-                    let frac       = exact_row - row0 as f64;
+                    let exact_row = iy * (draw_h as f64 - 1.0);
+                    let row0 = exact_row.floor() as i32;
+                    let frac = exact_row - row0 as f64;
                     let fill_level = ((frac * 4.0) as usize).min(3);
 
                     // Primary cell: braille bar growing from the bottom.
                     if row0 >= 0 && (row0 as u16) < draw_h {
-                        let cy   = field_top + row0 as u16;
+                        let cy = field_top + row0 as u16;
                         let cell = &mut buf[(cx, cy)];
                         cell.set_symbol(FILL_BOTTOM[fill_level]);
                         cell.set_style(Style::default().fg(Color::Rgb(
@@ -454,7 +549,7 @@ pub fn draw_pong(
                     if let Some(top_sym) = FILL_TOP[fill_level] {
                         let row_above = row0 - 1;
                         if row_above >= 0 && (row_above as u16) < draw_h {
-                            let cy   = field_top + row_above as u16;
+                            let cy = field_top + row_above as u16;
                             let cell = &mut buf[(cx, cy)];
                             cell.set_symbol(top_sym);
                             let dim = 0.55;
@@ -471,13 +566,21 @@ pub fn draw_pong(
 
         // ── brick head - flat front edge, tapered trailing edge ───────────
         let moving_right = ball.vel_x >= 0.0;
-        let brick_chars: [&str; 3] = if moving_right { ["▒", "▓", "█"] } else { ["█", "▓", "▒"] };
+        let brick_chars: [&str; 3] = if moving_right {
+            ["▒", "▓", "█"]
+        } else {
+            ["█", "▓", "▒"]
+        };
 
-        let bx_col  = ball.x.round() as u16;
+        let bx_col = ball.x.round() as u16;
         let row_off = (ball.y_frac * (draw_h as f64 - 1.0)).round() as u16;
-        let by      = field_top + row_off.min(draw_h.saturating_sub(1));
+        let by = field_top + row_off.min(draw_h.saturating_sub(1));
 
-        let norm_rtt = if shared_scale > 0.0 { (ball.last_rtt / shared_scale).clamp(0.0, 1.0) } else { 0.0 };
+        let norm_rtt = if shared_scale > 0.0 {
+            (ball.last_rtt / shared_scale).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let (hr, hg, hb) = args.theme.gradient_color(norm_rtt);
         let blend = 0.65f64;
         let cr = (hr as f64 * blend + tr as f64 * (1.0 - blend)) as u8;
@@ -485,19 +588,43 @@ pub fn draw_pong(
         let cb = (hb as f64 * blend + tb as f64 * (1.0 - blend)) as u8;
 
         for dx in 0..BRICK_W {
-            let bx = pong_area.x + left_margin
+            let bx = pong_area.x
+                + left_margin
                 + (bx_col + dx).min(field_w.saturating_sub(left_margin + BRICK_W));
             let cell = &mut buf[(bx, by)];
             if ball.drop_flash > 0 {
                 cell.set_symbol(if dx == BRICK_W / 2 { "×" } else { "▓" });
-                cell.set_style(Style::default().fg(Color::Rgb(220, 50, 50)).add_modifier(Modifier::BOLD));
+                cell.set_style(
+                    Style::default()
+                        .fg(Color::Rgb(220, 50, 50))
+                        .add_modifier(Modifier::BOLD),
+                );
             } else {
                 cell.set_symbol(brick_chars[dx as usize]);
-                cell.set_style(Style::default().fg(Color::Rgb(cr, cg, cb)).add_modifier(Modifier::BOLD));
+                cell.set_style(
+                    Style::default()
+                        .fg(Color::Rgb(cr, cg, cb))
+                        .add_modifier(Modifier::BOLD),
+                );
             }
         }
     }
 
     let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(frame, area, args, dialog, frozen, sort_mode, states.len(), "pong", tick, !log_fmt.is_empty(), 0, no_data, show_col_keys, show_headers);
+    render_dialogs(
+        frame,
+        area,
+        args,
+        dialog,
+        frozen,
+        sort_mode,
+        states.len(),
+        "pong",
+        tick,
+        !log_fmt.is_empty(),
+        0,
+        no_data,
+        show_col_keys,
+        show_headers,
+    );
 }

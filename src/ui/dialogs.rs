@@ -13,23 +13,23 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use super::{logo::LogoAnim, scatter::AxisMetric, Theme};
+use crate::cli::{BaseStat, ExtraStat, OutputFormat, SortMode};
 use ratatui::{
-    Frame,
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
+    Frame,
 };
-use super::{Theme, logo::LogoAnim, scatter::AxisMetric};
-use crate::cli::{BaseStat, ExtraStat, OutputFormat, SortMode};
 
 // ── Interactive help menu ─────────────────────────────────────────────────────
 
 #[derive(PartialEq, Clone)]
 pub enum HelpSubMenu {
-    View    { cursor: usize },
-    Sort    { cursor: usize },
-    Theme   { cursor: usize },
+    View { cursor: usize },
+    Sort { cursor: usize },
+    Theme { cursor: usize },
     Logging { cursor: usize },
 }
 
@@ -38,7 +38,10 @@ pub enum HelpItem {
     ToggleHelp,
     Explain,
     /// Section separator. `sec` is the collapsible-section index, or `None` for a plain divider.
-    Separator { label: &'static str, sec: Option<u8> },
+    Separator {
+        label: &'static str,
+        sec: Option<u8>,
+    },
     ToggleColKeys,
     ToggleExtraStats,
     ToggleHeaders,
@@ -65,8 +68,12 @@ pub fn item_section(items: &[HelpItem], idx: usize) -> Option<u8> {
         _ => {
             let mut cur = None;
             for (i, item) in items.iter().enumerate() {
-                if i == idx { return cur; }
-                if let HelpItem::Separator { sec, .. } = item { cur = *sec; }
+                if i == idx {
+                    return cur;
+                }
+                if let HelpItem::Separator { sec, .. } = item {
+                    cur = *sec;
+                }
             }
             None
         }
@@ -81,8 +88,12 @@ pub fn nav_skip(items: &[HelpItem], idx: usize, collapsed: &[bool; 3]) -> bool {
         Some(_) => {
             let mut cur_sec = None;
             for (i, item) in items.iter().enumerate() {
-                if i == idx { break; }
-                if let HelpItem::Separator { sec, .. } = item { cur_sec = *sec; }
+                if i == idx {
+                    break;
+                }
+                if let HelpItem::Separator { sec, .. } = item {
+                    cur_sec = *sec;
+                }
             }
             cur_sec.is_some_and(|s| collapsed[s as usize])
         }
@@ -135,30 +146,33 @@ pub const VIEW_PICKER_ORDER: &[usize] = &[10, 1, 4, 5, 6, 8, 3, 2, 7];
 
 /// Section layout: (name, picker-cursor start, item count)
 const VIEW_GROUPS: &[(&str, usize, usize)] = &[
-    ("compact",  0, 1),
+    ("compact", 0, 1),
     ("timeline", 1, 2),
     ("snapshot", 3, 3),
-    ("ambient",  6, 3),
+    ("ambient", 6, 3),
 ];
 
 pub const HELP_SORTS: &[(&str, &str)] = &[
-    ("none",   "specified order \u{2014} no automatic sorting"),
-    ("name",   "alphabetical by label or hostname"),
-    ("avg",    "lowest average RTT to top"),
-    ("loss",   "fewest packet drops to top"),
+    ("none", "specified order \u{2014} no automatic sorting"),
+    ("name", "alphabetical by label or hostname"),
+    ("avg", "lowest average RTT to top"),
+    ("loss", "fewest packet drops to top"),
     ("jitter", "smoothest jitter to top"),
-    ("mtr",    "best combined latency and loss to top"),
-    ("std",    "most consistent RTT (lowest stddev) to top"),
-    ("p01",    "lowest best-case (p01) RTT to top"),
-    ("p10",    "lowest 10th-percentile RTT to top"),
-    ("p50",    "lowest median RTT to top"),
-    ("p95",    "lowest 95th-percentile RTT to top"),
-    ("p99",    "lowest 99th-percentile RTT to top"),
-    ("cv",     "lowest coefficient of variation (std/avg) to top"),
-    ("jitpct", "lowest relative jitter (jitter/RTT medians) to top"),
-    ("srtt",   "lowest smoothed RTT (RFC\u{00a0}6298 SRTT) to top"),
-    ("seen",   "most recently responded (host up) to top"),
-    ("lost",   "longest without a drop to top"),
+    ("mtr", "best combined latency and loss to top"),
+    ("std", "most consistent RTT (lowest stddev) to top"),
+    ("p01", "lowest best-case (p01) RTT to top"),
+    ("p10", "lowest 10th-percentile RTT to top"),
+    ("p50", "lowest median RTT to top"),
+    ("p95", "lowest 95th-percentile RTT to top"),
+    ("p99", "lowest 99th-percentile RTT to top"),
+    ("cv", "lowest coefficient of variation (std/avg) to top"),
+    (
+        "jitpct",
+        "lowest relative jitter (jitter/RTT medians) to top",
+    ),
+    ("srtt", "lowest smoothed RTT (RFC\u{00a0}6298 SRTT) to top"),
+    ("seen", "most recently responded (host up) to top"),
+    ("lost", "longest without a drop to top"),
 ];
 
 /// Per-row symbol for the sort picker, one entry per `HELP_SORTS` row (same order).
@@ -168,20 +182,28 @@ const SORT_SYMBOLS_ASCII: &[&str] = &[
     " ", "a", "~", "v", "j", "w", "s", "0", "1", "p", "5", "9", "%", "J", "t", "u", "d",
 ];
 const SORT_SYMBOLS_UNICODE: &[&str] = &[
-    " ", "a", "\u{2248}", "\u{21e3}", "\u{03b4}", "\u{03a9}", "\u{00b1}",
-    "\u{2080}", "\u{2081}", "\u{00bd}", "\u{2085}", "\u{2089}", "%", "\u{0394}", "\u{03c4}", "\u{2191}", "\u{2193}",
+    " ", "a", "\u{2248}", "\u{21e3}", "\u{03b4}", "\u{03a9}", "\u{00b1}", "\u{2080}", "\u{2081}",
+    "\u{00bd}", "\u{2085}", "\u{2089}", "%", "\u{0394}", "\u{03c4}", "\u{2191}", "\u{2193}",
 ];
 
 /// Section layout for the sort picker: (display name, start index into HELP_SORTS, item count)
 pub const SORT_GROUPS: &[(&str, usize, usize)] = &[
-    ("basic",  0, 2),   // none, name
-    ("stats",  2, 5),   // avg, loss, jitter, mtr, std
-    ("detail", 7, 10),  // p01, p10, p50, p95, p99, cv, jitpct, srtt, seen, lost
+    ("basic", 0, 2),   // none, name
+    ("stats", 2, 5),   // avg, loss, jitter, mtr, std
+    ("detail", 7, 10), // p01, p10, p50, p95, p99, cv, jitpct, srtt, seen, lost
 ];
 
 pub const HELP_THEMES: &[&str] = &[
-    "colorful", "nord", "gruvbox", "dracula", "solarized",
-    "okabe", "highcontrast", "phosphor", "retro", "nocolor",
+    "colorful",
+    "nord",
+    "gruvbox",
+    "dracula",
+    "solarized",
+    "okabe",
+    "highcontrast",
+    "phosphor",
+    "retro",
+    "nocolor",
 ];
 
 /// Views whose drawing follows the shared chart scale (the ones where the
@@ -191,7 +213,9 @@ pub fn view_uses_scale(view: &str) -> bool {
 }
 
 /// Views that always auto-scale, ignoring a fixed chart scale.
-pub fn view_auto_scale_only(view: &str) -> bool { view == "cards" }
+pub fn view_auto_scale_only(view: &str) -> bool {
+    view == "cards"
+}
 
 /// Fullscreen views where Up/Down step the chart scale. All of them also use
 /// the 'y' picker, which the notice points to.
@@ -200,37 +224,61 @@ pub fn view_steps_scale(view: &str) -> bool {
 }
 
 /// Views with a time axis the 'x' picker can change (Left/Right step it).
-pub fn view_uses_span(view: &str) -> bool { matches!(view, "graph" | "ekg") }
+pub fn view_uses_span(view: &str) -> bool {
+    matches!(view, "graph" | "ekg")
+}
 
-pub fn help_menu_items(sort_available: bool, has_headers: bool, show_axis_menu: bool, show_scale: bool, show_span: bool) -> Vec<HelpItem> {
+pub fn help_menu_items(
+    sort_available: bool,
+    has_headers: bool,
+    show_axis_menu: bool,
+    show_scale: bool,
+    show_span: bool,
+) -> Vec<HelpItem> {
     let _ = sort_available; // sort always present; used by caller for dimmed rendering
     let mut items = vec![
         HelpItem::ToggleHelp,
         HelpItem::Explain,
-        HelpItem::Separator { label: "toggles", sec: Some(0) },
+        HelpItem::Separator {
+            label: "toggles",
+            sec: Some(0),
+        },
         HelpItem::ToggleColKeys,
         HelpItem::ToggleExtraStats,
     ];
-    if has_headers { items.push(HelpItem::ToggleHeaders); }
+    if has_headers {
+        items.push(HelpItem::ToggleHeaders);
+    }
     items.extend([
         HelpItem::FreezeToggle,
-        HelpItem::Separator { label: "display", sec: Some(1) },
+        HelpItem::Separator {
+            label: "display",
+            sec: Some(1),
+        },
         HelpItem::ViewMenu,
     ]);
-    if show_axis_menu { items.push(HelpItem::AxisMenu); }
+    if show_axis_menu {
+        items.push(HelpItem::AxisMenu);
+    }
+    items.extend([HelpItem::SortMenu, HelpItem::ThemeMenu, HelpItem::SetWindow]);
+    if show_scale {
+        items.push(HelpItem::SetScale);
+    }
+    if show_span {
+        items.push(HelpItem::SetSpan);
+    }
     items.extend([
-        HelpItem::SortMenu,
-        HelpItem::ThemeMenu,
-        HelpItem::SetWindow,
-    ]);
-    if show_scale { items.push(HelpItem::SetScale); }
-    if show_span { items.push(HelpItem::SetSpan); }
-    items.extend([
-        HelpItem::Separator { label: "utilities", sec: Some(2) },
+        HelpItem::Separator {
+            label: "utilities",
+            sec: Some(2),
+        },
         HelpItem::SaveDefaults,
         HelpItem::ReResolve,
         HelpItem::LoggingMenu,
-        HelpItem::Separator { label: "", sec: None },
+        HelpItem::Separator {
+            label: "",
+            sec: None,
+        },
         HelpItem::Quit,
         HelpItem::CloseHelp,
     ]);
@@ -241,81 +289,130 @@ pub fn help_menu_items(sort_available: bool, has_headers: bool, show_axis_menu: 
 
 /// Which axis list currently has keyboard focus in the scatter axis picker.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum AxisField { X, Y }
+pub enum AxisField {
+    X,
+    Y,
+}
 
 // Only one dialog exists at a time, so the size of SaveDefaults doesn't matter.
 #[allow(clippy::large_enum_variant)]
 #[derive(PartialEq)]
 pub enum DialogMode {
     None,
-    Warning { dismiss_at: crate::time::Instant, message: String },
-    Help { page: usize, scroll: u16, dismiss_at: crate::time::Instant, logo: LogoAnim, cursor: usize, sub_menu: Option<HelpSubMenu>, collapsed: [bool; 3] },
-    Explain { scroll: u16 },
+    Warning {
+        dismiss_at: crate::time::Instant,
+        message: String,
+    },
+    Help {
+        page: usize,
+        scroll: u16,
+        dismiss_at: crate::time::Instant,
+        logo: LogoAnim,
+        cursor: usize,
+        sub_menu: Option<HelpSubMenu>,
+        collapsed: [bool; 3],
+    },
+    Explain {
+        scroll: u16,
+    },
     /// Undocumented about screen ('A'): logo, build version, and the effective
     /// command line for this session (snapshotted when the dialog opens).
-    About { logo: LogoAnim, command: String },
+    About {
+        logo: LogoAnim,
+        command: String,
+    },
     FilenameInput {
         format: OutputFormat,
         input: String,
     },
-    FreezeNotice { dismiss_at: crate::time::Instant, now_frozen: bool },
-    SortNotice { dismiss_at: crate::time::Instant, sort_mode: SortMode },
-    ThemeNotice { dismiss_at: crate::time::Instant, theme_name: &'static str },
+    FreezeNotice {
+        dismiss_at: crate::time::Instant,
+        now_frozen: bool,
+    },
+    SortNotice {
+        dismiss_at: crate::time::Instant,
+        sort_mode: SortMode,
+    },
+    ThemeNotice {
+        dismiss_at: crate::time::Instant,
+        theme_name: &'static str,
+    },
     /// Shown after an arrow key steps the chart scale or the time axis.
-    AxisNotice { dismiss_at: crate::time::Instant, notice: AxisNotice },
-    SortPicker  { cursor: usize },
-    ThemePicker { cursor: usize },
-    ViewPicker  { cursor: usize },
+    AxisNotice {
+        dismiss_at: crate::time::Instant,
+        notice: AxisNotice,
+    },
+    SortPicker {
+        cursor: usize,
+    },
+    ThemePicker {
+        cursor: usize,
+    },
+    ViewPicker {
+        cursor: usize,
+    },
     /// Scatter-view axis picker ('a'). `cursor` indexes AxisMetric::ALL within
     /// whichever axis `field` currently has focus; selection is applied live
     /// to the active ScatterState as the cursor moves (see app.rs), so this
     /// variant only needs to track navigation position.
-    AxisPicker  { cursor: usize, field: AxisField },
+    AxisPicker {
+        cursor: usize,
+        field: AxisField,
+    },
     /// Single-metric picker ('a') shared by the worm and radar views. Single-
     /// column counterpart to `AxisPicker` - `cursor` indexes `AxisMetric::ALL`;
     /// the metric it lands on is applied live to whichever screensaver is
     /// active (WormState or RadarState) as the cursor moves (see app.rs), so
     /// this variant only needs to track navigation position.
-    MetricPicker { cursor: usize },
+    MetricPicker {
+        cursor: usize,
+    },
     /// Chart-scale picker ('y'): auto, a preset off the wheel, or a typed max.
     ScalePicker(ScalePicker),
     /// Graph and EKG time-axis picker ('x'): auto, a preset off the wheel, or a typed span.
     SpanPicker(SpanPicker),
-    ViewNotice  { dismiss_at: crate::time::Instant, view_name: &'static str, view_desc: &'static str },
+    ViewNotice {
+        dismiss_at: crate::time::Instant,
+        view_name: &'static str,
+        view_desc: &'static str,
+    },
     /// Stats-window picker ('w'): lifetime, a preset off the dial, or a typed window.
     WindowPicker(WindowPicker),
     /// `identity` caches the effective on/off state of the 5 identity columns
     /// (mode, name, port, addr, resolve) - auto rules resolved when the dialog
     /// opens, then flipped to explicit on/off as the user toggles them.
-    StatColumnToggle { cursor: usize, identity: [bool; 5] },
+    StatColumnToggle {
+        cursor: usize,
+        identity: [bool; 5],
+    },
     SaveDefaults {
-        view_name:      Option<&'static str>,
-        theme_name:     &'static str,
-        sort_name:      &'static str,
-        config_path:    String,
-        save_view:      Option<bool>,
-        save_theme:     Option<bool>,
-        save_sort:      Option<bool>,
-        save_keys:      Option<bool>,
-        save_window:    Option<bool>,
-        save_scale:     Option<bool>,
-        save_span:      Option<bool>,
-        save_cols:      Option<bool>,
-        cursor:         usize,
-        keys_current:   bool,
+        view_name: Option<&'static str>,
+        theme_name: &'static str,
+        sort_name: &'static str,
+        config_path: String,
+        save_view: Option<bool>,
+        save_theme: Option<bool>,
+        save_sort: Option<bool>,
+        save_keys: Option<bool>,
+        save_window: Option<bool>,
+        save_scale: Option<bool>,
+        save_span: Option<bool>,
+        save_cols: Option<bool>,
+        cursor: usize,
+        keys_current: bool,
         window_current: u64,
-        scale_current:  Option<f64>,
-        span_current:   Option<u64>,
-        cols_delta:     String,
-        cols_cli:       String,
-        file_view:      Option<String>,
-        file_theme:     Option<String>,
-        file_sort:      Option<String>,
-        file_keys:      Option<String>,
-        file_window:    Option<String>,
-        file_scale:     Option<f64>,
-        file_span:      Option<u64>,
-        file_cols:      Option<String>,
+        scale_current: Option<f64>,
+        span_current: Option<u64>,
+        cols_delta: String,
+        cols_cli: String,
+        file_view: Option<String>,
+        file_theme: Option<String>,
+        file_sort: Option<String>,
+        file_keys: Option<String>,
+        file_window: Option<String>,
+        file_scale: Option<f64>,
+        file_span: Option<u64>,
+        file_cols: Option<String>,
     },
 }
 
@@ -324,8 +421,15 @@ pub enum DialogMode {
 pub fn help_dialog_ideal_height(current_view: &str, _sort_name: &str) -> u16 {
     // h, e, sep, k, x, Space, sep, v, s, t, w, sep, d, r, c/j, sep, q, Esc  =  18
     let mut n: u16 = 18;
-    if matches!(current_view, "graph" | "worm" | "radar" | "ekg" | "pong" | "bubble") { n += 1; } // i
-    if current_view == "scatter" { n += 1; } // a
+    if matches!(
+        current_view,
+        "graph" | "worm" | "radar" | "ekg" | "pong" | "bubble"
+    ) {
+        n += 1;
+    } // i
+    if current_view == "scatter" {
+        n += 1;
+    } // a
     n + 2 // border rows
 }
 
@@ -338,45 +442,82 @@ pub fn centered_rect(width: u16, height: u16, r: Rect) -> Rect {
 }
 
 pub fn draw_frozen_notice(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, _tick: u64) {
-    let icon  = if ascii { "|| " } else { "\u{23f8}  " };
+    let icon = if ascii { "|| " } else { "\u{23f8}  " };
     let label = " FROZEN \u{2014} Space to resume ";
     let full_text = format!("{}{}", icon, label);
     let text_w = full_text.chars().count() as u16;
 
-    let bar_style = Style::default().fg(Color::Black).bg(theme.dlg_warning).add_modifier(Modifier::BOLD);
+    let bar_style = Style::default()
+        .fg(Color::Black)
+        .bg(theme.dlg_warning)
+        .add_modifier(Modifier::BOLD);
 
-    if area.width < text_w || area.height == 0 { return; }
+    if area.width < text_w || area.height == 0 {
+        return;
+    }
 
     // Position changes every 10 seconds. Use the 10-second slot as a hash seed
     // so each slot maps to a stable pseudo-random (x, y) within the available area.
     let slot = crate::time::SystemTime::now()
         .duration_since(crate::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() / 10;
-    let h  = slot.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-    let h2 = h.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        .as_secs()
+        / 10;
+    let h = slot
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let h2 = h
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
 
     let max_x = area.width.saturating_sub(text_w) as u64;
     let max_y = area.height.saturating_sub(1) as u64;
 
-    let bx = area.x + if max_x > 0 { (h  % (max_x + 1)) as u16 } else { 0 };
-    let by = area.y + if max_y > 0 { (h2 % (max_y + 1)) as u16 } else { 0 };
+    let bx = area.x
+        + if max_x > 0 {
+            (h % (max_x + 1)) as u16
+        } else {
+            0
+        };
+    let by = area.y
+        + if max_y > 0 {
+            (h2 % (max_y + 1)) as u16
+        } else {
+            0
+        };
 
     let render_rect = Rect::new(bx, by, text_w, 1);
-    f.render_widget(Paragraph::new(Line::from(Span::styled(full_text, bar_style))), render_rect);
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(full_text, bar_style))),
+        render_rect,
+    );
 }
 
-pub fn draw_freeze_notice_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, now_frozen: bool, secs_left: u64) {
+pub fn draw_freeze_notice_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    now_frozen: bool,
+    secs_left: u64,
+) {
     let (icon, verb) = if now_frozen {
         (if ascii { "|| " } else { "\u{23f8}  " }, "frozen")
     } else {
         (if ascii { "> " } else { "\u{25b6}  " }, "resumed")
     };
-    let timer_str = if secs_left > 0 { format!(" {}s ", secs_left) } else { "    ".to_string() };
+    let timer_str = if secs_left > 0 {
+        format!(" {}s ", secs_left)
+    } else {
+        "    ".to_string()
+    };
     let title = Line::from(vec![
         Span::styled(
             format!(" {} display {} ", icon, verb),
-            Style::default().fg(Color::Black).bg(theme.dlg_warning).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Black)
+                .bg(theme.dlg_warning)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(timer_str, Style::default().fg(theme.c(theme.dlg_timer))),
     ]);
@@ -384,40 +525,65 @@ pub fn draw_freeze_notice_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: 
         Span::raw("  "),
         Span::styled(
             if now_frozen {
-                if ascii { "display is now frozen -- Space to resume" } else { "display is now frozen \u{2014} Space to resume" }
+                if ascii {
+                    "display is now frozen -- Space to resume"
+                } else {
+                    "display is now frozen \u{2014} Space to resume"
+                }
             } else {
-                if ascii { "display resumed -- Space to freeze again" } else { "display resumed \u{2014} Space to freeze again" }
+                if ascii {
+                    "display resumed -- Space to freeze again"
+                } else {
+                    "display resumed \u{2014} Space to freeze again"
+                }
             },
             Style::default().fg(theme.c(theme.dlg_help_label)),
         ),
         Span::raw("  "),
     ])];
-    let dialog_w   = 54u16.min(area.width.saturating_sub(4));
-    let dialog_h   = 3u16;
+    let dialog_w = 54u16.min(area.width.saturating_sub(4));
+    let dialog_h = 3u16;
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_warning))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_warning))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
 
-pub fn draw_sort_notice_dialog(f: &mut Frame, area: Rect, _ascii: bool, theme: &Theme, sort_mode: &SortMode, secs_left: u64) {
+pub fn draw_sort_notice_dialog(
+    f: &mut Frame,
+    area: Rect,
+    _ascii: bool,
+    theme: &Theme,
+    sort_mode: &SortMode,
+    secs_left: u64,
+) {
     let name = sort_mode.as_str();
-    let (mode_name, description) = HELP_SORTS.iter()
+    let (mode_name, description) = HELP_SORTS
+        .iter()
         .find(|&&(n, _)| n == name)
         .copied()
         .unwrap_or((name, ""));
-    let timer_str = if secs_left > 0 { format!(" {}s ", secs_left) } else { "    ".to_string() };
+    let timer_str = if secs_left > 0 {
+        format!(" {}s ", secs_left)
+    } else {
+        "    ".to_string()
+    };
     let title = Line::from(vec![
         Span::styled(
             " s \u{2014} sort order changed ",
-            Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Black)
+                .bg(theme.dlg_help_title)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(timer_str, Style::default().fg(theme.c(theme.dlg_timer))),
     ]);
@@ -425,48 +591,105 @@ pub fn draw_sort_notice_dialog(f: &mut Frame, area: Rect, _ascii: bool, theme: &
         Line::raw(""),
         Line::from(vec![
             Span::raw("  sort: "),
-            Span::styled(mode_name.to_owned(), Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                mode_name.to_owned(),
+                Style::default()
+                    .fg(theme.dlg_help_title)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::raw("  \u{2014}  "),
-            Span::styled(description.to_owned(), Style::default().fg(theme.c(theme.dlg_help_label))),
+            Span::styled(
+                description.to_owned(),
+                Style::default().fg(theme.c(theme.dlg_help_label)),
+            ),
             Span::raw("  "),
         ]),
         Line::raw(""),
     ];
-    let dialog_w   = 62u16.min(area.width.saturating_sub(4));
-    let dialog_h   = 5u16;
+    let dialog_w = 62u16.min(area.width.saturating_sub(4));
+    let dialog_h = 5u16;
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
 
-pub fn draw_theme_notice_dialog(f: &mut Frame, area: Rect, _ascii: bool, theme: &Theme, theme_name: &str, secs_left: u64) {
-    draw_value_notice(f, area, theme, " t \u{2014} theme changed ", "theme", theme_name, "", None, secs_left);
+pub fn draw_theme_notice_dialog(
+    f: &mut Frame,
+    area: Rect,
+    _ascii: bool,
+    theme: &Theme,
+    theme_name: &str,
+    secs_left: u64,
+) {
+    draw_value_notice(
+        f,
+        area,
+        theme,
+        " t \u{2014} theme changed ",
+        "theme",
+        theme_name,
+        "",
+        None,
+        secs_left,
+    );
 }
 
-pub fn draw_axis_notice_dialog(f: &mut Frame, area: Rect, theme: &Theme, n: &AxisNotice, secs_left: u64) {
-    draw_value_notice(f, area, theme, n.title, n.name, &n.value, n.limit, Some(n.key), secs_left);
+pub fn draw_axis_notice_dialog(
+    f: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    n: &AxisNotice,
+    secs_left: u64,
+) {
+    draw_value_notice(
+        f,
+        area,
+        theme,
+        n.title,
+        n.name,
+        &n.value,
+        n.limit,
+        Some(n.key),
+        secs_left,
+    );
 }
 
 /// Auto-dismissing notice showing one setting's new value, then an optional
 /// note. `key` adds a line naming the hotkey that opens the full dialog.
 #[allow(clippy::too_many_arguments)]
 fn draw_value_notice(
-    f: &mut Frame, area: Rect, theme: &Theme, title: &'static str,
-    name: &str, value: &str, note: &'static str, key: Option<&'static str>, secs_left: u64,
+    f: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    title: &'static str,
+    name: &str,
+    value: &str,
+    note: &'static str,
+    key: Option<&'static str>,
+    secs_left: u64,
 ) {
-    let timer_str = if secs_left > 0 { format!(" {}s ", secs_left) } else { "    ".to_string() };
+    let timer_str = if secs_left > 0 {
+        format!(" {}s ", secs_left)
+    } else {
+        "    ".to_string()
+    };
     let title = Line::from(vec![
         Span::styled(
             title,
-            Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Black)
+                .bg(theme.dlg_help_title)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(timer_str, Style::default().fg(theme.c(theme.dlg_timer))),
     ]);
@@ -474,7 +697,12 @@ fn draw_value_notice(
         Line::raw(""),
         Line::from(vec![
             Span::raw(format!("  {name}: ")),
-            Span::styled(value.to_owned(), Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                value.to_owned(),
+                Style::default()
+                    .fg(theme.dlg_help_title)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::raw("  "),
             Span::raw(note),
         ]),
@@ -483,44 +711,73 @@ fn draw_value_notice(
         let label = Style::default().fg(theme.c(theme.dlg_help_label));
         body.push(Line::from(vec![
             Span::styled("  press ", label),
-            Span::styled(key, Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                key,
+                Style::default()
+                    .fg(theme.dlg_help_key)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(" for full settings", label),
         ]));
     }
     body.push(Line::raw(""));
-    let dialog_w   = 62u16.min(area.width.saturating_sub(4));
-    let dialog_h   = body.len() as u16 + 2;
+    let dialog_w = 62u16.min(area.width.saturating_sub(4));
+    let dialog_h = body.len() as u16 + 2;
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
 
-pub fn draw_sort_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, cursor: usize, reverse: bool) {
-    let key    = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let label  = Style::default().fg(theme.c(theme.dlg_help_label));
-    let sel_fg = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
+#[expect(clippy::too_many_lines)]
+pub fn draw_sort_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+    reverse: bool,
+) {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
     let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint   = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
     // Matches the 'c' column dialog's checkbox/symbol palette exactly.
-    let check_style = Style::default().fg(theme.rtt_good).add_modifier(Modifier::BOLD);
-    let sym_style   = Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::DIM);
+    let check_style = Style::default()
+        .fg(theme.rtt_good)
+        .add_modifier(Modifier::BOLD);
+    let sym_style = Style::default()
+        .fg(theme.dlg_help_title)
+        .add_modifier(Modifier::DIM);
 
     // Reverse-sort is a real on/off toggle, so it keeps a checkbox.
-    let mark_on  = if ascii { "x" } else { "\u{2713}" };
+    let mark_on = if ascii { "x" } else { "\u{2713}" };
     let mark_off = " ";
     // The metric list is single-select: only the active row gets a mark, so it
     // doesn't read as a checkbox list. The selection bar itself marks the rest.
-    let radio_on  = if ascii { ">" } else { "\u{25b8}" };
+    let radio_on = if ascii { ">" } else { "\u{25b8}" };
     let radio_off = " ";
-    let symbols: &[&str] = if ascii { SORT_SYMBOLS_ASCII } else { SORT_SYMBOLS_UNICODE };
+    let symbols: &[&str] = if ascii {
+        SORT_SYMBOLS_ASCII
+    } else {
+        SORT_SYMBOLS_UNICODE
+    };
 
     let nav_str = if ascii {
         "  Up/Down to select   Enter/s to confirm   R to reverse   Esc to cancel"
@@ -529,7 +786,11 @@ pub fn draw_sort_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &T
     };
 
     let cursor = cursor.min(HELP_SORTS.len().saturating_sub(1));
-    let name_w = HELP_SORTS.iter().map(|&(name, _)| name.len()).max().unwrap_or(0);
+    let name_w = HELP_SORTS
+        .iter()
+        .map(|&(name, _)| name.len())
+        .max()
+        .unwrap_or(0);
 
     let (rev_mark, rev_style) = if reverse {
         (mark_on, check_style)
@@ -561,16 +822,19 @@ pub fn draw_sort_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &T
             let is_sel = i == cursor;
             let sym = symbols.get(i).copied().unwrap_or(" ");
             if is_sel {
-                body.push(Line::from(vec![
-                    Span::styled("  ", sel_fg),
-                    Span::styled(radio_on, sel_fg),
-                    Span::styled(" ", sel_fg),
-                    Span::styled(format!("{:<w$}", name, w = name_w), sel_fg),
-                    Span::styled(" ", sel_fg),
-                    Span::styled(sym, sel_fg),
-                    Span::styled(format!("  {}", desc), sel_fg),
-                    Span::raw("  "),
-                ]).style(sel_bg));
+                body.push(
+                    Line::from(vec![
+                        Span::styled("  ", sel_fg),
+                        Span::styled(radio_on, sel_fg),
+                        Span::styled(" ", sel_fg),
+                        Span::styled(format!("{:<w$}", name, w = name_w), sel_fg),
+                        Span::styled(" ", sel_fg),
+                        Span::styled(sym, sel_fg),
+                        Span::styled(format!("  {}", desc), sel_fg),
+                        Span::raw("  "),
+                    ])
+                    .style(sel_bg),
+                );
             } else {
                 body.push(Line::from(vec![
                     Span::styled("  ", hint),
@@ -587,34 +851,51 @@ pub fn draw_sort_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &T
 
     body.push(Line::raw(""));
 
-    let content_h   = body.len() as u16;
-    let ideal_h     = content_h + 2;
-    let dialog_h    = ideal_h.min(area.height);
-    let dialog_w    = 66u16.min(area.width.saturating_sub(4));
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 66u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     let title = Line::from(Span::styled(
         " s \u{2014} select sort order ",
-        Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
     ));
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
 
-pub fn draw_theme_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, cursor: usize) {
-    let key   = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let sel_fg = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
+pub fn draw_theme_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+) {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
     let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint   = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
 
     let pref_n: &str = "  ";
     let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
@@ -636,10 +917,13 @@ pub fn draw_theme_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &
     for (i, &name) in HELP_THEMES.iter().enumerate() {
         let is_sel = i == cursor;
         if is_sel {
-            body.push(Line::from(vec![
-                Span::styled(format!("{}{}", pref_s, name), sel_fg),
-                Span::raw("  "),
-            ]).style(sel_bg));
+            body.push(
+                Line::from(vec![
+                    Span::styled(format!("{}{}", pref_s, name), sel_fg),
+                    Span::raw("  "),
+                ])
+                .style(sel_bg),
+            );
         } else {
             body.push(Line::from(vec![
                 Span::raw(pref_n),
@@ -649,35 +933,55 @@ pub fn draw_theme_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &
     }
     body.push(Line::raw(""));
 
-    let content_h   = body.len() as u16;
-    let ideal_h     = content_h + 2;
-    let dialog_h    = ideal_h.min(area.height);
-    let dialog_w    = 44u16.min(area.width.saturating_sub(4));
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 44u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     let title = Line::from(Span::styled(
         " t \u{2014} select theme ",
-        Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
     ));
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
 
-pub fn draw_view_notice_dialog(f: &mut Frame, area: Rect, _ascii: bool, theme: &Theme, view_name: &str, _view_desc: &str, secs_left: u64) {
-    let timer_str = if secs_left > 0 { format!(" {}s ", secs_left) } else { "    ".to_string() };
+pub fn draw_view_notice_dialog(
+    f: &mut Frame,
+    area: Rect,
+    _ascii: bool,
+    theme: &Theme,
+    view_name: &str,
+    _view_desc: &str,
+    secs_left: u64,
+) {
+    let timer_str = if secs_left > 0 {
+        format!(" {}s ", secs_left)
+    } else {
+        "    ".to_string()
+    };
     let title = Line::from(vec![
         Span::styled(
             "\n v \u{2014} view mode changed \n",
-            Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Black)
+                .bg(theme.dlg_help_title)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(timer_str, Style::default().fg(theme.c(theme.dlg_timer))),
     ]);
@@ -685,32 +989,52 @@ pub fn draw_view_notice_dialog(f: &mut Frame, area: Rect, _ascii: bool, theme: &
         Line::raw(""),
         Line::from(vec![
             Span::raw("  view mode: "),
-            Span::styled(view_name.to_owned(), Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                view_name.to_owned(),
+                Style::default()
+                    .fg(theme.dlg_help_title)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::raw("  "),
         ]),
         Line::raw(""),
     ];
-    let dialog_w    = 62u16.min(area.width.saturating_sub(4));
-    let dialog_h    = 5u16;
+    let dialog_w = 62u16.min(area.width.saturating_sub(4));
+    let dialog_h = 5u16;
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
 
-pub fn draw_view_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, cursor: usize, target_count: usize) {
-    let key    = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let label  = Style::default().fg(theme.c(theme.dlg_help_label));
-    let sel_fg = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
+pub fn draw_view_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+    target_count: usize,
+) {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
     let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint   = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
 
     let pref_n: &str = "  ";
     let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
@@ -736,7 +1060,8 @@ pub fn draw_view_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &T
             format!(" \u{2500}\u{2500} {} ", sec_name)
         };
         body.push(Line::from(Span::styled(sep_str, hint)));
-        for (display_idx, &help_idx) in VIEW_PICKER_ORDER.iter().enumerate().skip(start).take(count) {
+        for (display_idx, &help_idx) in VIEW_PICKER_ORDER.iter().enumerate().skip(start).take(count)
+        {
             // help_idx 10 is the merged list/single slot - show whichever
             // applies to the current target count (see VIEW_PICKER_ORDER).
             let &(k, name, desc) = if help_idx == 10 && target_count != 1 {
@@ -746,11 +1071,14 @@ pub fn draw_view_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &T
             };
             let is_sel = display_idx == cursor;
             if is_sel {
-                body.push(Line::from(vec![
-                    Span::styled(format!("{}{:<2} {:<6}", pref_s, k, name), sel_fg),
-                    Span::styled(format!("  {}", desc), sel_fg),
-                    Span::raw("  "),
-                ]).style(sel_bg));
+                body.push(
+                    Line::from(vec![
+                        Span::styled(format!("{}{:<2} {:<6}", pref_s, k, name), sel_fg),
+                        Span::styled(format!("  {}", desc), sel_fg),
+                        Span::raw("  "),
+                    ])
+                    .style(sel_bg),
+                );
             } else {
                 body.push(Line::from(vec![
                     Span::raw(pref_n),
@@ -762,24 +1090,29 @@ pub fn draw_view_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &T
     }
     body.push(Line::raw(""));
 
-    let content_h   = body.len() as u16;
-    let ideal_h     = content_h + 2;
-    let dialog_h    = ideal_h.min(area.height);
-    let dialog_w    = 62u16.min(area.width.saturating_sub(4));
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 62u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     let title = Line::from(Span::styled(
         " v \u{2014} select view ",
-        Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
     ));
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
@@ -789,16 +1122,29 @@ pub fn draw_view_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &T
 /// a log-scale toggle for the X axis. Selection applies live as the cursor
 /// moves - see the `DialogMode::AxisPicker` handler in app.rs.
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn draw_axis_picker_dialog(
-    f: &mut Frame, area: Rect, ascii: bool, theme: &Theme,
-    cursor: usize, field: AxisField,
-    x_axis: AxisMetric, y_axis: AxisMetric, log_x: bool,
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+    field: AxisField,
+    x_axis: AxisMetric,
+    y_axis: AxisMetric,
+    log_x: bool,
 ) {
-    let key    = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let label  = Style::default().fg(theme.c(theme.dlg_help_label));
-    let sel_fg = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
     let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint   = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
 
     let pref_n: &str = "  ";
     let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
@@ -810,8 +1156,22 @@ pub fn draw_axis_picker_dialog(
     };
 
     let cursor = cursor.min(AxisMetric::ALL.len().saturating_sub(1));
-    let x_row  = if field == AxisField::X { cursor } else { AxisMetric::ALL.iter().position(|&m| m == x_axis).unwrap_or(0) };
-    let y_row  = if field == AxisField::Y { cursor } else { AxisMetric::ALL.iter().position(|&m| m == y_axis).unwrap_or(0) };
+    let x_row = if field == AxisField::X {
+        cursor
+    } else {
+        AxisMetric::ALL
+            .iter()
+            .position(|&m| m == x_axis)
+            .unwrap_or(0)
+    };
+    let y_row = if field == AxisField::Y {
+        cursor
+    } else {
+        AxisMetric::ALL
+            .iter()
+            .position(|&m| m == y_axis)
+            .unwrap_or(0)
+    };
 
     let col_w = 20usize;
     let mut body: Vec<Line> = vec![
@@ -819,7 +1179,10 @@ pub fn draw_axis_picker_dialog(
         Line::from(Span::styled(nav_str.to_owned(), hint)),
         Line::raw(""),
         Line::from(vec![
-            Span::styled(format!("{:<w$}", "X AXIS", w = col_w), if field == AxisField::X { key } else { hint }),
+            Span::styled(
+                format!("{:<w$}", "X AXIS", w = col_w),
+                if field == AxisField::X { key } else { hint },
+            ),
             Span::styled("Y AXIS", if field == AxisField::Y { key } else { hint }),
         ]),
     ];
@@ -832,8 +1195,20 @@ pub fn draw_axis_picker_dialog(
         let x_text = format!("{}{}", x_pref, m.label());
         let y_text = format!("{}{}", y_pref, m.label());
 
-        let x_style = if x_here && field == AxisField::X { sel_fg } else if x_here { key } else { label };
-        let y_style = if y_here && field == AxisField::Y { sel_fg } else if y_here { key } else { label };
+        let x_style = if x_here && field == AxisField::X {
+            sel_fg
+        } else if x_here {
+            key
+        } else {
+            label
+        };
+        let y_style = if y_here && field == AxisField::Y {
+            sel_fg
+        } else if y_here {
+            key
+        } else {
+            label
+        };
 
         let x_span = if x_here && field == AxisField::X {
             Span::styled(format!("{:<w$}", x_text, w = col_w), x_style).style(sel_bg)
@@ -859,24 +1234,29 @@ pub fn draw_axis_picker_dialog(
     ]));
     body.push(Line::raw(""));
 
-    let content_h   = body.len() as u16;
-    let ideal_h     = content_h + 2;
-    let dialog_h    = ideal_h.min(area.height);
-    let dialog_w    = 56u16.min(area.width.saturating_sub(4));
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 56u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     let title = Line::from(Span::styled(
         " a \u{2014} select scatter axes ",
-        Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
     ));
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
@@ -888,11 +1268,24 @@ pub fn draw_axis_picker_dialog(
 /// Selection applies live as the cursor moves - see the
 /// `DialogMode::MetricPicker` handler in app.rs. `view_label` names the
 /// active view in the dialog title (e.g. "worm", "radar").
-pub fn draw_metric_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, cursor: usize, view_label: &str) {
-    let key    = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let sel_fg = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
+pub fn draw_metric_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+    view_label: &str,
+) {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
     let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint   = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
 
     let pref_n: &str = "  ";
     let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
@@ -914,10 +1307,13 @@ pub fn draw_metric_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: 
     for (i, &m) in AxisMetric::ALL.iter().enumerate() {
         let is_sel = i == cursor;
         if is_sel {
-            body.push(Line::from(vec![
-                Span::styled(format!("{}{}", pref_s, m.label()), sel_fg),
-                Span::raw("  "),
-            ]).style(sel_bg));
+            body.push(
+                Line::from(vec![
+                    Span::styled(format!("{}{}", pref_s, m.label()), sel_fg),
+                    Span::raw("  "),
+                ])
+                .style(sel_bg),
+            );
         } else {
             body.push(Line::from(vec![
                 Span::raw(pref_n),
@@ -927,79 +1323,130 @@ pub fn draw_metric_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: 
     }
     body.push(Line::raw(""));
 
-    let content_h   = body.len() as u16;
-    let ideal_h     = content_h + 2;
-    let dialog_h    = ideal_h.min(area.height);
-    let dialog_w    = 30u16.min(area.width.saturating_sub(4));
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 30u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     let title = Line::from(Span::styled(
         format!(" a \u{2014} select {} metric ", view_label),
-        Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
     ));
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
 
-pub fn draw_warning_dialog(f: &mut Frame, area: Rect, message: &str, secs_left: u64, ascii: bool, theme: &Theme) {
-    let timer_str = if secs_left > 0 { format!(" {}s ", secs_left) } else { " ".to_string() };
-    let warn_icon = if ascii { " ! notice " } else { " \u{26a0} notice " };
-    let em_dash   = if ascii { " -- " } else { "  \u{2014} " };
+pub fn draw_warning_dialog(
+    f: &mut Frame,
+    area: Rect,
+    message: &str,
+    secs_left: u64,
+    ascii: bool,
+    theme: &Theme,
+) {
+    let timer_str = if secs_left > 0 {
+        format!(" {}s ", secs_left)
+    } else {
+        " ".to_string()
+    };
+    let warn_icon = if ascii {
+        " ! notice "
+    } else {
+        " \u{26a0} notice "
+    };
+    let em_dash = if ascii { " -- " } else { "  \u{2014} " };
     let title = Line::from(vec![
-        Span::styled(warn_icon, Style::default().fg(Color::Black).bg(theme.dlg_warning).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            warn_icon,
+            Style::default()
+                .fg(Color::Black)
+                .bg(theme.dlg_warning)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::styled(timer_str, Style::default().fg(theme.c(theme.dlg_timer))),
     ]);
 
-    let body = vec![
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                if ascii { message.replace('\u{2014}', "--") } else { message.to_string() },
-                Style::default().fg(theme.dlg_warning)
-            ),
-            Span::styled(format!("{}any key to dismiss", em_dash), Style::default().fg(theme.c(theme.dlg_timer)).add_modifier(Modifier::DIM)),
-        ]),
-    ];
+    let body = vec![Line::from(vec![
+        Span::raw(" "),
+        Span::styled(
+            if ascii {
+                message.replace('\u{2014}', "--")
+            } else {
+                message.to_string()
+            },
+            Style::default().fg(theme.dlg_warning),
+        ),
+        Span::styled(
+            format!("{}any key to dismiss", em_dash),
+            Style::default()
+                .fg(theme.c(theme.dlg_timer))
+                .add_modifier(Modifier::DIM),
+        ),
+    ])];
 
-    let dialog_w  = 76u16.min(area.width.saturating_sub(4));
-    let dialog_h  = 3; // 1 body line + 2 border
+    let dialog_w = 76u16.min(area.width.saturating_sub(4));
+    let dialog_h = 3; // 1 body line + 2 border
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_warning))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_warning))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
 
-pub fn draw_filename_dialog(f: &mut Frame, area: Rect, format: &OutputFormat, input: &str, theme: &Theme) {
+pub fn draw_filename_dialog(
+    f: &mut Frame,
+    area: Rect,
+    format: &OutputFormat,
+    input: &str,
+    theme: &Theme,
+) {
     let is_json = matches!(format, OutputFormat::Json);
     let ext = if is_json { ".json" } else { ".csv" };
     let title = " Save log ";
 
-    let sel  = Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD);
-    let dim  = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
-    let hint = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
+    let sel = Style::default()
+        .fg(Color::Black)
+        .bg(theme.dlg_help_title)
+        .add_modifier(Modifier::BOLD);
+    let dim = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
 
-    let csv_style  = if !is_json { sel  } else { dim };
-    let json_style = if is_json  { sel  } else { dim };
+    let csv_style = if !is_json { sel } else { dim };
+    let json_style = if is_json { sel } else { dim };
 
     let body = vec![
-        Line::from(format!("  Extension {} added automatically if omitted.", ext)),
+        Line::from(format!(
+            "  Extension {} added automatically if omitted.",
+            ext
+        )),
         Line::from("  Esc or empty Enter to cancel."),
         Line::from(""),
         Line::from(vec![
@@ -1016,24 +1463,31 @@ pub fn draw_filename_dialog(f: &mut Frame, area: Rect, format: &OutputFormat, in
         )),
     ];
 
-    let content_h   = body.len() as u16;
-    let ideal_h     = content_h + 2;
-    let dialog_h    = ideal_h.min(area.height);
-    let dialog_w    = 54u16.min(area.width.saturating_sub(4));
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 54u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(Span::styled(title, Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD))))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(Span::styled(
+                        title,
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(theme.dlg_help_title)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
-
 
 #[allow(clippy::too_many_arguments)]
 #[expect(clippy::too_many_lines)]
@@ -1061,31 +1515,49 @@ pub fn draw_help_dialog(
     max_range: Option<f64>,
     span_secs: Option<u64>,
 ) {
-    let key   = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
     let label = Style::default().fg(theme.c(theme.dlg_help_label));
-    let sel    = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
+    let sel = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
     let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint   = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
 
     let pref_n: &str = "  ";
     let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
-    let sub_m:  &str = if ascii { ">" } else { "\u{203a}" };
+    let sub_m: &str = if ascii { ">" } else { "\u{203a}" };
 
-    let has_sort    = sort_name != "n/a";
-    let has_headers = matches!(current_view, "graph" | "worm" | "radar" | "ekg" | "pong" | "bubble");
+    let has_sort = sort_name != "n/a";
+    let has_headers = matches!(
+        current_view,
+        "graph" | "worm" | "radar" | "ekg" | "pong" | "bubble"
+    );
 
     // ── Sub-menu rendering ────────────────────────────────────────────────────
     if let Some(sub) = sub_menu {
-        let nav_str = if ascii { "  Up/Down   Enter select   Esc back" }
-                      else     { "  \u{2191}\u{2193}   Enter select   Esc back" };
+        let nav_str = if ascii {
+            "  Up/Down   Enter select   Esc back"
+        } else {
+            "  \u{2191}\u{2193}   Enter select   Esc back"
+        };
 
         // View sub-menu: sectioned layout (compact / graph / compare)
         if let HelpSubMenu::View { cursor: sc } = sub {
             let sc = (*sc).min(VIEW_PICKER_ORDER.len().saturating_sub(1));
-            let mut body: Vec<Line> = vec![Line::raw(""), Line::from(Span::styled(nav_str.to_owned(), hint)), Line::raw("")];
+            let mut body: Vec<Line> = vec![
+                Line::raw(""),
+                Line::from(Span::styled(nav_str.to_owned(), hint)),
+                Line::raw(""),
+            ];
             for &(sec_name, start, count) in VIEW_GROUPS {
                 body.push(dialog_section_sep(sec_name, ascii, theme));
-                for (display_idx, &help_idx) in VIEW_PICKER_ORDER.iter().enumerate().skip(start).take(count) {
+                for (display_idx, &help_idx) in
+                    VIEW_PICKER_ORDER.iter().enumerate().skip(start).take(count)
+                {
                     // help_idx 10 is the merged list/single slot - show whichever
                     // applies to the current target count (see VIEW_PICKER_ORDER).
                     let &(k, name, desc) = if help_idx == 10 && target_count != 1 {
@@ -1096,10 +1568,13 @@ pub fn draw_help_dialog(
                     let is_sel = display_idx == sc;
                     let pref = if is_sel { pref_s } else { pref_n };
                     if is_sel {
-                        body.push(Line::from(vec![
-                            Span::styled(format!("{}{}  {:<5}", pref, k, name), sel),
-                            Span::styled(format!("  {}", desc), sel),
-                        ]).style(sel_bg));
+                        body.push(
+                            Line::from(vec![
+                                Span::styled(format!("{}{}  {:<5}", pref, k, name), sel),
+                                Span::styled(format!("  {}", desc), sel),
+                            ])
+                            .style(sel_bg),
+                        );
                     } else {
                         body.push(Line::from(vec![
                             Span::raw(pref_n),
@@ -1110,34 +1585,69 @@ pub fn draw_help_dialog(
                 }
             }
             body.push(Line::raw(""));
-            let content_h   = body.len() as u16;
-            let ideal_h     = content_h + 2;
-            let dialog_h    = ideal_h.min(area.height);
-            let dialog_w    = 62u16.min(area.width.saturating_sub(4));
+            let content_h = body.len() as u16;
+            let ideal_h = content_h + 2;
+            let dialog_h = ideal_h.min(area.height);
+            let dialog_w = 62u16.min(area.width.saturating_sub(4));
             let dialog_area = centered_rect(dialog_w, dialog_h, area);
-            let title = Line::from(Span::styled(" keys \u{203a} view ", Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD)));
+            let title = Line::from(Span::styled(
+                " keys \u{203a} view ",
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(theme.dlg_help_title)
+                    .add_modifier(Modifier::BOLD),
+            ));
             if !ascii && dialog_area.y >= area.y + 4 {
                 let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
                 let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
-                logo.render(f, Rect::new(logo_x, logo_y, LogoAnim::WIDTH.min(area.width), LogoAnim::HEIGHT), theme);
+                logo.render(
+                    f,
+                    Rect::new(
+                        logo_x,
+                        logo_y,
+                        LogoAnim::WIDTH.min(area.width),
+                        LogoAnim::HEIGHT,
+                    ),
+                    theme,
+                );
                 render_version(f, area, logo_y + LogoAnim::HEIGHT, theme);
             }
             f.render_widget(Clear, dialog_area);
-            f.render_widget(Paragraph::new(body).block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(theme.dlg_help_title)).title(title)).alignment(Alignment::Left), dialog_area);
+            f.render_widget(
+                Paragraph::new(body)
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .border_style(Style::default().fg(theme.dlg_help_title))
+                            .title(title),
+                    )
+                    .alignment(Alignment::Left),
+                dialog_area,
+            );
             return;
         }
 
         // Generic sub-menu rendering (Sort, Theme, Logging)
         let (sub_title_str, sub_items, sub_cursor): (&str, Vec<(&str, &str)>, usize) = match sub {
-            HelpSubMenu::Sort { cursor: sc } =>
-                (" keys \u{203a} sort ", HELP_SORTS.iter().map(|&(n, d)| (n, d)).collect(), *sc),
-            HelpSubMenu::Theme { cursor: sc } =>
-                (" keys \u{203a} theme ", HELP_THEMES.iter().map(|&n| (n, "")).collect(), *sc),
+            HelpSubMenu::Sort { cursor: sc } => (
+                " keys \u{203a} sort ",
+                HELP_SORTS.iter().map(|&(n, d)| (n, d)).collect(),
+                *sc,
+            ),
+            HelpSubMenu::Theme { cursor: sc } => (
+                " keys \u{203a} theme ",
+                HELP_THEMES.iter().map(|&n| (n, "")).collect(),
+                *sc,
+            ),
             HelpSubMenu::Logging { cursor: sc } => {
                 let items: Vec<(&str, &str)> = if is_logging {
-                    vec![("CSV",  "start CSV logging"), ("JSON", "start JSON logging"), ("stop", "stop current logging")]
+                    vec![
+                        ("CSV", "start CSV logging"),
+                        ("JSON", "start JSON logging"),
+                        ("stop", "stop current logging"),
+                    ]
                 } else {
-                    vec![("CSV",  "start CSV logging"), ("JSON", "start JSON logging")]
+                    vec![("CSV", "start CSV logging"), ("JSON", "start JSON logging")]
                 };
                 (" keys \u{203a} logging ", items, *sc)
             }
@@ -1145,37 +1655,55 @@ pub fn draw_help_dialog(
         };
         let sc = sub_cursor.min(sub_items.len().saturating_sub(1));
 
-        let mut body: Vec<Line> = vec![Line::raw(""), Line::from(Span::styled(nav_str.to_owned(), hint)), Line::raw("")];
+        let mut body: Vec<Line> = vec![
+            Line::raw(""),
+            Line::from(Span::styled(nav_str.to_owned(), hint)),
+            Line::raw(""),
+        ];
         for (i, (name, desc)) in sub_items.iter().enumerate() {
             let is_sel = i == sc;
             let pref = if is_sel { pref_s } else { pref_n };
             if is_sel {
-                let mut spans: Vec<Span<'static>> = vec![Span::styled(format!("{}{:<6}", pref, name), sel)];
-                if !desc.is_empty() { spans.push(Span::styled(format!("  {}", desc), sel)); }
+                let mut spans: Vec<Span<'static>> =
+                    vec![Span::styled(format!("{}{:<6}", pref, name), sel)];
+                if !desc.is_empty() {
+                    spans.push(Span::styled(format!("  {}", desc), sel));
+                }
                 body.push(Line::from(spans).style(sel_bg));
             } else {
-                let mut spans: Vec<Span<'static>> = vec![Span::raw(pref_n), Span::styled(format!("{:<6}", name), key)];
-                if !desc.is_empty() { spans.push(Span::styled(format!("  {}", desc), label)); }
+                let mut spans: Vec<Span<'static>> =
+                    vec![Span::raw(pref_n), Span::styled(format!("{:<6}", name), key)];
+                if !desc.is_empty() {
+                    spans.push(Span::styled(format!("  {}", desc), label));
+                }
                 body.push(Line::from(spans));
             }
         }
         body.push(Line::raw(""));
 
-        let content_h   = body.len() as u16;
-        let ideal_h     = content_h + 2;
-        let dialog_h    = ideal_h.min(area.height);
-        let dialog_w    = 60u16.min(area.width.saturating_sub(4));
+        let content_h = body.len() as u16;
+        let ideal_h = content_h + 2;
+        let dialog_h = ideal_h.min(area.height);
+        let dialog_w = 60u16.min(area.width.saturating_sub(4));
         let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
         let title = Line::from(Span::styled(
             sub_title_str,
-            Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Black)
+                .bg(theme.dlg_help_title)
+                .add_modifier(Modifier::BOLD),
         ));
 
         if !ascii && dialog_area.y >= area.y + 4 {
-            let logo_x    = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
-            let logo_y    = dialog_area.y - LogoAnim::HEIGHT - 1;
-            let logo_area = Rect::new(logo_x, logo_y, LogoAnim::WIDTH.min(area.width), LogoAnim::HEIGHT);
+            let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
+            let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
+            let logo_area = Rect::new(
+                logo_x,
+                logo_y,
+                LogoAnim::WIDTH.min(area.width),
+                LogoAnim::HEIGHT,
+            );
             logo.render(f, logo_area, theme);
             render_version(f, area, logo_y + LogoAnim::HEIGHT, theme);
         }
@@ -1183,10 +1711,12 @@ pub fn draw_help_dialog(
         f.render_widget(Clear, dialog_area);
         f.render_widget(
             Paragraph::new(body)
-                .block(Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(theme.dlg_help_title))
+                        .title(title),
+                )
                 .alignment(Alignment::Left),
             dialog_area,
         );
@@ -1194,45 +1724,64 @@ pub fn draw_help_dialog(
     }
 
     // ── Main menu rendering ───────────────────────────────────────────────────
-    let win_str    = crate::cli::format_window_hms(window_secs);
-    let is_scatter      = current_view == "scatter";
-    let is_worm         = current_view == "worm";
-    let is_radar        = current_view == "radar";
-    let show_axis_menu  = is_scatter || is_worm || is_radar;
-    let items           = help_menu_items(has_sort, has_headers, show_axis_menu, view_uses_scale(current_view), view_uses_span(current_view));
-    let cursor     = cursor.min(items.len().saturating_sub(1));
+    let win_str = crate::cli::format_window_hms(window_secs);
+    let is_scatter = current_view == "scatter";
+    let is_worm = current_view == "worm";
+    let is_radar = current_view == "radar";
+    let show_axis_menu = is_scatter || is_worm || is_radar;
+    let items = help_menu_items(
+        has_sort,
+        has_headers,
+        show_axis_menu,
+        view_uses_scale(current_view),
+        view_uses_span(current_view),
+    );
+    let cursor = cursor.min(items.len().saturating_sub(1));
     // Arrow keys that adjust the axes directly.
     let scale_arrows = match (view_steps_scale(current_view), ascii) {
-        (false, _)    => "",
-        (true, true)  => "  or Up/Down",
+        (false, _) => "",
+        (true, true) => "  or Up/Down",
         (true, false) => "  or \u{2191}\u{2193}",
     };
-    let span_arrows = if ascii { "  or Left/Right" } else { "  or \u{2190}\u{2192}" };
+    let span_arrows = if ascii {
+        "  or Left/Right"
+    } else {
+        "  or \u{2190}\u{2192}"
+    };
 
     // Every row below shares one fixed column layout - key(10, right-aligned)
     // | gap | checkbox(3) | gap | chevron(1) | gap | description - matching
     // the sort/column dialogs' fixed mark/symbol columns, so rows line up
     // whether or not they carry a checkbox, a chevron, both, or neither.
-    let mark_on        = if ascii { "x" } else { "\u{2713}" };
-    let mark_off       = " ";
+    let mark_on = if ascii { "x" } else { "\u{2713}" };
+    let mark_off = " ";
     // Matches the column dialog's "on" check color exactly.
-    let check_on_style = Style::default().fg(theme.rtt_good).add_modifier(Modifier::BOLD);
+    let check_on_style = Style::default()
+        .fg(theme.rtt_good)
+        .add_modifier(Modifier::BOLD);
     // Longest value-row label ("set window") - the others pad out to it so
     // every "(value)" starts in the same column.
     const VALUE_LABEL_W: usize = 10;
-    let value_desc = |lbl: &str, val: &str| -> String { format!("{:<w$} ({})", lbl, val, w = VALUE_LABEL_W) };
+    let value_desc =
+        |lbl: &str, val: &str| -> String { format!("{:<w$} ({})", lbl, val, w = VALUE_LABEL_W) };
 
     // `checkbox`: Some(on) draws a colored [x]/[ ] mark; None reserves the
     // same width blank. `chevron`: draws the "opens a sub-dialog" indicator
     // in its own fixed slot. `forced_dim` keeps hint/dim styling even while
     // selected - used for the single-target sort row, which should still
     // read as unavailable under the cursor.
-    let help_row = |is_sel: bool, k: &str, checkbox: Option<bool>, chevron: bool, desc: String, forced_dim: bool| -> Line<'static> {
+    let help_row = |is_sel: bool,
+                    k: &str,
+                    checkbox: Option<bool>,
+                    chevron: bool,
+                    desc: String,
+                    forced_dim: bool|
+     -> Line<'static> {
         let pref = if is_sel { pref_s } else { pref_n };
         let box_str = match checkbox {
-            Some(true)  => format!("[{}]", mark_on),
+            Some(true) => format!("[{}]", mark_on),
             Some(false) => format!("[{}]", mark_off),
-            None        => "   ".to_string(),
+            None => "   ".to_string(),
         };
         let chev_str = if chevron { sub_m } else { " " };
         let ind = format!("{} {} ", box_str, chev_str);
@@ -1243,9 +1792,9 @@ pub fn draw_help_dialog(
             (sel, sel, sel)
         } else {
             let ind_sty = match checkbox {
-                Some(true)  => check_on_style,
+                Some(true) => check_on_style,
                 Some(false) => hint,
-                None        => hint,
+                None => hint,
             };
             (key, ind_sty, label)
         };
@@ -1256,7 +1805,9 @@ pub fn draw_help_dialog(
             Span::styled(ind, ind_sty),
             Span::styled(desc, desc_sty),
         ];
-        if is_sel { spans.push(Span::raw("  ")); }
+        if is_sel {
+            spans.push(Span::raw("  "));
+        }
         Line::from(spans)
     };
 
@@ -1278,7 +1829,11 @@ pub fn draw_help_dialog(
                     // width as the named section separators below, so it reads
                     // as part of the same visual family instead of a stray mark.
                     let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
-                    let fill = if ascii { "-".repeat(55) } else { "\u{2500}".repeat(55) };
+                    let fill = if ascii {
+                        "-".repeat(55)
+                    } else {
+                        "\u{2500}".repeat(55)
+                    };
                     body.push(Line::from(Span::styled(format!("  {}", fill), rule_sty)));
                 }
                 Some(s) => {
@@ -1286,18 +1841,27 @@ pub fn draw_help_dialog(
                     if is_collapsed {
                         // Count the (visible) items this section is hiding, so
                         // a collapsed header hints at what's inside it.
-                        let count = items.iter().skip(i + 1)
+                        let count = items
+                            .iter()
+                            .skip(i + 1)
                             .take_while(|it| !matches!(it, HelpItem::Separator { .. }))
                             .count();
-                        let open_icon   = if ascii { "> " } else { "\u{25b8} " };
-                        let expand_hint = if ascii { format!("  [+{}]", count) } else { format!("  \u{25b9} ({})", count) };
+                        let open_icon = if ascii { "> " } else { "\u{25b8} " };
+                        let expand_hint = if ascii {
+                            format!("  [+{}]", count)
+                        } else {
+                            format!("  \u{25b9} ({})", count)
+                        };
                         if is_sel {
                             sel_row = Some(body.len() as u16);
-                            body.push(Line::from(vec![
-                                Span::styled(format!("{}{}", pref_s, label), sel),
-                                Span::styled(expand_hint, sel),
-                                Span::raw("  "),
-                            ]).style(sel_bg));
+                            body.push(
+                                Line::from(vec![
+                                    Span::styled(format!("{}{}", pref_s, label), sel),
+                                    Span::styled(expand_hint, sel),
+                                    Span::raw("  "),
+                                ])
+                                .style(sel_bg),
+                            );
                         } else {
                             body.push(Line::from(vec![
                                 Span::styled(format!("  {}{}", open_icon, label), hint),
@@ -1313,65 +1877,211 @@ pub fn draw_help_dialog(
         }
 
         // Skip items that belong to a collapsed section
-        if nav_skip(&items, i, collapsed) { continue; }
+        if nav_skip(&items, i, collapsed) {
+            continue;
+        }
 
-        if is_sel { sel_row = Some(body.len() as u16); }
+        if is_sel {
+            sel_row = Some(body.len() as u16);
+        }
 
         let line: Line<'static> = match item {
-            HelpItem::ToggleHelp      => help_row(is_sel, "h", None, false, "toggle this help".into(), false),
-            HelpItem::Explain         => help_row(is_sel, "e", None, true,  "explain output legend".into(), false),
-            HelpItem::ToggleColKeys   => help_row(is_sel, "k", Some(show_col_keys), false, "column keys".into(), false),
-            HelpItem::ToggleExtraStats => help_row(is_sel, "c", Some(extra_cols_on), true, "show / hide columns".into(), false),
-            HelpItem::AxisMenu if is_worm  => help_row(is_sel, "a", None, true, "pick worm metric".into(), false),
-            HelpItem::AxisMenu if is_radar => help_row(is_sel, "a", None, true, "pick radar metric".into(), false),
-            HelpItem::AxisMenu             => help_row(is_sel, "a", None, true, "pick scatter axes / log scale".into(), false),
-            HelpItem::ToggleHeaders   => help_row(is_sel, "i", Some(show_headers), false, "per-target statistics".into(), false),
-            HelpItem::FreezeToggle    => help_row(is_sel, "Space", Some(frozen), false, "freeze display".into(), false),
-            HelpItem::ViewMenu        => help_row(is_sel, "v", None, true, value_desc("view", current_view), false),
+            HelpItem::ToggleHelp => {
+                help_row(is_sel, "h", None, false, "toggle this help".into(), false)
+            }
+            HelpItem::Explain => help_row(
+                is_sel,
+                "e",
+                None,
+                true,
+                "explain output legend".into(),
+                false,
+            ),
+            HelpItem::ToggleColKeys => help_row(
+                is_sel,
+                "k",
+                Some(show_col_keys),
+                false,
+                "column keys".into(),
+                false,
+            ),
+            HelpItem::ToggleExtraStats => help_row(
+                is_sel,
+                "c",
+                Some(extra_cols_on),
+                true,
+                "show / hide columns".into(),
+                false,
+            ),
+            HelpItem::AxisMenu if is_worm => {
+                help_row(is_sel, "a", None, true, "pick worm metric".into(), false)
+            }
+            HelpItem::AxisMenu if is_radar => {
+                help_row(is_sel, "a", None, true, "pick radar metric".into(), false)
+            }
+            HelpItem::AxisMenu => help_row(
+                is_sel,
+                "a",
+                None,
+                true,
+                "pick scatter axes / log scale".into(),
+                false,
+            ),
+            HelpItem::ToggleHeaders => help_row(
+                is_sel,
+                "i",
+                Some(show_headers),
+                false,
+                "per-target statistics".into(),
+                false,
+            ),
+            HelpItem::FreezeToggle => help_row(
+                is_sel,
+                "Space",
+                Some(frozen),
+                false,
+                "freeze display".into(),
+                false,
+            ),
+            HelpItem::ViewMenu => help_row(
+                is_sel,
+                "v",
+                None,
+                true,
+                value_desc("view", current_view),
+                false,
+            ),
             HelpItem::SortMenu if !has_sort => {
                 // Sort not available (single target): show dim with N/A note
-                help_row(is_sel, "s", None, false, value_desc("sort", "N/A \u{2014} single target"), true)
+                help_row(
+                    is_sel,
+                    "s",
+                    None,
+                    false,
+                    value_desc("sort", "N/A \u{2014} single target"),
+                    true,
+                )
             }
-            HelpItem::SortMenu        => help_row(is_sel, "s", None, true, value_desc("sort", sort_name), false),
-            HelpItem::ThemeMenu       => help_row(is_sel, "t", None, true, value_desc("theme", theme.name), false),
-            HelpItem::SetWindow       => help_row(is_sel, "w", None, true, value_desc("set window", &win_str), false),
-            HelpItem::SetScale        => help_row(is_sel, "y", None, true, value_desc("chart scale", &scale_setting_str(max_range)) + scale_arrows, false),
-            HelpItem::SetSpan         => help_row(is_sel, "x", None, true, value_desc("time axis", &span_setting_str(span_secs)) + span_arrows, false),
-            HelpItem::SaveDefaults    => help_row(is_sel, "d", None, true, "save current settings as defaults".into(), false),
-            HelpItem::ReResolve       => help_row(is_sel, "r", None, false, "re-resolve DNS now".into(), false),
+            HelpItem::SortMenu => help_row(
+                is_sel,
+                "s",
+                None,
+                true,
+                value_desc("sort", sort_name),
+                false,
+            ),
+            HelpItem::ThemeMenu => help_row(
+                is_sel,
+                "t",
+                None,
+                true,
+                value_desc("theme", theme.name),
+                false,
+            ),
+            HelpItem::SetWindow => help_row(
+                is_sel,
+                "w",
+                None,
+                true,
+                value_desc("set window", &win_str),
+                false,
+            ),
+            HelpItem::SetScale => help_row(
+                is_sel,
+                "y",
+                None,
+                true,
+                value_desc("chart scale", &scale_setting_str(max_range)) + scale_arrows,
+                false,
+            ),
+            HelpItem::SetSpan => help_row(
+                is_sel,
+                "x",
+                None,
+                true,
+                value_desc("time axis", &span_setting_str(span_secs)) + span_arrows,
+                false,
+            ),
+            HelpItem::SaveDefaults => help_row(
+                is_sel,
+                "d",
+                None,
+                true,
+                "save current settings as defaults".into(),
+                false,
+            ),
+            HelpItem::ReResolve => {
+                help_row(is_sel, "r", None, false, "re-resolve DNS now".into(), false)
+            }
             HelpItem::LoggingMenu => {
                 if is_logging {
-                    help_row(is_sel, "l", None, false, "stop logging  (active)".into(), false)
+                    help_row(
+                        is_sel,
+                        "l",
+                        None,
+                        false,
+                        "stop logging  (active)".into(),
+                        false,
+                    )
                 } else {
-                    help_row(is_sel, "l", None, true, "start logging (CSV / JSON)".into(), false)
+                    help_row(
+                        is_sel,
+                        "l",
+                        None,
+                        true,
+                        "start logging (CSV / JSON)".into(),
+                        false,
+                    )
                 }
             }
-            HelpItem::Quit      => help_row(is_sel, "q", None, false, "quit".into(), false),
-            HelpItem::CloseHelp => help_row(is_sel, "Esc", None, false, "close / return to normal view".into(), false),
+            HelpItem::Quit => help_row(is_sel, "q", None, false, "quit".into(), false),
+            HelpItem::CloseHelp => help_row(
+                is_sel,
+                "Esc",
+                None,
+                false,
+                "close / return to normal view".into(),
+                false,
+            ),
             HelpItem::Separator { .. } => unreachable!(),
         };
         body.push(if is_sel { line.style(sel_bg) } else { line });
     }
 
-    let content_h    = body.len() as u16;
-    let ideal_h      = content_h + 2;
-    let dialog_h     = ideal_h.min(area.height);
-    let dialog_w     = 60u16.min(area.width.saturating_sub(4));
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 60u16.min(area.width.saturating_sub(4));
     let visible_rows = dialog_h.saturating_sub(2);
     // Scroll just far enough to keep the selected row on screen - otherwise
     // the cursor can land past the visible window (e.g. a short terminal)
     // with no highlighted row anywhere in the dialog.
-    let max_scroll   = content_h.saturating_sub(visible_rows);
-    let scroll       = sel_row
+    let max_scroll = content_h.saturating_sub(visible_rows);
+    let scroll = sel_row
         .map(|r| (r + 1).saturating_sub(visible_rows))
         .unwrap_or(0)
         .min(max_scroll);
 
-    let scroll_hint  = Style::default().fg(theme.c(theme.dlg_timer)).add_modifier(Modifier::DIM);
-    let nav_hint_str = if ascii { "  Up/Down   Enter   </> collapse" } else { "  \u{2191}\u{2193}   Enter   \u{2190}\u{2192} collapse" };
+    let scroll_hint = Style::default()
+        .fg(theme.c(theme.dlg_timer))
+        .add_modifier(Modifier::DIM);
+    let nav_hint_str = if ascii {
+        "  Up/Down   Enter   </> collapse"
+    } else {
+        "  \u{2191}\u{2193}   Enter   \u{2190}\u{2192} collapse"
+    };
     let mut title_spans: Vec<Span<'static>> = vec![
-        Span::styled(" keys ", Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" {}s ", secs_left), Style::default().fg(theme.c(theme.dlg_timer))),
+        Span::styled(
+            " keys ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(theme.dlg_help_title)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {}s ", secs_left),
+            Style::default().fg(theme.c(theme.dlg_timer)),
+        ),
         Span::styled(nav_hint_str.to_owned(), hint),
     ];
     if content_h > visible_rows {
@@ -1382,9 +2092,14 @@ pub fn draw_help_dialog(
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     if !ascii && dialog_area.y >= area.y + 4 {
-        let logo_x    = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
-        let logo_y    = dialog_area.y - LogoAnim::HEIGHT - 1;
-        let logo_area = Rect::new(logo_x, logo_y, LogoAnim::WIDTH.min(area.width), LogoAnim::HEIGHT);
+        let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
+        let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
+        let logo_area = Rect::new(
+            logo_x,
+            logo_y,
+            LogoAnim::WIDTH.min(area.width),
+            LogoAnim::HEIGHT,
+        );
         logo.render(f, logo_area, theme);
         render_version(f, area, logo_y + LogoAnim::HEIGHT, theme);
     }
@@ -1392,17 +2107,18 @@ pub fn draw_help_dialog(
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body.clone())
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .scroll((scroll, 0))
             .alignment(Alignment::Left),
         dialog_area,
     );
     if content_h > visible_rows {
-        let mut sb_state = ScrollbarState::new(content_h as usize)
-            .position(scroll as usize);
+        let mut sb_state = ScrollbarState::new(content_h as usize).position(scroll as usize);
         f.render_stateful_widget(
             Scrollbar::new(ScrollbarOrientation::VerticalRight)
                 .style(Style::default().fg(theme.c(theme.dlg_help_label))),
@@ -1417,9 +2133,9 @@ const EXPLAIN_MIN_ROWS: u16 = 6;
 
 /// Returns the clamped max scroll for the explain dialog given a terminal height.
 pub fn explain_max_scroll(ascii: bool, terminal_height: u16) -> u16 {
-    let dialog_h     = terminal_height.saturating_sub(2).max(1);
+    let dialog_h = terminal_height.saturating_sub(2).max(1);
     let visible_rows = dialog_h.saturating_sub(2);
-    let total        = explain_content_lines(ascii).len() as u16;
+    let total = explain_content_lines(ascii).len() as u16;
     total.saturating_sub(visible_rows)
 }
 
@@ -1437,7 +2153,13 @@ pub const TEXT_COLUMNS_WINDOW_NOTE: &str =
     "status and quality describe recent behaviour: the last 5m (or the whole window, if shorter); status's loss count and % cover the window";
 
 fn fmt_secs_short(secs: u64) -> String {
-    if secs.is_multiple_of(3600) { format!("{}h", secs / 3600) } else if secs.is_multiple_of(60) { format!("{}m", secs / 60) } else { format!("{secs}s") }
+    if secs.is_multiple_of(3600) {
+        format!("{}h", secs / 3600)
+    } else if secs.is_multiple_of(60) {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
 }
 
 /// The "cv vs jitpct" note shared by `vlat --explain` and the in-app explain
@@ -1445,42 +2167,93 @@ fn fmt_secs_short(secs: u64) -> String {
 /// Thresholds come from `constants.rs` so the text can't drift from the grade.
 pub fn cv_vs_jitpct_notes(ascii: bool) -> Vec<(&'static str, String)> {
     use crate::constants::*;
-    let (ge, dash) = if ascii { (">=", "-") } else { ("\u{2265}", "\u{2014}") };
+    let (ge, dash) = if ascii {
+        (">=", "-")
+    } else {
+        ("\u{2265}", "\u{2014}")
+    };
     let pct = |r: f64| format!("{:.0}%", r * 100.0);
     vec![
-        ("cv    ", "how spread out the RTTs are overall (stddev / avg). Order doesn't".into()),
-        ("      ", "matter, so slow drift and rare big outliers both push it up.".into()),
-        ("jitpct", "how much RTT jumps from one reply to the next (median jitter / median".into()),
-        ("      ", "RTT). Medians, so one outlier barely moves it, and neither does slow".into()),
-        ("      ", "drift. High = a choppy link (bad for voice, video, games).".into()),
-        ("e.g.  ", "steady 10ms with one 1000ms spike: cv over 100%, jitpct about 0%.".into()),
-        ("      ", "Alternating 5ms/25ms: both high (jitpct 133%).".into()),
-        ("jittery", format!("quality word: jitpct {ge} {} and median jitter {ge} {}ms {dash} the ms floor",
-            pct(GRADE_JITTERY_ENTER_RATIO), GRADE_JITTERY_ENTER_MS)),
-        ("      ", format!("keeps fast LAN hosts \"good\". Clears below {} or {}ms. It judges",
-            pct(GRADE_JITTERY_STAY_RATIO), GRADE_JITTERY_STAY_MS)),
-        ("      ", format!("the last {}, so it can differ from the jitpct column (window or lifetime).",
-            fmt_secs_short(GRADE_SPAN_SECS))),
-        ("spiky ", format!("is the outlier check: p99 {ge} {}x median.", GRADE_SPIKY_ENTER_RATIO)),
+        (
+            "cv    ",
+            "how spread out the RTTs are overall (stddev / avg). Order doesn't".into(),
+        ),
+        (
+            "      ",
+            "matter, so slow drift and rare big outliers both push it up.".into(),
+        ),
+        (
+            "jitpct",
+            "how much RTT jumps from one reply to the next (median jitter / median".into(),
+        ),
+        (
+            "      ",
+            "RTT). Medians, so one outlier barely moves it, and neither does slow".into(),
+        ),
+        (
+            "      ",
+            "drift. High = a choppy link (bad for voice, video, games).".into(),
+        ),
+        (
+            "e.g.  ",
+            "steady 10ms with one 1000ms spike: cv over 100%, jitpct about 0%.".into(),
+        ),
+        (
+            "      ",
+            "Alternating 5ms/25ms: both high (jitpct 133%).".into(),
+        ),
+        (
+            "jittery",
+            format!(
+                "quality word: jitpct {ge} {} and median jitter {ge} {}ms {dash} the ms floor",
+                pct(GRADE_JITTERY_ENTER_RATIO),
+                GRADE_JITTERY_ENTER_MS
+            ),
+        ),
+        (
+            "      ",
+            format!(
+                "keeps fast LAN hosts \"good\". Clears below {} or {}ms. It judges",
+                pct(GRADE_JITTERY_STAY_RATIO),
+                GRADE_JITTERY_STAY_MS
+            ),
+        ),
+        (
+            "      ",
+            format!(
+                "the last {}, so it can differ from the jitpct column (window or lifetime).",
+                fmt_secs_short(GRADE_SPAN_SECS)
+            ),
+        ),
+        (
+            "spiky ",
+            format!(
+                "is the outlier check: p99 {ge} {}x median.",
+                GRADE_SPIKY_ENTER_RATIO
+            ),
+        ),
     ]
 }
 
 #[expect(clippy::too_many_lines)]
 pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
-    let hdr    = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
-    let bld    = Style::default().add_modifier(Modifier::BOLD);
-    let dim    = Style::default().add_modifier(Modifier::DIM);
-    let grn    = Style::default().fg(Color::Green);
-    let yel    = Style::default().fg(Color::Yellow);
-    let red    = Style::default().fg(Color::Red);
-    let mag    = Style::default().fg(Color::Magenta);
-    let red_bg = Style::default().fg(Color::White).bg(Color::Red).add_modifier(Modifier::BOLD);
+    let hdr = Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    let bld = Style::default().add_modifier(Modifier::BOLD);
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let grn = Style::default().fg(Color::Green);
+    let yel = Style::default().fg(Color::Yellow);
+    let red = Style::default().fg(Color::Red);
+    let mag = Style::default().fg(Color::Magenta);
+    let red_bg = Style::default()
+        .fg(Color::White)
+        .bg(Color::Red)
+        .add_modifier(Modifier::BOLD);
 
     // ── OUTPUT LEGEND ────────────────────────────────────────────────────────
-    let mut lines: Vec<Line<'static>> = vec![
-        Line::from(""),
-        Line::from(span("OUTPUT LEGEND", hdr)),
-    ];
+    let mut lines: Vec<Line<'static>> =
+        vec![Line::from(""), Line::from(span("OUTPUT LEGEND", hdr))];
 
     // ── NUMERICAL STATS (first) ───────────────────────────────────────────────
     lines.push(Line::from(""));
@@ -1505,25 +2278,57 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
         for (sym, desc) in [
             ("~", "window average RTT"),
             ("r", "range \u{2014} best and worst RTT seen in the window"),
-            ("j", "average jitter \u{2014} mean abs. difference between consecutive RTTs"),
-            ("v", "drop count and loss %  (green = none  red = drops present)"),
+            (
+                "j",
+                "average jitter \u{2014} mean abs. difference between consecutive RTTs",
+            ),
+            (
+                "v",
+                "drop count and loss %  (green = none  red = drops present)",
+            ),
             ("+", "duplicate count and %  (shown only when non-zero)"),
         ] {
-            lines.push(Line::from(vec![raw("  "), span(sym, bld), raw("  "), raw(desc)]));
+            lines.push(Line::from(vec![
+                raw("  "),
+                span(sym, bld),
+                raw("  "),
+                raw(desc),
+            ]));
         }
     } else {
         for (sym, desc) in [
             ("\u{2248}", "window average RTT"),
-            ("\u{21D5}", "range \u{2014} best \u{2194} worst RTT seen in the window"),
-            ("\u{03b4}", "average jitter \u{2014} mean abs. difference between consecutive RTTs"),
-            ("\u{21e3}", "drop count and loss %  (green = none  red = drops present)"),
-            ("\u{2295}", "duplicate count and %  (shown only when non-zero)"),
+            (
+                "\u{21D5}",
+                "range \u{2014} best \u{2194} worst RTT seen in the window",
+            ),
+            (
+                "\u{03b4}",
+                "average jitter \u{2014} mean abs. difference between consecutive RTTs",
+            ),
+            (
+                "\u{21e3}",
+                "drop count and loss %  (green = none  red = drops present)",
+            ),
+            (
+                "\u{2295}",
+                "duplicate count and %  (shown only when non-zero)",
+            ),
         ] {
-            lines.push(Line::from(vec![raw("  "), span(sym, bld), raw("  "), raw(desc)]));
+            lines.push(Line::from(vec![
+                raw("  "),
+                span(sym, bld),
+                raw("  "),
+                raw(desc),
+            ]));
         }
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![raw("  Optional extra stat columns \u{2014} enable with "), span("--columns", bld), raw(":")]));
+    lines.push(Line::from(vec![
+        raw("  Optional extra stat columns \u{2014} enable with "),
+        span("--columns", bld),
+        raw(":"),
+    ]));
     if ascii {
         for (sym, name, desc) in [
             ("w", "mtr   ", "mean time to reliability: avg \u{00f7} (1 \u{2212} loss)"),
@@ -1569,27 +2374,61 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     }
     lines.push(Line::from(format!("    (*) {}", TEXT_COLUMNS_WINDOW_NOTE)));
     lines.push(Line::from(""));
-    lines.push(Line::from(raw("  cv vs jitpct \u{2014} both are variation relative to RTT, but not the same kind:")));
+    lines.push(Line::from(raw(
+        "  cv vs jitpct \u{2014} both are variation relative to RTT, but not the same kind:",
+    )));
     for (term, text) in cv_vs_jitpct_notes(ascii) {
-        lines.push(Line::from(vec![raw("    "), span(format!("{term:<7}"), bld), raw("  "), raw(text)]));
+        lines.push(Line::from(vec![
+            raw("    "),
+            span(format!("{term:<7}"), bld),
+            raw("  "),
+            raw(text),
+        ]));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![raw("  Identity columns \u{2014} automatic by default, force on with "), span("--columns", bld), raw(", off via "), span("none", bld), raw(":")]));
+    lines.push(Line::from(vec![
+        raw("  Identity columns \u{2014} automatic by default, force on with "),
+        span("--columns", bld),
+        raw(", off via "),
+        span("none", bld),
+        raw(":"),
+    ]));
     for (name, desc) in [
-        ("mode   ", "probe-type badge  (auto: shown when targets have mixed modes)"),
-        ("name   ", "custom label or hostname  (auto: shown when one exists)"),
-        ("port   ", "port suffix on the mode badge, e.g. tcp:443  (auto: non-default ports)"),
+        (
+            "mode   ",
+            "probe-type badge  (auto: shown when targets have mixed modes)",
+        ),
+        (
+            "name   ",
+            "custom label or hostname  (auto: shown when one exists)",
+        ),
+        (
+            "port   ",
+            "port suffix on the mode badge, e.g. tcp:443  (auto: non-default ports)",
+        ),
         ("addr   ", "resolved IP address  (auto: always shown)"),
-        ("resolve", "DNS re-resolve counter \u{21bb}N  (auto: shown after 2+ IP changes)"),
+        (
+            "resolve",
+            "DNS re-resolve counter \u{21bb}N  (auto: shown after 2+ IP changes)",
+        ),
     ] {
-        lines.push(Line::from(vec![raw("    "), span(name, bld), raw("  "), raw(desc)]));
+        lines.push(Line::from(vec![
+            raw("    "),
+            span(name, bld),
+            raw("  "),
+            raw(desc),
+        ]));
     }
     lines.push(Line::from(vec![
         raw("  "),
-        span("--columns all", bld), raw(" \u{2014} all columns   "),
-        span("--columns none", bld), raw(" \u{2014} no columns   "),
-        span("--columns default", bld), raw(" \u{2014} default set, composable (e.g. "),
-        span("--columns default,mtr", bld), raw(")"),
+        span("--columns all", bld),
+        raw(" \u{2014} all columns   "),
+        span("--columns none", bld),
+        raw(" \u{2014} no columns   "),
+        span("--columns default", bld),
+        raw(" \u{2014} default set, composable (e.g. "),
+        span("--columns default,mtr", bld),
+        raw(")"),
     ]));
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
@@ -1606,58 +2445,139 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from(""));
     lines.push(Line::from(span("Trend indicators:", hdr)));
     lines.push(Line::from(""));
-    lines.push(Line::from(raw("  MTR direction (shown left of target name):")));
+    lines.push(Line::from(raw(
+        "  MTR direction (shown left of target name):",
+    )));
     lines.push(Line::from(""));
     if ascii {
         for (sym, style, desc) in [
-            ("^", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),   "improving steeply"),
-            ("^", Style::default().fg(Color::Green),                                "improving gently"),
-            ("-", dim,                                                               "stable"),
-            ("v", Style::default().fg(Color::Yellow),                               "degrading gently"),
-            ("v", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),  "degrading steeply"),
-            ("x", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),     "all recent probes dropped"),
+            (
+                "^",
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+                "improving steeply",
+            ),
+            ("^", Style::default().fg(Color::Green), "improving gently"),
+            ("-", dim, "stable"),
+            ("v", Style::default().fg(Color::Yellow), "degrading gently"),
+            (
+                "v",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+                "degrading steeply",
+            ),
+            (
+                "x",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                "all recent probes dropped",
+            ),
         ] {
-            lines.push(Line::from(vec![raw("    "), span(sym, style), raw("  "), raw(desc)]));
+            lines.push(Line::from(vec![
+                raw("    "),
+                span(sym, style),
+                raw("  "),
+                raw(desc),
+            ]));
         }
     } else {
         for (sym, style, desc) in [
-            ("\u{2191}", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),   "improving steeply"),
-            ("\u{2197}", Style::default().fg(Color::Green),                                "improving gently"),
-            ("\u{2192}", dim,                                                               "stable"),
-            ("\u{2198}", Style::default().fg(Color::Yellow),                               "degrading gently"),
-            ("\u{2193}", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),  "degrading steeply"),
-            ("\u{2715}", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),     "all recent probes dropped"),
+            (
+                "\u{2191}",
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+                "improving steeply",
+            ),
+            (
+                "\u{2197}",
+                Style::default().fg(Color::Green),
+                "improving gently",
+            ),
+            ("\u{2192}", dim, "stable"),
+            (
+                "\u{2198}",
+                Style::default().fg(Color::Yellow),
+                "degrading gently",
+            ),
+            (
+                "\u{2193}",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+                "degrading steeply",
+            ),
+            (
+                "\u{2715}",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                "all recent probes dropped",
+            ),
         ] {
-            lines.push(Line::from(vec![raw("    "), span(sym, style), raw("  "), raw(desc)]));
+            lines.push(Line::from(vec![
+                raw("    "),
+                span(sym, style),
+                raw("  "),
+                raw(desc),
+            ]));
         }
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(raw("  Per-response history (shown right of stats, newest on left):")));
+    lines.push(Line::from(raw(
+        "  Per-response history (shown right of stats, newest on left):",
+    )));
     lines.push(Line::from(""));
     if ascii {
         for (sym, desc) in [
-            ("o", "fast     (RTT < 25% of recent baseline)  \u{2014}  bright"),
+            (
+                "o",
+                "fast     (RTT < 25% of recent baseline)  \u{2014}  bright",
+            ),
             ("o", "normal   (within normal range)  \u{2014}  medium"),
-            ("O", "elevated (RTT > 175% of recent baseline)  \u{2014}  dim"),
+            (
+                "O",
+                "elevated (RTT > 175% of recent baseline)  \u{2014}  dim",
+            ),
             ("X", "dropped"),
             (".", "pending / in-flight"),
         ] {
-            lines.push(Line::from(vec![raw("    "), span(sym, bld), raw("  "), raw(desc)]));
+            lines.push(Line::from(vec![
+                raw("    "),
+                span(sym, bld),
+                raw("  "),
+                raw(desc),
+            ]));
         }
     } else {
         for (sym, desc) in [
-            ("\u{25CB}", "fast     (RTT < 25% of recent baseline)  \u{2014}  bright"),
-            ("\u{25CB}", "normal   (within normal range)  \u{2014}  medium"),
-            ("O",        "elevated (RTT > 175% of recent baseline)  \u{2014}  dim"),
-            ("X",        "dropped"),
-            (".",        "pending / in-flight"),
+            (
+                "\u{25CB}",
+                "fast     (RTT < 25% of recent baseline)  \u{2014}  bright",
+            ),
+            (
+                "\u{25CB}",
+                "normal   (within normal range)  \u{2014}  medium",
+            ),
+            (
+                "O",
+                "elevated (RTT > 175% of recent baseline)  \u{2014}  dim",
+            ),
+            ("X", "dropped"),
+            (".", "pending / in-flight"),
         ] {
-            lines.push(Line::from(vec![raw("    "), span(sym, bld), raw("  "), raw(desc)]));
+            lines.push(Line::from(vec![
+                raw("    "),
+                span(sym, bld),
+                raw("  "),
+                raw(desc),
+            ]));
         }
     }
     lines.push(Line::from(""));
     lines.push(Line::from(raw("  Baseline = recent p95 RTT.  fast and normal both use \u{25CB} \u{2014} normal is dimmer.")));
-    lines.push(Line::from(raw("  All three speed levels use shades of the theme green \u{2014} no red circles.")));
+    lines.push(Line::from(raw(
+        "  All three speed levels use shades of the theme green \u{2014} no red circles.",
+    )));
 
     // Range bar
     lines.push(Line::from(""));
@@ -1683,13 +2603,45 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     }
     lines.push(Line::from(""));
     if ascii {
-        lines.push(Line::from(vec![raw("  "), span("|", grn), raw("  window minimum \u{2014} best RTT in the rolling window")]));
-        lines.push(Line::from(vec![raw("  "), span("o", yel), raw("  current RTT position  ("), span("^ rising", yel), raw("  "), span("v falling", yel), raw(")")]));
-        lines.push(Line::from(vec![raw("  "), span("*..", dim), raw("  fading trail \u{2014} up to 4 previous positions")]));
+        lines.push(Line::from(vec![
+            raw("  "),
+            span("|", grn),
+            raw("  window minimum \u{2014} best RTT in the rolling window"),
+        ]));
+        lines.push(Line::from(vec![
+            raw("  "),
+            span("o", yel),
+            raw("  current RTT position  ("),
+            span("^ rising", yel),
+            raw("  "),
+            span("v falling", yel),
+            raw(")"),
+        ]));
+        lines.push(Line::from(vec![
+            raw("  "),
+            span("*..", dim),
+            raw("  fading trail \u{2014} up to 4 previous positions"),
+        ]));
     } else {
-        lines.push(Line::from(vec![raw("  "), span("\u{2577}", grn), raw("  window minimum \u{2014} best RTT in the rolling window")]));
-        lines.push(Line::from(vec![raw("  "), span("\u{25cf}", yel), raw("  current RTT position  ("), span("\u{2197} rising", yel), raw("  "), span("\u{2198} falling", yel), raw(")")]));
-        lines.push(Line::from(vec![raw("  "), span("\u{2022}\u{00b7}\u{00b7}", dim), raw("   fading trail \u{2014} up to 4 previous positions")]));
+        lines.push(Line::from(vec![
+            raw("  "),
+            span("\u{2577}", grn),
+            raw("  window minimum \u{2014} best RTT in the rolling window"),
+        ]));
+        lines.push(Line::from(vec![
+            raw("  "),
+            span("\u{25cf}", yel),
+            raw("  current RTT position  ("),
+            span("\u{2197} rising", yel),
+            raw("  "),
+            span("\u{2198} falling", yel),
+            raw(")"),
+        ]));
+        lines.push(Line::from(vec![
+            raw("  "),
+            span("\u{2022}\u{00b7}\u{00b7}", dim),
+            raw("   fading trail \u{2014} up to 4 previous positions"),
+        ]));
     }
     lines.push(Line::from("  X    most recent probe was a drop"));
 
@@ -1722,11 +2674,17 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
         ]));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from("  Past on the left; newest samples on the right (now)."));
+    lines.push(Line::from(
+        "  Past on the left; newest samples on the right (now).",
+    ));
     if ascii {
-        lines.push(Line::from("  Each character encodes 2 samples across 4 height levels."));
+        lines.push(Line::from(
+            "  Each character encodes 2 samples across 4 height levels.",
+        ));
     } else {
-        lines.push(Line::from("  Each braille cell encodes 2 samples across 4 height levels."));
+        lines.push(Line::from(
+            "  Each braille cell encodes 2 samples across 4 height levels.",
+        ));
     }
     lines.push(Line::from(vec![
         raw("  "),
@@ -1740,23 +2698,57 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
         raw(" = drop or no data"),
     ]));
     if ascii {
-        lines.push(Line::from("  Omit --ascii to use braille characters (requires a UTF-8 terminal)."));
+        lines.push(Line::from(
+            "  Omit --ascii to use braille characters (requires a UTF-8 terminal).",
+        ));
     } else {
-        lines.push(Line::from("  Use --ascii for block characters instead of braille."));
+        lines.push(Line::from(
+            "  Use --ascii for block characters instead of braille.",
+        ));
     }
 
     // View switching
     lines.push(Line::from(""));
     lines.push(Line::from(span("View switching  (v / 0-8):", hdr)));
     lines.push(Line::from("  v  opens the view picker"));
-    lines.push(Line::from("  0=list/single  1=graph  2=ekg  3=bars  4=cards  5=scatter  6=radar  7=worm  8=bubble"));
+    lines.push(Line::from(
+        "  0=list/single  1=graph  2=ekg  3=bars  4=cards  5=scatter  6=radar  7=worm  8=bubble",
+    ));
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![raw("  "), span("list   ", bld), raw("  one line per target, no graph - useful for many targets")]));
-    lines.push(Line::from(vec![raw("  "), span("graph  ", bld), raw("  fullscreen area chart with labelled Y-axis, gridlines, and "), span("avg", dim), raw(" / "), span("p95", dim), raw(" reference lines  ("), span("y", bld), raw(" sets the chart scale, "), span("x", bld), raw(" the time axis)")]));
+    lines.push(Line::from(vec![
+        raw("  "),
+        span("list   ", bld),
+        raw("  one line per target, no graph - useful for many targets"),
+    ]));
+    lines.push(Line::from(vec![
+        raw("  "),
+        span("graph  ", bld),
+        raw("  fullscreen area chart with labelled Y-axis, gridlines, and "),
+        span("avg", dim),
+        raw(" / "),
+        span("p95", dim),
+        raw(" reference lines  ("),
+        span("y", bld),
+        raw(" sets the chart scale, "),
+        span("x", bld),
+        raw(" the time axis)"),
+    ]));
     lines.push(Line::from("          arrow keys adjust them directly: Up/Down scale (also in ekg, bars), Left/Right time axis (also in ekg)"));
-    lines.push(Line::from(vec![raw("  "), span("worm   ", bld), raw("  retro worm screensaver - classic CGA palette")]));
-    lines.push(Line::from(vec![raw("  "), span("radar  ", bld), raw("  radar sweep - targets plotted by current RTT")]));
-    lines.push(Line::from(vec![raw("  "), span("ekg    ", bld), raw("  EKG monitor - scrolling latency trace")] ));
+    lines.push(Line::from(vec![
+        raw("  "),
+        span("worm   ", bld),
+        raw("  retro worm screensaver - classic CGA palette"),
+    ]));
+    lines.push(Line::from(vec![
+        raw("  "),
+        span("radar  ", bld),
+        raw("  radar sweep - targets plotted by current RTT"),
+    ]));
+    lines.push(Line::from(vec![
+        raw("  "),
+        span("ekg    ", bld),
+        raw("  EKG monitor - scrolling latency trace"),
+    ]));
 
     // Rolling window
     lines.push(Line::from(""));
@@ -1765,24 +2757,47 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from(vec![
         raw("  Stats are computed over a sliding time window (10s\u{2013}24h; default 1h) or lifetime (-w 0)."),
     ]));
-    lines.push(Line::from("  Only probes sent within the window are counted; older results expire automatically."));
-    lines.push(Line::from("  Set the window with -w:  vlat -w 60s   vlat -w 10m   vlat -w 1h   vlat -w 0 (lifetime)"));
+    lines.push(Line::from(
+        "  Only probes sent within the window are counted; older results expire automatically.",
+    ));
+    lines.push(Line::from(
+        "  Set the window with -w:  vlat -w 60s   vlat -w 10m   vlat -w 1h   vlat -w 0 (lifetime)",
+    ));
     lines.push(Line::from(""));
     lines.push(Line::from("  Window-based:"));
     for (name, what) in [
         ("avg", "mean RTT over the window"),
         ("min", "best RTT seen in the window"),
         ("max", "worst RTT seen in the window"),
-        ("jtr", "average jitter (mean abs. diff. between consecutive RTTs)"),
-        ("mtr", "mean time to reliability \u{2014} avg \u{00f7} (1 \u{2212} loss rate)"),
+        (
+            "jtr",
+            "average jitter (mean abs. diff. between consecutive RTTs)",
+        ),
+        (
+            "mtr",
+            "mean time to reliability \u{2014} avg \u{00f7} (1 \u{2212} loss rate)",
+        ),
         ("drp", "drops and loss % in the window"),
-        ("RTT color", "green/red trend is relative to the window average"),
+        (
+            "RTT color",
+            "green/red trend is relative to the window average",
+        ),
     ] {
-        lines.push(Line::from(vec![raw("    "), span(name, bld), raw("  "), raw(what)]));
+        lines.push(Line::from(vec![
+            raw("    "),
+            span(name, bld),
+            raw("  "),
+            raw(what),
+        ]));
     }
-    lines.push(Line::from("  Every numeric column (cv, jitpct, p50, ...) and every sort key follows the setting."));
+    lines.push(Line::from(
+        "  Every numeric column (cv, jitpct, p50, ...) and every sort key follows the setting.",
+    ));
     lines.push(Line::from("  Lifetime percentiles (p01\u{2013}p99, jitpct) use a compact histogram: within 1%, exact min/max."));
-    lines.push(Line::from(format!("  Text columns: {}.", TEXT_COLUMNS_WINDOW_NOTE)));
+    lines.push(Line::from(format!(
+        "  Text columns: {}.",
+        TEXT_COLUMNS_WINDOW_NOTE
+    )));
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         raw("  Press "),
@@ -1791,7 +2806,9 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     ]));
     lines.push(Line::from(vec![
         raw("  Use "),
-        span("x", bld), raw(" or "), span("--span", bld),
+        span("x", bld),
+        raw(" or "),
+        span("--span", bld),
         raw(" to set the graph and ekg time axis, and "),
         span("-w", bld),
         raw(" to set the starting window (default 1h; 0 = lifetime)."),
@@ -1801,7 +2818,9 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from(""));
     lines.push(Line::from(span("Sorting  (multi-target):", hdr)));
     lines.push(Line::from(""));
-    lines.push(Line::from("  When watching multiple targets, rows can be sorted automatically in any view."));
+    lines.push(Line::from(
+        "  When watching multiple targets, rows can be sorted automatically in any view.",
+    ));
     lines.push(Line::from(vec![
         raw("  Press "),
         span("s", bld),
@@ -1811,12 +2830,29 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     ]));
     lines.push(Line::from(""));
     for (mode, desc) in [
-        ("auto", "starts in mtr order \u{2014} best performers rise, worst sink (default)"),
-        ("mtr ", "best performers rise to the top; worst sink \u{2014} re-evaluated periodically"),
-        ("name", "alphabetical by label, hostname, or IP \u{2014} grouped by probe type"),
-        ("none", "specified order matching the command-line argument list"),
+        (
+            "auto",
+            "starts in mtr order \u{2014} best performers rise, worst sink (default)",
+        ),
+        (
+            "mtr ",
+            "best performers rise to the top; worst sink \u{2014} re-evaluated periodically",
+        ),
+        (
+            "name",
+            "alphabetical by label, hostname, or IP \u{2014} grouped by probe type",
+        ),
+        (
+            "none",
+            "specified order matching the command-line argument list",
+        ),
     ] {
-        lines.push(Line::from(vec![raw("    "), span(mode, bld), raw("  "), raw(desc)]));
+        lines.push(Line::from(vec![
+            raw("    "),
+            span(mode, bld),
+            raw("  "),
+            raw(desc),
+        ]));
     }
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
@@ -1833,44 +2869,76 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
         span("avg \u{00f7} (1 \u{2212} loss rate)", bld),
         raw(" \u{2014} penalises both high latency and packet loss."),
     ]));
-    lines.push(Line::from(vec![
-        raw("  Targets with fewer than 3 samples or still waiting for a reply are not reordered."),
-    ]));
+    lines.push(Line::from(vec![raw(
+        "  Targets with fewer than 3 samples or still waiting for a reply are not reordered.",
+    )]));
 
     lines.push(Line::from(""));
     lines.push(Line::from(span("Exit summary:", hdr)));
-    lines.push(Line::from("  (every value covers the whole session, whatever the -w window)"));
+    lines.push(Line::from(
+        "  (every value covers the whole session, whatever the -w window)",
+    ));
     lines.push(Line::from(""));
-    lines.push(Line::from("  One target: three lines shaped like the single view, in every view:"));
-    lines.push(Line::from("    vlat: example.org  93.184.216.34  ran 2h 14m 05s"));
+    lines.push(Line::from(
+        "  One target: three lines shaped like the single view, in every view:",
+    ));
+    lines.push(Line::from(
+        "    vlat: example.org  93.184.216.34  ran 2h 14m 05s",
+    ));
     lines.push(Line::from("          avg 12.4  range 10-88  jitter 1.58  loss 9\u{00b7}8,040 (0.11%)  quality good  p95 15.0"));
-    lines.push(Line::from("          sent 8,040  received 8,031  address changes 2"));
+    lines.push(Line::from(
+        "          sent 8,040  received 8,031  address changes 2",
+    ));
     lines.push(Line::from("    line 2: the base stats not hidden with x, then the quality word and number columns that are on"));
     lines.push(Line::from("    quality: judged over the whole run (slow / jittery / spiky / good; never degraded, which needs a recent baseline)"));
-    lines.push(Line::from("    dup and address changes appear only when non-zero"));
-    lines.push(Line::from("  Several targets (or any deleted during the run): a table, columns:"));
+    lines.push(Line::from(
+        "    dup and address changes appear only when non-zero",
+    ));
+    lines.push(Line::from(
+        "  Several targets (or any deleted during the run): a table, columns:",
+    ));
     for (name, desc) in [
         ("avg     ", "average RTT"),
         ("range   ", "best-worst RTT"),
         ("jitter  ", "average jitter"),
         ("loss    ", "drop count and loss %"),
-        ("dup     ", "duplicate count and % (only when some target had duplicates)"),
-        ("changes ", "number of times the target's IP address changed (only when some did)"),
-        ("p95 ... ", "the number columns that are on (p95 by default; mtr, std, p99 ... when enabled)"),
+        (
+            "dup     ",
+            "duplicate count and % (only when some target had duplicates)",
+        ),
+        (
+            "changes ",
+            "number of times the target's IP address changed (only when some did)",
+        ),
+        (
+            "p95 ... ",
+            "the number columns that are on (p95 by default; mtr, std, p99 ... when enabled)",
+        ),
         ("sent    ", "total probes transmitted"),
         ("received", "probes that got a response"),
     ] {
-        lines.push(Line::from(vec![raw("    "), span(name, bld), raw("  "), raw(desc)]));
+        lines.push(Line::from(vec![
+            raw("    "),
+            span(name, bld),
+            raw("  "),
+            raw(desc),
+        ]));
     }
-    lines.push(Line::from("  One line per target, times in milliseconds. Too wide for the terminal: columns drop"));
+    lines.push(Line::from(
+        "  One line per target, times in milliseconds. Too wide for the terminal: columns drop",
+    ));
     lines.push(Line::from("  right to left (extras, then dup / changes, received, sent, jitter, range; never avg or loss),"));
     lines.push(Line::from("  then names shorten, then the address goes; a note below the table lists what was left out"));
-    lines.push(Line::from("  and how to see it: vlat --summary prints a saved session's summary with every column."));
+    lines.push(Line::from(
+        "  and how to see it: vlat --summary prints a saved session's summary with every column.",
+    ));
 
     // Probe modes
     lines.push(Line::from(""));
     lines.push(Line::from(span("Probe modes:", hdr)));
-    lines.push(Line::from("  (RTT is measured from probe start to first valid response for all types)"));
+    lines.push(Line::from(
+        "  (RTT is measured from probe start to first valid response for all types)",
+    ));
     lines.push(Line::from(""));
     for (name, desc) in [
         ("icmp ", "Raw ICMP echo \u{2014} most accurate; requires root or CAP_NET_RAW."),
@@ -1890,14 +2958,22 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
         lines.push(Line::from(vec![raw("  "), span(name, bld), raw("  "), raw(desc)]));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from("  exec probes set VLAT_HOST, VLAT_IP, VLAT_PORT in the child environment."));
-    lines.push(Line::from("  All probes are killed after the timeout (max 60s); exec procs receive SIGKILL."));
+    lines.push(Line::from(
+        "  exec probes set VLAT_HOST, VLAT_IP, VLAT_PORT in the child environment.",
+    ));
+    lines.push(Line::from(
+        "  All probes are killed after the timeout (max 60s); exec procs receive SIGKILL.",
+    ));
 
     // ICMP permissions
     lines.push(Line::from(""));
     lines.push(Line::from(span("ICMP permissions:", hdr)));
-    lines.push(Line::from("  ICMP is the default mode; if it is unavailable vlat exits with an error."));
-    lines.push(Line::from("  Use --mode udp (or host:udp / host:tcp:443 per target) to probe without privileges."));
+    lines.push(Line::from(
+        "  ICMP is the default mode; if it is unavailable vlat exits with an error.",
+    ));
+    lines.push(Line::from(
+        "  Use --mode udp (or host:udp / host:tcp:443 per target) to probe without privileges.",
+    ));
     lines.push(Line::from("  To enable ICMP:"));
     lines.push(Line::from("    sudo vlat ..."));
     lines.push(Line::from("    sudo setcap cap_net_raw+ep $(which vlat)"));
@@ -1919,46 +2995,59 @@ pub const SAVE_DEFAULTS_DIALOG_H: u16 = 20;
 pub fn draw_save_defaults_dialog(
     f: &mut Frame,
     area: Rect,
-    view_name:       Option<&str>,
-    theme_name:      &str,
-    sort_name:       &str,
-    config_path:     &str,
-    save_view:       Option<bool>,
-    save_theme:      Option<bool>,
-    save_sort:       Option<bool>,
-    save_keys:       Option<bool>,
-    save_window:     Option<bool>,
-    save_scale:      Option<bool>,
-    save_span:       Option<bool>,
-    save_cols:       Option<bool>,
-    cursor:          usize,
-    keys_current:    bool,
-    window_current:  u64,
-    scale_current:   Option<f64>,
-    span_current:    Option<u64>,
-    cols_delta:      &str,
-    file_view:       Option<&str>,
-    file_theme:      Option<&str>,
-    file_sort:       Option<&str>,
-    file_keys:       Option<&str>,
-    file_window:     Option<&str>,
-    file_scale:      Option<f64>,
-    file_span:       Option<u64>,
-    file_cols:       Option<&str>,
-    ascii:           bool,
-    theme:           &Theme,
+    view_name: Option<&str>,
+    theme_name: &str,
+    sort_name: &str,
+    config_path: &str,
+    save_view: Option<bool>,
+    save_theme: Option<bool>,
+    save_sort: Option<bool>,
+    save_keys: Option<bool>,
+    save_window: Option<bool>,
+    save_scale: Option<bool>,
+    save_span: Option<bool>,
+    save_cols: Option<bool>,
+    cursor: usize,
+    keys_current: bool,
+    window_current: u64,
+    scale_current: Option<f64>,
+    span_current: Option<u64>,
+    cols_delta: &str,
+    file_view: Option<&str>,
+    file_theme: Option<&str>,
+    file_sort: Option<&str>,
+    file_keys: Option<&str>,
+    file_window: Option<&str>,
+    file_scale: Option<f64>,
+    file_span: Option<u64>,
+    file_cols: Option<&str>,
+    ascii: bool,
+    theme: &Theme,
 ) {
-    let key_sty  = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let val_sty  = Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::BOLD);
-    let dim_sty  = Style::default().fg(theme.c(theme.dlg_help_label));
-    let hdr_sty  = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
-    let sel_fg   = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
-    let sel_bg   = Style::default().bg(theme.dlg_help_title);
-    let hint_sty = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
+    let key_sty = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let val_sty = Style::default()
+        .fg(theme.dlg_help_title)
+        .add_modifier(Modifier::BOLD);
+    let dim_sty = Style::default().fg(theme.c(theme.dlg_help_label));
+    let hdr_sty = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
+    let sel_bg = Style::default().bg(theme.dlg_help_title);
+    let hint_sty = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
 
     let title = Line::from(Span::styled(
         " d \u{2014} save defaults ",
-        Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
     ));
 
     let nav_hint = if ascii {
@@ -1967,13 +3056,15 @@ pub fn draw_save_defaults_dialog(
         "  \u{2191}\u{2193} navigate   Space/Enter toggle / select   Esc cancel"
     };
 
-    let check_on    = if ascii { "[x] " } else { "[\u{2713}] " };
-    let check_off   = "[ ] ";
+    let check_on = if ascii { "[x] " } else { "[\u{2713}] " };
+    let check_off = "[ ] ";
     let check_clear = if ascii { "[-] " } else { "[\u{00d7}] " };
-    let check_dis   = if ascii { "[-] " } else { "[\u{2014}] " };
-    let ellipsis    = if ascii { "..." } else { "\u{2026}" };
-    let ell_w       = if ascii { 3usize } else { 1 };
-    let clr_sty     = Style::default().fg(theme.dlg_warning).add_modifier(Modifier::DIM);
+    let check_dis = if ascii { "[-] " } else { "[\u{2014}] " };
+    let ellipsis = if ascii { "..." } else { "\u{2026}" };
+    let ell_w = if ascii { 3usize } else { 1 };
+    let clr_sty = Style::default()
+        .fg(theme.dlg_warning)
+        .add_modifier(Modifier::DIM);
 
     // Column layout (inside dialog borders):
     //   2   indent
@@ -1999,15 +3090,24 @@ pub fn draw_save_defaults_dialog(
 
     // Build a tristate toggle row.
     // state: Some(true)=save, None=skip, Some(false)=clear
-    let make_row = |key: &str, state: Option<bool>, curr_val: &str, file_val: Option<&str>, is_sel: bool| -> Line {
+    let make_row = |key: &str,
+                    state: Option<bool>,
+                    curr_val: &str,
+                    file_val: Option<&str>,
+                    is_sel: bool|
+     -> Line {
         let (check, check_style_normal) = match state {
-            Some(true)  => (check_on,    key_sty),
-            None        => (check_off,   dim_sty),
+            Some(true) => (check_on, key_sty),
+            None => (check_off, dim_sty),
             Some(false) => (check_clear, clr_sty),
         };
-        let curr_col  = truncate(curr_val);
+        let curr_col = truncate(curr_val);
         let saved_col = file_val.unwrap_or(not_set);
-        let curr_sty  = if state == Some(false) { clr_sty } else { val_sty };
+        let curr_sty = if state == Some(false) {
+            clr_sty
+        } else {
+            val_sty
+        };
         if is_sel {
             Line::from(vec![
                 Span::styled(format!("  {} ", check), sel_fg),
@@ -2015,7 +3115,8 @@ pub fn draw_save_defaults_dialog(
                 Span::styled(curr_col, sel_fg),
                 Span::styled(saved_col.to_owned(), sel_fg),
                 Span::raw("  "),
-            ]).style(sel_bg)
+            ])
+            .style(sel_bg)
         } else {
             Line::from(vec![
                 Span::styled(format!("  {} ", check), check_style_normal),
@@ -2026,11 +3127,11 @@ pub fn draw_save_defaults_dialog(
         }
     };
 
-    let keys_str   = if keys_current { "on" } else { "off" };
+    let keys_str = if keys_current { "on" } else { "off" };
     let window_str = crate::cli::format_window_hms(window_current);
-    let scale_str  = scale_setting_str(scale_current);
-    let span_str   = span_setting_str(span_current);
-    let file_span  = file_span.map(|v| span_setting_str(Some(v)));
+    let scale_str = scale_setting_str(scale_current);
+    let span_str = span_setting_str(span_current);
+    let file_span = file_span.map(|v| span_setting_str(Some(v)));
     let file_scale = file_scale.map(|v| scale_setting_str(Some(v)));
 
     let view_row = if let Some(vn) = view_name {
@@ -2047,19 +3148,28 @@ pub fn draw_save_defaults_dialog(
         ])
     };
 
-    let theme_row  = make_row("theme",   save_theme,  theme_name,    file_theme,  cursor == 1);
-    let sort_row   = make_row("sort",    save_sort,   sort_name,     file_sort,   cursor == 2);
-    let keys_row   = make_row("keys",    save_keys,   keys_str,      file_keys,   cursor == 3);
-    let window_row = make_row("window",  save_window, &window_str,   file_window, cursor == 4);
-    let scale_row  = make_row("scale",   save_scale,  &scale_str,    file_scale.as_deref(), cursor == 5);
-    let span_row   = make_row("span",    save_span,   &span_str,     file_span.as_deref(), cursor == 6);
-    let cols_row   = make_row("columns", save_cols,   cols_delta,    file_cols,   cursor == 7);
+    let theme_row = make_row("theme", save_theme, theme_name, file_theme, cursor == 1);
+    let sort_row = make_row("sort", save_sort, sort_name, file_sort, cursor == 2);
+    let keys_row = make_row("keys", save_keys, keys_str, file_keys, cursor == 3);
+    let window_row = make_row("window", save_window, &window_str, file_window, cursor == 4);
+    let scale_row = make_row(
+        "scale",
+        save_scale,
+        &scale_str,
+        file_scale.as_deref(),
+        cursor == 5,
+    );
+    let span_row = make_row(
+        "span",
+        save_span,
+        &span_str,
+        file_span.as_deref(),
+        cursor == 6,
+    );
+    let cols_row = make_row("columns", save_cols, cols_delta, file_cols, cursor == 7);
 
     let save_row = if cursor == 8 {
-        Line::from(vec![
-            Span::styled("  [ Save ]  ", sel_fg),
-            Span::raw("  "),
-        ]).style(sel_bg)
+        Line::from(vec![Span::styled("  [ Save ]  ", sel_fg), Span::raw("  ")]).style(sel_bg)
     } else {
         Line::from(Span::styled("  [ Save ]", key_sty))
     };
@@ -2067,7 +3177,11 @@ pub fn draw_save_defaults_dialog(
     // Same full-width rule color as the main menu's plain divider, separating
     // the settings rows from the save action instead of a bare blank line.
     let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
-    let rule_fill = if ascii { "-".repeat(68) } else { "\u{2500}".repeat(68) };
+    let rule_fill = if ascii {
+        "-".repeat(68)
+    } else {
+        "\u{2500}".repeat(68)
+    };
     let action_rule = Line::from(Span::styled(format!("  {}", rule_fill), rule_sty));
 
     // Header row: align "current" and "saved default" with data columns
@@ -2081,9 +3195,9 @@ pub fn draw_save_defaults_dialog(
     // Legend explaining the three toggle states
     let legend_row = Line::from(vec![
         Span::raw("  "),
-        Span::styled(check_on,    key_sty),
+        Span::styled(check_on, key_sty),
         Span::styled("save   ", dim_sty),
-        Span::styled(check_off,   dim_sty),
+        Span::styled(check_off, dim_sty),
         Span::styled("skip   ", dim_sty),
         Span::styled(check_clear, clr_sty),
         Span::styled("clear from file", hdr_sty),
@@ -2094,7 +3208,10 @@ pub fn draw_save_defaults_dialog(
         Line::from(Span::styled(nav_hint.to_owned(), hint_sty)),
         legend_row,
         Line::raw(""),
-        Line::from(vec![Span::raw("  "), Span::styled(config_path.to_owned(), dim_sty)]),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(config_path.to_owned(), dim_sty),
+        ]),
         Line::raw(""),
         header_row,
         view_row,
@@ -2110,19 +3227,21 @@ pub fn draw_save_defaults_dialog(
         Line::raw(""),
     ];
 
-    let content_h   = body.len() as u16;
-    let ideal_h     = content_h + 2;
-    let dialog_h    = ideal_h.min(area.height);
-    let dialog_w    = 72u16.min(area.width.saturating_sub(4));
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 72u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
@@ -2131,36 +3250,61 @@ pub fn draw_save_defaults_dialog(
 const ABOUT_MAX_W: u16 = 76;
 
 /// Width of the about dialog for a given screen width.
-fn about_dialog_w(area_w: u16) -> u16 { ABOUT_MAX_W.min(area_w.saturating_sub(4)) }
+fn about_dialog_w(area_w: u16) -> u16 {
+    ABOUT_MAX_W.min(area_w.saturating_sub(4))
+}
 
 /// Body lines of the about dialog, wrapped to fit inside a `dialog_w`-wide box.
 /// Every line wraps (nothing is clipped at the border): a `label value` row
 /// stays on one line when it fits, otherwise the value moves below the label.
-fn about_lines(command: &str, files: &[crate::cli::InputFile], dialog_w: u16, ascii: bool, theme: &Theme) -> Vec<Line<'static>> {
-    let label = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let desc  = Style::default().fg(theme.c(theme.dlg_help_label));
-    let dim   = Style::default().fg(theme.c(theme.dlg_timer)).add_modifier(Modifier::DIM);
-    let dash  = if ascii { "-" } else { "\u{2014}" };
+fn about_lines(
+    command: &str,
+    files: &[crate::cli::InputFile],
+    dialog_w: u16,
+    ascii: bool,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let label = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let desc = Style::default().fg(theme.c(theme.dlg_help_label));
+    let dim = Style::default()
+        .fg(theme.c(theme.dlg_timer))
+        .add_modifier(Modifier::DIM);
+    let dash = if ascii { "-" } else { "\u{2014}" };
     const INDENT: &str = "   ";
     // Usable text width: inside the borders, minus 1 col of padding each side.
     let text_w = (dialog_w as usize).saturating_sub(4).max(8);
     let pad = |indent: &str, text: String, style: Style| {
-        Line::from(vec![Span::raw(format!(" {}", indent)), Span::styled(text, style)])
+        Line::from(vec![
+            Span::raw(format!(" {}", indent)),
+            Span::styled(text, style),
+        ])
     };
 
     let mut lines = Vec::new();
     let tagline = format!("{} modern terminal latency monitor", dash);
     if 5 + tagline.chars().count() <= text_w {
-        lines.push(Line::from(vec![Span::raw(" "), Span::styled("vlat", label), Span::styled(format!(" {}", tagline), desc)]));
+        lines.push(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("vlat", label),
+            Span::styled(format!(" {}", tagline), desc),
+        ]));
     } else {
         lines.push(pad("", "vlat".to_string(), label));
-        for l in wrap_hard(&tagline, text_w) { lines.push(pad("", l, desc)); }
+        for l in wrap_hard(&tagline, text_w) {
+            lines.push(pad("", l, desc));
+        }
     }
 
     let entry = |lines: &mut Vec<Line<'static>>, name: &str, value: &str, force_below: bool| {
         lines.push(Line::raw(""));
         if !force_below && name.len() + 1 + value.chars().count() <= text_w {
-            lines.push(Line::from(vec![Span::raw(" "), Span::styled(format!("{} ", name), label), Span::raw(value.to_string())]));
+            lines.push(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(format!("{} ", name), label),
+                Span::raw(value.to_string()),
+            ]));
         } else {
             lines.push(pad("", name.to_string(), label));
             for l in wrap_hard(value, text_w.saturating_sub(INDENT.len()).max(8)) {
@@ -2168,7 +3312,12 @@ fn about_lines(command: &str, files: &[crate::cli::InputFile], dialog_w: u16, as
             }
         }
     };
-    entry(&mut lines, "version", &format!("v{}", crate::cli::VERSION), false);
+    entry(
+        &mut lines,
+        "version",
+        &format!("v{}", crate::cli::VERSION),
+        false,
+    );
     entry(&mut lines, "command", command, true);
 
     // Input files: "   role      path (note)", the path wrapped under itself.
@@ -2183,7 +3332,11 @@ fn about_lines(command: &str, files: &[crate::cli::InputFile], dialog_w: u16, as
             let chunks = wrap_hard(&file.path, path_w);
             let last = chunks.len().saturating_sub(1);
             for (i, chunk) in chunks.into_iter().enumerate() {
-                let lead = if i == 0 { format!(" {INDENT}{:<role_w$}  ", file.role) } else { " ".repeat(1 + lead_w) };
+                let lead = if i == 0 {
+                    format!(" {INDENT}{:<role_w$}  ", file.role)
+                } else {
+                    " ".repeat(1 + lead_w)
+                };
                 let mut spans = vec![Span::styled(lead, desc), Span::raw(chunk.clone())];
                 if i == last {
                     if let Some(n) = &note {
@@ -2195,8 +3348,13 @@ fn about_lines(command: &str, files: &[crate::cli::InputFile], dialog_w: u16, as
                             let note_lines = wrap_hard(n.trim_start(), path_w);
                             let n_last = note_lines.len().saturating_sub(1);
                             for (j, nl) in note_lines.into_iter().enumerate() {
-                                let l = vec![Span::raw(" ".repeat(1 + lead_w)), Span::styled(nl, dim)];
-                                if j == n_last { spans = l; } else { lines.push(Line::from(l)); }
+                                let l =
+                                    vec![Span::raw(" ".repeat(1 + lead_w)), Span::styled(nl, dim)];
+                                if j == n_last {
+                                    spans = l;
+                                } else {
+                                    lines.push(Line::from(l));
+                                }
                             }
                         }
                     }
@@ -2217,7 +3375,10 @@ fn wrap_hard(s: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     for line in crate::ui::labels::wrap_text(s, width) {
         let chars: Vec<char> = line.chars().collect();
-        if chars.is_empty() { out.push(String::new()); continue; }
+        if chars.is_empty() {
+            out.push(String::new());
+            continue;
+        }
         for chunk in chars.chunks(width.max(1)) {
             out.push(chunk.iter().collect());
         }
@@ -2226,71 +3387,111 @@ fn wrap_hard(s: &str, width: usize) -> Vec<String> {
 }
 
 /// Rows the about dialog needs (body + borders), for growing the inline viewport.
-pub fn about_dialog_height(command: &str, files: &[crate::cli::InputFile], area_w: u16, ascii: bool, theme: &Theme) -> u16 {
+pub fn about_dialog_height(
+    command: &str,
+    files: &[crate::cli::InputFile],
+    area_w: u16,
+    ascii: bool,
+    theme: &Theme,
+) -> u16 {
     about_lines(command, files, about_dialog_w(area_w), ascii, theme).len() as u16 + 2
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_about_dialog(f: &mut Frame, area: Rect, logo: &LogoAnim, command: &str, files: &[crate::cli::InputFile], ascii: bool, theme: &Theme) {
-    let dialog_w    = about_dialog_w(area.width);
-    let body        = about_lines(command, files, dialog_w, ascii, theme);
-    let dialog_h    = (body.len() as u16 + 2).min(area.height);
+pub fn draw_about_dialog(
+    f: &mut Frame,
+    area: Rect,
+    logo: &LogoAnim,
+    command: &str,
+    files: &[crate::cli::InputFile],
+    ascii: bool,
+    theme: &Theme,
+) {
+    let dialog_w = about_dialog_w(area.width);
+    let body = about_lines(command, files, dialog_w, ascii, theme);
+    let dialog_h = (body.len() as u16 + 2).min(area.height);
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     if !ascii && dialog_area.y >= area.y + 4 {
         let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
         let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
-        logo.render(f, Rect::new(logo_x, logo_y, LogoAnim::WIDTH.min(area.width), LogoAnim::HEIGHT), theme);
+        logo.render(
+            f,
+            Rect::new(
+                logo_x,
+                logo_y,
+                LogoAnim::WIDTH.min(area.width),
+                LogoAnim::HEIGHT,
+            ),
+            theme,
+        );
     }
 
-    let title = Line::from(Span::styled(" about ", Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD)));
+    let title = Line::from(Span::styled(
+        " about ",
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
+    ));
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
 }
 
 pub fn draw_explain_dialog(f: &mut Frame, area: Rect, scroll: u16, ascii: bool, theme: &Theme) {
-    let dialog_w     = 96u16.min(area.width.saturating_sub(2));
-    let dialog_h     = area.height.saturating_sub(2).max(1);
+    let dialog_w = 96u16.min(area.width.saturating_sub(2));
+    let dialog_h = area.height.saturating_sub(2).max(1);
     let visible_rows = dialog_h.saturating_sub(2); // subtract borders
 
-    let title_style  = Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD);
+    let title_style = Style::default()
+        .fg(Color::Black)
+        .bg(theme.dlg_help_title)
+        .add_modifier(Modifier::BOLD);
     let border_style = Style::default().fg(theme.dlg_help_title);
 
     if visible_rows < EXPLAIN_MIN_ROWS {
         // Viewport too small - show a short notice instead
         let msg = Line::from(vec![
             Span::raw("  "),
-            Span::styled("terminal too small \u{2014} resize to see explain", Style::default().fg(theme.c(theme.dlg_timer))),
+            Span::styled(
+                "terminal too small \u{2014} resize to see explain",
+                Style::default().fg(theme.c(theme.dlg_timer)),
+            ),
         ]);
-        let small_w    = 52u16.min(area.width);
-        let small_h    = 3u16.min(area.height);
+        let small_w = 52u16.min(area.width);
+        let small_h = 3u16.min(area.height);
         let small_area = centered_rect(small_w, small_h, area);
         f.render_widget(Clear, small_area);
         f.render_widget(
-            Paragraph::new(vec![msg])
-                .block(Block::default()
+            Paragraph::new(vec![msg]).block(
+                Block::default()
                     .borders(Borders::ALL)
                     .border_style(border_style)
-                    .title(Line::from(Span::styled(" explain ", title_style)))),
+                    .title(Line::from(Span::styled(" explain ", title_style))),
+            ),
             small_area,
         );
         return;
     }
 
-    let lines      = explain_content_lines(ascii);
-    let total      = lines.len() as u16;
+    let lines = explain_content_lines(ascii);
+    let total = lines.len() as u16;
     let max_scroll = total.saturating_sub(visible_rows);
-    let scroll     = scroll.min(max_scroll);
+    let scroll = scroll.min(max_scroll);
 
-    let nav_hint = Style::default().fg(theme.c(theme.dlg_timer)).add_modifier(Modifier::DIM);
+    let nav_hint = Style::default()
+        .fg(theme.c(theme.dlg_timer))
+        .add_modifier(Modifier::DIM);
     let title = if total > visible_rows {
         Line::from(vec![
             Span::styled(" explain ", title_style),
@@ -2307,16 +3508,17 @@ pub fn draw_explain_dialog(f: &mut Frame, area: Rect, scroll: u16, ascii: bool, 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(lines)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(border_style)
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(border_style)
+                    .title(title),
+            )
             .scroll((scroll, 0))
             .alignment(Alignment::Left),
         dialog_area,
     );
-    let mut sb_state = ScrollbarState::new(total as usize)
-        .position(scroll as usize);
+    let mut sb_state = ScrollbarState::new(total as usize).position(scroll as usize);
     f.render_stateful_widget(
         Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .style(Style::default().fg(theme.c(theme.dlg_help_label))),
@@ -2330,7 +3532,8 @@ pub const STAT_TOGGLE_COUNT: usize = 27;
 
 /// Full rendered height of the column toggle dialog: 3 header lines, the items,
 /// one separator per section, 1 trailing blank, plus 2 border rows.
-pub const STAT_TOGGLE_DIALOG_H: u16 = 3 + STAT_TOGGLE_COUNT as u16 + STAT_TOGGLE_SECTIONS.len() as u16 + 1 + 2;
+pub const STAT_TOGGLE_DIALOG_H: u16 =
+    3 + STAT_TOGGLE_COUNT as u16 + STAT_TOGGLE_SECTIONS.len() as u16 + 1 + 2;
 
 /// Column id of `bar` (its bit in the space-hidden / no-data / not-in-view
 /// masks) - the single view never draws the range bar.
@@ -2342,29 +3545,35 @@ pub const STAT_TOGGLE_BAR_ROW: usize = 21;
 /// a target row left to right, and the extras follow `EXTRA_STAT_DISPLAY_ORDER`,
 /// so a lower row is dropped sooner on a narrow terminal.
 pub const STAT_TOGGLE_ROW_ORDER: [usize; STAT_TOGGLE_COUNT] = [
-    0, 1, 2, 3, 4,                  // identity: mode name port addr res
-    26, 20, 21, 5, 6, 7, 8,         // row: events recent bar avg range jitter drops
-    25, 23,                         // extras: loss quality
-    11, 12, 13, 14, 15,             //   p01 p10 p50 p95 p99
-    9, 17,                          //   mtr srtt
-    10, 16, 24,                     //   std cv jitpct
-    18, 19,                         //   seen lost
-    22,                             //   status
+    0, 1, 2, 3, 4, // identity: mode name port addr res
+    26, 20, 21, 5, 6, 7, 8, // row: events recent bar avg range jitter drops
+    25, 23, // extras: loss quality
+    11, 12, 13, 14, 15, //   p01 p10 p50 p95 p99
+    9, 17, //   mtr srtt
+    10, 16, 24, //   std cv jitpct
+    18, 19, //   seen lost
+    22, //   status
 ];
 
 /// Section separators: (first dialog row of the section, label).
 pub const STAT_TOGGLE_SECTIONS: [(usize, &str); 3] = [
-    (0,  "identity"),
-    (5,  "row"),
+    (0, "identity"),
+    (5, "row"),
     (12, "extras \u{00b7} narrow screens drop from the bottom"),
 ];
 
 /// Column id shown at dialog row `cursor`.
-pub fn stat_toggle_id(cursor: usize) -> usize { STAT_TOGGLE_ROW_ORDER[cursor] }
+pub fn stat_toggle_id(cursor: usize) -> usize {
+    STAT_TOGGLE_ROW_ORDER[cursor]
+}
 
 /// Rows of the column dialog that `view` can't display (bit i = row i).
 pub fn stat_toggles_not_in_view(view: &str) -> u32 {
-    if view == "single" { 1 << STAT_TOGGLE_BAR_ROW } else { 0 }
+    if view == "single" {
+        1 << STAT_TOGGLE_BAR_ROW
+    } else {
+        0
+    }
 }
 
 /// True when `view` puts its columns in per-target header rows that 'i' can hide.
@@ -2379,7 +3588,7 @@ pub fn columns_hidden_by_headers(view: &str, show_headers: bool) -> bool {
 /// itself stays plain DIM rather than picking up that color, so it reads as text
 /// sitting on the rule instead of part of it.
 fn dialog_section_sep(label: &str, ascii: bool, theme: &Theme) -> Line<'static> {
-    let rule_sty  = Style::default().fg(theme.c(theme.col_key_rule));
+    let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
     let label_sty = Style::default().add_modifier(Modifier::DIM);
     let n = 52usize.saturating_sub(label.chars().count());
     let (lead, fill): (String, String) = if ascii {
@@ -2412,7 +3621,10 @@ pub fn draw_stat_column_toggle_dialog(
 ) {
     let title = Line::from(Span::styled(
         " c \u{2014} columns ",
-        Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
     ));
 
     let nav_hint = if ascii {
@@ -2421,50 +3633,64 @@ pub fn draw_stat_column_toggle_dialog(
         "  \u{2191}\u{2193} navigate   Space toggle   Esc close"
     };
 
-    let dim_style    = Style::default().fg(theme.c(theme.dlg_help_label));
-    let sel_fg       = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
-    let sel_bg       = Style::default().bg(theme.dlg_help_title);
-    let hint_style   = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
-    let narrow_style  = Style::default().fg(theme.dlg_warning).add_modifier(Modifier::DIM);
-    let narrow_sym    = if ascii { "!" } else { "\u{2194}" }; // ↔ — 1 terminal col
-    let no_data_style = Style::default().fg(theme.dlg_warning).add_modifier(Modifier::DIM);
-    let no_data_sym   = if ascii { "?" } else { "\u{00d8}" }; // Ø — 1 terminal col
+    let dim_style = Style::default().fg(theme.c(theme.dlg_help_label));
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
+    let sel_bg = Style::default().bg(theme.dlg_help_title);
+    let hint_style = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
+    let narrow_style = Style::default()
+        .fg(theme.dlg_warning)
+        .add_modifier(Modifier::DIM);
+    let narrow_sym = if ascii { "!" } else { "\u{2194}" }; // ↔ — 1 terminal col
+    let no_data_style = Style::default()
+        .fg(theme.dlg_warning)
+        .add_modifier(Modifier::DIM);
+    let no_data_sym = if ascii { "?" } else { "\u{00d8}" }; // Ø — 1 terminal col
     let not_in_view_style = no_data_style;
-    let not_in_view_sym   = if ascii { "-" } else { "\u{2013}" }; // – — 1 terminal col
+    let not_in_view_sym = if ascii { "-" } else { "\u{2013}" }; // – — 1 terminal col
 
     // enabled row: green check, bright bold name, normal-weight description
-    let check_on_style = Style::default().fg(theme.rtt_good).add_modifier(Modifier::BOLD);
-    let name_on_style  = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let desc_on_style  = dim_style;
+    let check_on_style = Style::default()
+        .fg(theme.rtt_good)
+        .add_modifier(Modifier::BOLD);
+    let name_on_style = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let desc_on_style = dim_style;
     // disabled row: everything muted
     let desc_off_style = hint_style;
 
-    let mark_on  = if ascii { "x" } else { "\u{2713}" };
+    let mark_on = if ascii { "x" } else { "\u{2713}" };
     let mark_off = " ";
-    let sym_style = Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::DIM);
+    let sym_style = Style::default()
+        .fg(theme.dlg_help_title)
+        .add_modifier(Modifier::DIM);
 
     // Per-row indicator symbol — the same glyph shown in the column-keys row.
     // Space for identity columns that have no single-char key symbol.
     let symbols: [&str; STAT_TOGGLE_COUNT] = if ascii {
-        [" ", " ", ":", " ", " ",
-         "~", "r", "j", "v",
-         "w", "s", "0", "1", "p", "5", "9", "%", "t", "u", "d",
-         "o", "|",
-         "i", "q",
-         "J", "L", "e"]
+        [
+            " ", " ", ":", " ", " ", "~", "r", "j", "v", "w", "s", "0", "1", "p", "5", "9", "%",
+            "t", "u", "d", "o", "|", "i", "q", "J", "L", "e",
+        ]
     } else {
-        [" ", " ", ":", " ", "\u{21bb}",
-         "\u{2248}", "\u{21d5}", "\u{03b4}", "\u{21e3}",
-         "\u{03a9}", "\u{00b1}", "\u{2080}", "\u{2081}", "\u{00bd}", "\u{2085}", "\u{2089}", "%", "\u{03c4}", "\u{2191}", "\u{2193}",
-         "\u{25cb}", "\u{258f}",
-         "\u{2139}", "\u{25c7}",
-         "\u{0394}", "\u{2113}", "\u{2301}"]
+        [
+            " ", " ", ":", " ", "\u{21bb}", "\u{2248}", "\u{21d5}", "\u{03b4}", "\u{21e3}",
+            "\u{03a9}", "\u{00b1}", "\u{2080}", "\u{2081}", "\u{00bd}", "\u{2085}", "\u{2089}",
+            "%", "\u{03c4}", "\u{2191}", "\u{2193}", "\u{25cb}", "\u{258f}", "\u{2139}",
+            "\u{25c7}", "\u{0394}", "\u{2113}", "\u{2301}",
+        ]
     };
 
     // Named section separator — rule chars use col_key_rule, label uses plain DIM,
     // matching the column-key row and rule style in the main display.
     macro_rules! section_sep {
-        ($label:expr) => { dialog_section_sep($label, ascii, theme) };
+        ($label:expr) => {
+            dialog_section_sep($label, ascii, theme)
+        };
     }
 
     // (name, description, is_enabled), indexed by column id (not dialog row -
@@ -2473,33 +3699,129 @@ pub fn draw_stat_column_toggle_dialog(
     // Ids 5-8:  base stats (enabled = NOT in hidden_base)
     // Ids 9-26: extra stats (enabled = in extra_stats; EXTRA_STAT_ALL order)
     let rows: [(&str, &str, bool); STAT_TOGGLE_COUNT] = [
-        ("mode  ", "probe-type badge  (auto: mixed modes)",   identity[0]),
-        ("name  ", "custom label or hostname",                identity[1]),
-        ("port  ", "port on the mode badge, e.g. tcp:443",    identity[2]),
-        ("addr  ", "resolved IP address",                     identity[3]),
-        ("res   ", "DNS re-resolve counter  (\u{21bb}N)",     identity[4]),
-        ("avg   ", "window average RTT",                    !hidden_base.contains(&BaseStat::Avg)),
-        ("range ", "best\u{2194}worst RTT",                 !hidden_base.contains(&BaseStat::Range)),
-        ("jitter", "average jitter",                        !hidden_base.contains(&BaseStat::Jitter)),
-        ("drops ", "drops / probes sent",                   !hidden_base.contains(&BaseStat::Drops)),
-        ("mtr   ", "mean time to reliability",              extra_stats.contains(&ExtraStat::Mtr)),
-        ("std   ", "standard deviation of RTT",             extra_stats.contains(&ExtraStat::Std)),
-        ("p01   ", "1st-percentile RTT",                    extra_stats.contains(&ExtraStat::P01)),
-        ("p10   ", "10th-percentile RTT",                   extra_stats.contains(&ExtraStat::P10)),
-        ("p50   ", "median RTT",                            extra_stats.contains(&ExtraStat::P50)),
-        ("p95   ", "95th-percentile RTT",                   extra_stats.contains(&ExtraStat::P95)),
-        ("p99   ", "99th-percentile RTT",                   extra_stats.contains(&ExtraStat::P99)),
-        ("cv    ", "coefficient of variation",              extra_stats.contains(&ExtraStat::Cv)),
-        ("srtt  ", "smoothed RTT  (RFC 6298)",              extra_stats.contains(&ExtraStat::Srtt)),
-        ("seen  ", "time since last successful reply",      extra_stats.contains(&ExtraStat::Seen)),
-        ("lost  ", "time since last drop",                  extra_stats.contains(&ExtraStat::Lost)),
-        ("recent", "per-probe sparkline on target row",     extra_stats.contains(&ExtraStat::Recent)),
-        ("bar   ", "inline range bar on target row",        extra_stats.contains(&ExtraStat::Bar)),
-        ("status", "verdict \u{00b7} loss record \u{00b7} coverage", extra_stats.contains(&ExtraStat::Status)),
-        ("quality", "slow / degraded / jittery / spiky / good", extra_stats.contains(&ExtraStat::Quality)),
-        ("jitpct", "relative jitter: median jitter / median RTT", extra_stats.contains(&ExtraStat::Jitpct)),
-        ("loss  ", "packet loss %", extra_stats.contains(&ExtraStat::Loss)),
-        ("events", "recent drops / recovery / new IP, or trend", extra_stats.contains(&ExtraStat::Events)),
+        (
+            "mode  ",
+            "probe-type badge  (auto: mixed modes)",
+            identity[0],
+        ),
+        ("name  ", "custom label or hostname", identity[1]),
+        (
+            "port  ",
+            "port on the mode badge, e.g. tcp:443",
+            identity[2],
+        ),
+        ("addr  ", "resolved IP address", identity[3]),
+        ("res   ", "DNS re-resolve counter  (\u{21bb}N)", identity[4]),
+        (
+            "avg   ",
+            "window average RTT",
+            !hidden_base.contains(&BaseStat::Avg),
+        ),
+        (
+            "range ",
+            "best\u{2194}worst RTT",
+            !hidden_base.contains(&BaseStat::Range),
+        ),
+        (
+            "jitter",
+            "average jitter",
+            !hidden_base.contains(&BaseStat::Jitter),
+        ),
+        (
+            "drops ",
+            "drops / probes sent",
+            !hidden_base.contains(&BaseStat::Drops),
+        ),
+        (
+            "mtr   ",
+            "mean time to reliability",
+            extra_stats.contains(&ExtraStat::Mtr),
+        ),
+        (
+            "std   ",
+            "standard deviation of RTT",
+            extra_stats.contains(&ExtraStat::Std),
+        ),
+        (
+            "p01   ",
+            "1st-percentile RTT",
+            extra_stats.contains(&ExtraStat::P01),
+        ),
+        (
+            "p10   ",
+            "10th-percentile RTT",
+            extra_stats.contains(&ExtraStat::P10),
+        ),
+        (
+            "p50   ",
+            "median RTT",
+            extra_stats.contains(&ExtraStat::P50),
+        ),
+        (
+            "p95   ",
+            "95th-percentile RTT",
+            extra_stats.contains(&ExtraStat::P95),
+        ),
+        (
+            "p99   ",
+            "99th-percentile RTT",
+            extra_stats.contains(&ExtraStat::P99),
+        ),
+        (
+            "cv    ",
+            "coefficient of variation",
+            extra_stats.contains(&ExtraStat::Cv),
+        ),
+        (
+            "srtt  ",
+            "smoothed RTT  (RFC 6298)",
+            extra_stats.contains(&ExtraStat::Srtt),
+        ),
+        (
+            "seen  ",
+            "time since last successful reply",
+            extra_stats.contains(&ExtraStat::Seen),
+        ),
+        (
+            "lost  ",
+            "time since last drop",
+            extra_stats.contains(&ExtraStat::Lost),
+        ),
+        (
+            "recent",
+            "per-probe sparkline on target row",
+            extra_stats.contains(&ExtraStat::Recent),
+        ),
+        (
+            "bar   ",
+            "inline range bar on target row",
+            extra_stats.contains(&ExtraStat::Bar),
+        ),
+        (
+            "status",
+            "verdict \u{00b7} loss record \u{00b7} coverage",
+            extra_stats.contains(&ExtraStat::Status),
+        ),
+        (
+            "quality",
+            "slow / degraded / jittery / spiky / good",
+            extra_stats.contains(&ExtraStat::Quality),
+        ),
+        (
+            "jitpct",
+            "relative jitter: median jitter / median RTT",
+            extra_stats.contains(&ExtraStat::Jitpct),
+        ),
+        (
+            "loss  ",
+            "packet loss %",
+            extra_stats.contains(&ExtraStat::Loss),
+        ),
+        (
+            "events",
+            "recent drops / recovery / new IP, or trend",
+            extra_stats.contains(&ExtraStat::Events),
+        ),
     ];
 
     let mut body: Vec<Line> = vec![
@@ -2512,7 +3834,9 @@ pub fn draw_stat_column_toggle_dialog(
         let dash = if ascii { "-" } else { "\u{2014}" };
         body.push(Line::from(Span::styled(
             format!("  headers are hidden {} press i to show columns", dash),
-            Style::default().fg(theme.dlg_warning).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme.dlg_warning)
+                .add_modifier(Modifier::BOLD),
         )));
     }
     for (pos, &i) in STAT_TOGGLE_ROW_ORDER.iter().enumerate() {
@@ -2521,8 +3845,8 @@ pub fn draw_stat_column_toggle_dialog(
         }
         let (name, desc, enabled) = &rows[i];
 
-        let is_cursor  = pos == cursor;
-        let is_narrow  = *enabled && (space_hidden >> i) & 1 == 1;
+        let is_cursor = pos == cursor;
+        let is_narrow = *enabled && (space_hidden >> i) & 1 == 1;
         // Row 4 (resolve): no_data fires when auto-show condition isn't met (ip_changes <= 1),
         // same moment identity[4]=false; || i==4 lets Ø appear on the auto-hidden row.
         let is_no_data = (no_data >> i) & 1 == 1 && (*enabled || i == 4);
@@ -2539,19 +3863,26 @@ pub fn draw_stat_column_toggle_dialog(
         };
 
         if is_cursor {
-            let pfx_fg = if is_narrow || is_no_data || is_not_in_view { sel_fg.fg(theme.dlg_warning) } else { sel_fg };
-            body.push(Line::from(vec![
-                Span::styled(row_prefix.to_owned(), pfx_fg),
-                Span::styled(" [", sel_fg),
-                Span::styled(if *enabled { mark_on } else { mark_off }, sel_fg),
-                Span::styled("] ", sel_fg),
-                Span::styled(format!("{name:<7}"), sel_fg),
-                Span::styled(" ", sel_fg),
-                Span::styled(sym, sel_fg),
-                Span::styled("  ", sel_fg),
-                Span::styled((*desc).to_owned(), sel_fg),
-                Span::raw("  "),
-            ]).style(sel_bg));
+            let pfx_fg = if is_narrow || is_no_data || is_not_in_view {
+                sel_fg.fg(theme.dlg_warning)
+            } else {
+                sel_fg
+            };
+            body.push(
+                Line::from(vec![
+                    Span::styled(row_prefix.to_owned(), pfx_fg),
+                    Span::styled(" [", sel_fg),
+                    Span::styled(if *enabled { mark_on } else { mark_off }, sel_fg),
+                    Span::styled("] ", sel_fg),
+                    Span::styled(format!("{name:<7}"), sel_fg),
+                    Span::styled(" ", sel_fg),
+                    Span::styled(sym, sel_fg),
+                    Span::styled("  ", sel_fg),
+                    Span::styled((*desc).to_owned(), sel_fg),
+                    Span::raw("  "),
+                ])
+                .style(sel_bg),
+            );
         } else {
             // Rows this view can't show are muted even when enabled; the mark still
             // reflects the setting, which carries over to views that do show it.
@@ -2580,7 +3911,10 @@ pub fn draw_stat_column_toggle_dialog(
         body.push(Line::from(vec![
             Span::styled("  ".to_owned(), hint_style),
             Span::styled(narrow_sym.to_owned(), narrow_style),
-            Span::styled(" = enabled but not shown (terminal too narrow)".to_owned(), hint_style),
+            Span::styled(
+                " = enabled but not shown (terminal too narrow)".to_owned(),
+                hint_style,
+            ),
         ]));
     }
     if not_in_view != 0 {
@@ -2601,19 +3935,21 @@ pub fn draw_stat_column_toggle_dialog(
     }
     body.push(Line::raw(""));
 
-    let content_h  = body.len() as u16;
-    let ideal_h    = content_h + 2;
-    let dialog_h   = ideal_h.min(area.height);
-    let dialog_w   = 62u16.min(area.width.saturating_sub(4));
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 62u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
@@ -2624,12 +3960,18 @@ pub fn draw_stat_column_toggle_dialog(
 /// so it is centered on the screen rather than the logo, and clipped on very
 /// narrow terminals.
 fn render_version(f: &mut Frame, area: Rect, y: u16, theme: &Theme) {
-    let ver   = format!("v{}", crate::cli::VERSION);
+    let ver = format!("v{}", crate::cli::VERSION);
     let ver_w = (ver.chars().count() as u16).min(area.width);
     let ver_x = area.x + (area.width - ver_w) / 2;
     let ver_area = Rect::new(ver_x, y, ver_w, 1);
     f.render_widget(Clear, ver_area);
-    f.render_widget(Paragraph::new(Span::styled(ver, Style::default().fg(theme.c(theme.dlg_help_label)))), ver_area);
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            ver,
+            Style::default().fg(theme.c(theme.dlg_help_label)),
+        )),
+        ver_area,
+    );
 }
 
 // ── Chart scale picker ('y') ──────────────────────────────────────────────────
@@ -2640,8 +3982,8 @@ fn render_version(f: &mut Frame, area: Rect, y: u16, theme: &Theme) {
 /// on the value already on screen, and it stays fine-grained in the common
 /// 10-500ms range without dozens of steps out to 10s.
 pub const SCALE_PRESETS: &[f64] = &[
-    10.0, 20.0, 30.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0,
-    750.0, 1_000.0, 1_500.0, 2_000.0, 3_000.0, 5_000.0, 10_000.0,
+    10.0, 20.0, 30.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 750.0, 1_000.0,
+    1_500.0, 2_000.0, 3_000.0, 5_000.0, 10_000.0,
 ];
 /// Accepted range for a typed custom maximum (ms).
 pub const SCALE_CUSTOM_MIN: f64 = 1.0;
@@ -2652,16 +3994,26 @@ pub const SCALE_PICKER_H: u16 = 15;
 const SCALE_WHEEL_REACH: usize = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ScaleMode { Auto, Preset, Custom }
+pub enum ScaleMode {
+    Auto,
+    Preset,
+    Custom,
+}
 
 // Only reached through `handle_key`, which needs crossterm (native feature).
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
 impl ScaleMode {
     const ALL: [ScaleMode; 3] = [ScaleMode::Auto, ScaleMode::Preset, ScaleMode::Custom];
     fn label(self) -> &'static str {
-        match self { ScaleMode::Auto => "auto", ScaleMode::Preset => "preset", ScaleMode::Custom => "custom" }
+        match self {
+            ScaleMode::Auto => "auto",
+            ScaleMode::Preset => "preset",
+            ScaleMode::Custom => "custom",
+        }
     }
-    fn idx(self) -> usize { ScaleMode::ALL.iter().position(|&m| m == self).unwrap_or(0) }
+    fn idx(self) -> usize {
+        ScaleMode::ALL.iter().position(|&m| m == self).unwrap_or(0)
+    }
 }
 
 /// State of the chart-scale dialog. The chosen maximum is applied live as the
@@ -2694,7 +4046,11 @@ pub struct PickerOutcome<T> {
 }
 
 fn fmt_scale_ms(v: f64) -> String {
-    if v.fract() == 0.0 { format!("{:.0}", v) } else { format!("{}", v) }
+    if v.fract() == 0.0 {
+        format!("{:.0}", v)
+    } else {
+        format!("{}", v)
+    }
 }
 
 /// Text for a `--max-range` setting: "auto" or e.g. "200ms".
@@ -2704,7 +4060,10 @@ pub fn scale_setting_str(max_range: Option<f64>) -> String {
 
 /// First preset at or above `v` (the last one if `v` is above them all).
 fn preset_at_or_above(v: f64) -> usize {
-    SCALE_PRESETS.iter().position(|&p| p >= v - 1e-9).unwrap_or(SCALE_PRESETS.len() - 1)
+    SCALE_PRESETS
+        .iter()
+        .position(|&p| p >= v - 1e-9)
+        .unwrap_or(SCALE_PRESETS.len() - 1)
 }
 
 pub fn parse_scale_input(s: &str) -> Option<f64> {
@@ -2720,17 +4079,25 @@ impl ScalePicker {
             None => (ScaleMode::Auto, preset_at_or_above(auto_now), String::new()),
             Some(v) => match SCALE_PRESETS.iter().position(|&p| (p - v).abs() < 1e-9) {
                 Some(i) => (ScaleMode::Preset, i, fmt_scale_ms(v)),
-                None    => (ScaleMode::Custom, preset_at_or_above(v), fmt_scale_ms(v)),
+                None => (ScaleMode::Custom, preset_at_or_above(v), fmt_scale_ms(v)),
             },
         };
-        ScalePicker { mode, wheel, input, input_fresh: true, invalid: false, prev: current, auto_now }
+        ScalePicker {
+            mode,
+            wheel,
+            input,
+            input_fresh: true,
+            invalid: false,
+            prev: current,
+            auto_now,
+        }
     }
 
     /// The fixed max this picker's current mode stands for (`Some(None)` = auto;
     /// `None` = nothing to apply, e.g. an empty or invalid custom field).
     fn value(&self) -> Option<Option<f64>> {
         match self.mode {
-            ScaleMode::Auto   => Some(None),
+            ScaleMode::Auto => Some(None),
             ScaleMode::Preset => Some(Some(SCALE_PRESETS[self.wheel])),
             ScaleMode::Custom => parse_scale_input(&self.input).map(Some),
         }
@@ -2743,7 +4110,10 @@ impl ScalePicker {
             self.input = fmt_scale_ms(SCALE_PRESETS[self.wheel]);
             self.input_fresh = true;
         }
-        PickerOutcome { set: self.value(), close: false }
+        PickerOutcome {
+            set: self.value(),
+            close: false,
+        }
     }
 
     /// Turn the wheel by `delta` steps (positive = larger max). Turning from
@@ -2757,12 +4127,24 @@ impl ScalePicker {
     #[cfg(feature = "native")]
     pub fn handle_key(&mut self, code: crossterm::event::KeyCode) -> PickerOutcome<f64> {
         use crossterm::event::KeyCode;
-        let stay = PickerOutcome { set: None, close: false };
+        let stay = PickerOutcome {
+            set: None,
+            close: false,
+        };
         match code {
-            KeyCode::Esc | KeyCode::Char('q') => PickerOutcome { set: Some(self.prev), close: true },
+            KeyCode::Esc | KeyCode::Char('q') => PickerOutcome {
+                set: Some(self.prev),
+                close: true,
+            },
             KeyCode::Enter | KeyCode::Char('y') => match self.value() {
-                Some(v) => PickerOutcome { set: Some(v), close: true },
-                None => { self.invalid = true; stay }
+                Some(v) => PickerOutcome {
+                    set: Some(v),
+                    close: true,
+                },
+                None => {
+                    self.invalid = true;
+                    stay
+                }
             },
             KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => {
                 self.set_mode(ScaleMode::ALL[self.mode.idx().saturating_sub(1)])
@@ -2771,12 +4153,12 @@ impl ScalePicker {
                 self.set_mode(ScaleMode::ALL[(self.mode.idx() + 1).min(ScaleMode::ALL.len() - 1)])
             }
             KeyCode::Char('a') => self.set_mode(ScaleMode::Auto),
-            KeyCode::Up   | KeyCode::Char('k') | KeyCode::Char('+') => self.turn(1),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('+') => self.turn(1),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('-') => self.turn(-1),
-            KeyCode::PageUp   => self.turn(3),
+            KeyCode::PageUp => self.turn(3),
             KeyCode::PageDown => self.turn(-3),
             KeyCode::Home => self.turn(-(SCALE_PRESETS.len() as isize)),
-            KeyCode::End  => self.turn(SCALE_PRESETS.len() as isize),
+            KeyCode::End => self.turn(SCALE_PRESETS.len() as isize),
             KeyCode::Char(c) if c.is_ascii_digit() || c == '.' => {
                 if self.mode != ScaleMode::Custom || self.input_fresh {
                     self.input.clear();
@@ -2784,13 +4166,19 @@ impl ScalePicker {
                 self.mode = ScaleMode::Custom;
                 self.input_fresh = false;
                 self.invalid = false;
-                if self.input.len() < 8 { self.input.push(c); }
+                if self.input.len() < 8 {
+                    self.input.push(c);
+                }
                 // A typed value applies on Enter, not per keystroke (typing
                 // "250" shouldn't flash 2 and 25 on the way).
                 stay
             }
             KeyCode::Backspace if self.mode == ScaleMode::Custom => {
-                if self.input_fresh { self.input.clear(); } else { self.input.pop(); }
+                if self.input_fresh {
+                    self.input.clear();
+                } else {
+                    self.input.pop();
+                }
                 self.input_fresh = false;
                 self.invalid = false;
                 stay
@@ -2800,11 +4188,22 @@ impl ScalePicker {
     }
 }
 
-pub fn draw_scale_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, p: &ScalePicker) {
-    let key    = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let sel    = Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD);
-    let label  = Style::default().fg(theme.c(theme.dlg_help_label));
-    let hint   = label.add_modifier(Modifier::DIM);
+pub fn draw_scale_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    p: &ScalePicker,
+) {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let sel = Style::default()
+        .fg(Color::Black)
+        .bg(theme.dlg_help_title)
+        .add_modifier(Modifier::BOLD);
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let hint = label.add_modifier(Modifier::DIM);
 
     let mut body: Vec<Line> = vec![Line::raw("")];
 
@@ -2824,17 +4223,37 @@ pub fn draw_scale_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &
     if p.mode == ScaleMode::Custom {
         let pad = (wheel_rows - 1) / 2;
         body.extend(std::iter::repeat_n(Line::raw(""), pad - 1));
-        let error = p.invalid.then(|| format!("enter {}-{} ms", fmt_scale_ms(SCALE_CUSTOM_MIN), fmt_scale_ms(SCALE_CUSTOM_MAX)));
-        body.extend(custom_field_lines(theme, "max", &p.input, " ms", p.input_fresh, error, "type a value, Enter to apply"));
+        let error = p.invalid.then(|| {
+            format!(
+                "enter {}-{} ms",
+                fmt_scale_ms(SCALE_CUSTOM_MIN),
+                fmt_scale_ms(SCALE_CUSTOM_MAX)
+            )
+        });
+        body.extend(custom_field_lines(
+            theme,
+            "max",
+            &p.input,
+            " ms",
+            p.input_fresh,
+            error,
+            "type a value, Enter to apply",
+        ));
         body.extend(std::iter::repeat_n(Line::raw(""), wheel_rows - pad - 1));
     } else {
         let live = p.mode == ScaleMode::Preset;
-        let (l_mark, r_mark) = if ascii { (">", "<") } else { ("\u{25b8}", "\u{25c2}") };
+        let (l_mark, r_mark) = if ascii {
+            (">", "<")
+        } else {
+            ("\u{25b8}", "\u{25c2}")
+        };
         for off in (-(SCALE_WHEEL_REACH as isize)..=SCALE_WHEEL_REACH as isize).rev() {
             let i = p.wheel as isize + off;
             let text = if (0..SCALE_PRESETS.len() as isize).contains(&i) {
                 fmt_scale_ms(SCALE_PRESETS[i as usize])
-            } else { String::new() };
+            } else {
+                String::new()
+            };
             if off == 0 {
                 let style = if live { key } else { hint };
                 let marks = if live { label } else { hint };
@@ -2845,8 +4264,15 @@ pub fn draw_scale_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &
                 ]));
             } else {
                 // Fade with distance from the selection, like a drum turning away.
-                let style = if off.unsigned_abs() == 1 && live { label } else { hint };
-                body.push(Line::from(Span::styled(format!("         {:>6}", text), style)));
+                let style = if off.unsigned_abs() == 1 && live {
+                    label
+                } else {
+                    hint
+                };
+                body.push(Line::from(Span::styled(
+                    format!("         {:>6}", text),
+                    style,
+                )));
             }
         }
     }
@@ -2871,42 +4297,68 @@ pub fn draw_scale_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &
 /// The custom-value field and the hint (or error) line under it, shared by the
 /// scale, time-axis and window pickers.
 fn custom_field_lines(
-    theme: &Theme, name: &str, input: &str, unit: &'static str, fresh: bool,
-    error: Option<String>, type_hint: &'static str,
+    theme: &Theme,
+    name: &str,
+    input: &str,
+    unit: &'static str,
+    fresh: bool,
+    error: Option<String>,
+    type_hint: &'static str,
 ) -> [Line<'static>; 2] {
     let label = Style::default().fg(theme.c(theme.dlg_help_label));
-    let warn  = Style::default().fg(theme.dlg_warning);
-    let field = if error.is_some() { warn } else { Style::default().fg(theme.dlg_help_key) };
+    let warn = Style::default().fg(theme.dlg_warning);
+    let field = if error.is_some() {
+        warn
+    } else {
+        Style::default().fg(theme.dlg_help_key)
+    };
     let cursor = if fresh { "" } else { "_" };
     [
         Line::from(vec![
             Span::styled(format!("      {name}: "), label),
-            Span::styled(format!("{input}{cursor}"), field.add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{input}{cursor}"),
+                field.add_modifier(Modifier::BOLD),
+            ),
             Span::styled(unit, label),
         ]),
         match error {
             Some(e) => Line::from(Span::styled(format!("      {e}"), warn)),
-            None => Line::from(Span::styled(format!("      {type_hint}"), label.add_modifier(Modifier::DIM))),
+            None => Line::from(Span::styled(
+                format!("      {type_hint}"),
+                label.add_modifier(Modifier::DIM),
+            )),
         },
     ]
 }
 
 /// Bordered, centered box shared by the scale, time-axis and window pickers.
-fn draw_picker_frame(f: &mut Frame, area: Rect, theme: &Theme, title: &'static str, body: Vec<Line>) {
-    let dialog_h    = (body.len() as u16 + 2).min(area.height);
-    let dialog_w    = 60u16.min(area.width.saturating_sub(4));
+fn draw_picker_frame(
+    f: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    title: &'static str,
+    body: Vec<Line>,
+) {
+    let dialog_h = (body.len() as u16 + 2).min(area.height);
+    let dialog_w = 60u16.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
     let title = Line::from(Span::styled(
         title,
-        Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
     ));
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.dlg_help_title))
-                .title(title))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
             .alignment(Alignment::Left),
         dialog_area,
     );
@@ -2934,7 +4386,10 @@ mod scale_picker_tests {
     fn presets_cover_every_auto_bucket_up_to_500() {
         for ms in [5.0, 40.0, 90.0, 180.0, 260.0, 390.0, 480.0] {
             let b = crate::state::scale_bucket(ms);
-            assert!(SCALE_PRESETS.contains(&b), "auto bucket {b} missing from presets");
+            assert!(
+                SCALE_PRESETS.contains(&b),
+                "auto bucket {b} missing from presets"
+            );
         }
     }
 
@@ -2942,7 +4397,13 @@ mod scale_picker_tests {
     fn turning_the_wheel_applies_live_and_clamps() {
         let mut p = ScalePicker::new(None, 100.0);
         let out = p.handle_key(KeyCode::Up);
-        assert_eq!(out, PickerOutcome { set: Some(Some(150.0)), close: false });
+        assert_eq!(
+            out,
+            PickerOutcome {
+                set: Some(Some(150.0)),
+                close: false
+            }
+        );
         assert_eq!(p.mode, ScaleMode::Preset);
         assert_eq!(p.handle_key(KeyCode::Down).set, Some(Some(100.0)));
         assert_eq!(p.handle_key(KeyCode::Home).set, Some(Some(10.0)));
@@ -2963,13 +4424,27 @@ mod scale_picker_tests {
     #[test]
     fn typed_max_applies_on_enter_and_rejects_bad_values() {
         let mut p = ScalePicker::new(None, 100.0);
-        for c in "250".chars() { assert_eq!(p.handle_key(KeyCode::Char(c)).set, None); }
+        for c in "250".chars() {
+            assert_eq!(p.handle_key(KeyCode::Char(c)).set, None);
+        }
         assert_eq!(p.mode, ScaleMode::Custom);
-        assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: Some(Some(250.0)), close: true });
+        assert_eq!(
+            p.handle_key(KeyCode::Enter),
+            PickerOutcome {
+                set: Some(Some(250.0)),
+                close: true
+            }
+        );
 
         let mut p = ScalePicker::new(None, 100.0);
         p.handle_key(KeyCode::Char('0'));
-        assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: None, close: false });
+        assert_eq!(
+            p.handle_key(KeyCode::Enter),
+            PickerOutcome {
+                set: None,
+                close: false
+            }
+        );
         assert!(p.invalid);
         p.handle_key(KeyCode::Backspace);
         p.handle_key(KeyCode::Char('9'));
@@ -2992,27 +4467,47 @@ mod scale_picker_tests {
         let mut p = ScalePicker::new(Some(300.0), 50.0);
         p.handle_key(KeyCode::Up);
         p.handle_key(KeyCode::Char('a'));
-        assert_eq!(p.handle_key(KeyCode::Esc), PickerOutcome { set: Some(Some(300.0)), close: true });
+        assert_eq!(
+            p.handle_key(KeyCode::Esc),
+            PickerOutcome {
+                set: Some(Some(300.0)),
+                close: true
+            }
+        );
     }
 
     fn render(p: &ScalePicker, w: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(w, 20)).unwrap();
-        term.draw(|f| draw_scale_picker_dialog(f, f.area(), false, &Theme::default(), p)).unwrap();
+        term.draw(|f| draw_scale_picker_dialog(f, f.area(), false, &Theme::default(), p))
+            .unwrap();
         let buf = term.backend().buffer();
-        (0..20).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>() + "\n").collect()
+        (0..20)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect()
     }
 
     #[test]
     fn draws_the_wheel_and_the_custom_field_at_one_height() {
         let mut p = ScalePicker::new(Some(200.0), 100.0);
         let wheel = render(&p, 70);
-        for v in ["100", "150", "200 ms", "300", "400"] { assert!(wheel.contains(v), "{v:?} missing:\n{wheel}"); }
+        for v in ["100", "150", "200 ms", "300", "400"] {
+            assert!(wheel.contains(v), "{v:?} missing:\n{wheel}");
+        }
         assert!(wheel.contains("auto would use 100ms"));
         p.handle_key(KeyCode::Char('7'));
         let custom = render(&p, 70);
         assert!(custom.contains("max: 7_ ms"), "{custom}");
         let rows = |s: &str| s.lines().filter(|l| l.contains('\u{2502}')).count();
-        assert_eq!(rows(&wheel), rows(&custom), "dialog height must not jump between modes");
+        assert_eq!(
+            rows(&wheel),
+            rows(&custom),
+            "dialog height must not jump between modes"
+        );
         // Narrow terminals don't panic.
         render(&p, 10);
     }
@@ -3025,13 +4520,17 @@ pub const SPAN_PICKER_H: u16 = 13;
 /// Preset graph spans and stats windows (seconds), up to the 24h limit both
 /// share. The span dial stops at the picker's `max` (see `SpanPicker::new`).
 const DURATION_PRESETS: &[u64] = &[
-    10, 30, 60, 120, 300, 600, 900, 1_800, 3_600,
-    7_200, 10_800, 21_600, 43_200, 86_400,
+    10, 30, 60, 120, 300, 600, 900, 1_800, 3_600, 7_200, 10_800, 21_600, 43_200, 86_400,
 ];
 
 /// The presets below `max`, then `max` itself.
 fn span_presets(max: u64) -> Vec<u64> {
-    DURATION_PRESETS.iter().copied().filter(|&p| p < max).chain([max]).collect()
+    DURATION_PRESETS
+        .iter()
+        .copied()
+        .filter(|&p| p < max)
+        .chain([max])
+        .collect()
 }
 
 /// Text for a `--span` setting: "auto" or e.g. "15m".
@@ -3059,7 +4558,9 @@ impl AutoSpan {
     }
 
     fn secs(self) -> u64 {
-        match self { AutoSpan::Window(s) | AutoSpan::PerProbe(s) => s }
+        match self {
+            AutoSpan::Window(s) | AutoSpan::PerProbe(s) => s,
+        }
     }
 }
 
@@ -3067,15 +4568,18 @@ impl AutoSpan {
 
 /// The nearest preset strictly above (or below) `cur`, if any.
 fn next_preset<T: Copy + PartialOrd>(presets: &[T], cur: T, up: bool) -> Option<T> {
-    if up { presets.iter().copied().find(|&p| p > cur) }
-    else  { presets.iter().rev().copied().find(|&p| p < cur) }
+    if up {
+        presets.iter().copied().find(|&p| p > cur)
+    } else {
+        presets.iter().rev().copied().find(|&p| p < cur)
+    }
 }
 
 /// What the notice shows after an arrow key steps an axis.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AxisNotice {
     title: &'static str,
-    name:  &'static str,
+    name: &'static str,
     value: String,
     /// Set when the axis can't go any further that way.
     limit: &'static str,
@@ -3087,11 +4591,26 @@ pub struct AxisNotice {
 /// scale on screen. Returns whether it changed (not at the end), and the notice.
 pub fn step_scale(args: &mut crate::cli::Args, drawn: f64, up: bool) -> (bool, AxisNotice) {
     let next = next_preset(SCALE_PRESETS, args.max_range.unwrap_or(drawn), up);
-    if next.is_some() { args.max_range = next; }
+    if next.is_some() {
+        args.max_range = next;
+    }
     let at_end = next_preset(SCALE_PRESETS, args.max_range.unwrap_or(drawn), up).is_none();
-    let limit = match (at_end, up) { (false, _) => "", (_, true) => "(max)", (_, false) => "(min)" };
+    let limit = match (at_end, up) {
+        (false, _) => "",
+        (_, true) => "(max)",
+        (_, false) => "(min)",
+    };
     let value = scale_setting_str(args.max_range);
-    (next.is_some(), AxisNotice { title: " y \u{2014} chart scale ", name: "scale", value, limit, key: "y" })
+    (
+        next.is_some(),
+        AxisNotice {
+            title: " y \u{2014} chart scale ",
+            name: "scale",
+            value,
+            limit,
+            key: "y",
+        },
+    )
 }
 
 /// Same as `step_scale` for the time axis, up to the stats window. Auto starts
@@ -3100,17 +4619,27 @@ pub fn step_span(args: &mut crate::cli::Args, view: &str, term_w: u16, longer: b
     let presets = span_presets(args.max_span_secs());
     let auto = AutoSpan::new(view, args, term_w).secs();
     let next = next_preset(&presets, args.span.unwrap_or(auto), longer);
-    if next.is_some() { args.span = next; }
+    if next.is_some() {
+        args.span = next;
+    }
     let at_end = next_preset(&presets, args.span.unwrap_or(auto), longer).is_none();
     let limit = match (at_end, longer) {
         (false, _) => "",
         // A startup --span (or auto in the ekg view) can be longer than the window.
-        (_, true) if args.window > 0 && args.span.unwrap_or(auto) > args.max_span_secs() => "(longer than the current window)",
+        (_, true) if args.window > 0 && args.span.unwrap_or(auto) > args.max_span_secs() => {
+            "(longer than the current window)"
+        }
         (_, true) if args.window > 0 => "(max: the current window setting)",
         (_, true) => "(max)",
         (_, false) => "(min)",
     };
-    AxisNotice { title: " x \u{2014} time axis ", name: "span", value: span_setting_str(args.span), limit, key: "x" }
+    AxisNotice {
+        title: " x \u{2014} time axis ",
+        name: "span",
+        value: span_setting_str(args.span),
+        limit,
+        key: "x",
+    }
 }
 
 #[cfg(test)]
@@ -3123,7 +4652,10 @@ mod axis_step_tests {
     fn scale_steps_from_what_is_shown_to_the_next_preset() {
         let mut a = crate::cli::Args::parse_from(["vlat", "127.0.0.1"]);
         let (changed, n) = step_scale(&mut a, 100.0, true);
-        assert_eq!((changed, a.max_range, n.value.as_str(), n.limit), (true, Some(150.0), "150ms", ""));
+        assert_eq!(
+            (changed, a.max_range, n.value.as_str(), n.limit),
+            (true, Some(150.0), "150ms", "")
+        );
         // From a custom value, neither direction skips a preset.
         a.max_range = Some(250.0);
         step_scale(&mut a, 100.0, true);
@@ -3134,13 +4666,21 @@ mod axis_step_tests {
         // Nothing below the smallest preset: auto stays auto.
         a.max_range = None;
         let (changed, n) = step_scale(&mut a, 10.0, false);
-        assert_eq!((changed, a.max_range, n.value.as_str(), n.limit), (false, None, "auto", "(min)"));
+        assert_eq!(
+            (changed, a.max_range, n.value.as_str(), n.limit),
+            (false, None, "auto", "(min)")
+        );
     }
 
     #[test]
     fn views_that_step_the_scale_also_have_its_dialog() {
-        let steps: Vec<&str> = ["list", "single", "graph", "ekg", "bars", "cards", "scatter", "radar", "worm", "bubble", "pong"]
-            .into_iter().filter(|v| view_steps_scale(v)).collect();
+        let steps: Vec<&str> = [
+            "list", "single", "graph", "ekg", "bars", "cards", "scatter", "radar", "worm",
+            "bubble", "pong",
+        ]
+        .into_iter()
+        .filter(|v| view_steps_scale(v))
+        .collect();
         assert_eq!(steps, ["graph", "ekg", "bars"]);
         assert!(view_auto_scale_only("cards") && !view_uses_scale("cards"));
         assert!(steps.iter().all(|v| view_uses_scale(v)));
@@ -3153,12 +4693,18 @@ mod axis_step_tests {
         assert_eq!((a.span, n.value.as_str(), n.limit), (Some(600), "10m", ""));
         for _ in 0..2 {
             let n = step_span(&mut a, "graph", 80, true);
-            assert_eq!((a.span, n.value.as_str(), n.limit), (Some(720), "12m", "(max: the current window setting)"));
+            assert_eq!(
+                (a.span, n.value.as_str(), n.limit),
+                (Some(720), "12m", "(max: the current window setting)")
+            );
         }
         // A startup span above the window isn't shortened by asking for more.
         a.span = Some(7200);
         let n = step_span(&mut a, "graph", 80, true);
-        assert_eq!((a.span, n.limit), (Some(7200), "(longer than the current window)"));
+        assert_eq!(
+            (a.span, n.limit),
+            (Some(7200), "(longer than the current window)")
+        );
         step_span(&mut a, "graph", 80, false);
         assert_eq!(a.span, Some(720));
     }
@@ -3175,7 +4721,10 @@ mod axis_step_tests {
         assert_eq!(ekg(&[], false), (Some(120), ""));
         assert_eq!(ekg(&["--ascii"], true), (Some(120), ""));
         // Slow probing can put more on screen than the window covers.
-        assert_eq!(ekg(&["-i", "10s", "-w", "10m"], true), (None, "(longer than the current window)"));
+        assert_eq!(
+            ekg(&["-i", "10s", "-w", "10m"], true),
+            (None, "(longer than the current window)")
+        );
         assert_eq!(ekg(&["-i", "10s", "-w", "10m"], false), (Some(600), ""));
         // Fast probing: less than the shortest preset.
         assert_eq!(ekg(&["-i", "20ms"], false), (None, "(min)"));
@@ -3187,11 +4736,20 @@ mod axis_step_tests {
         let mut a = crate::cli::Args::parse_from(["vlat", "127.0.0.1", "-w", "10m"]);
         let n = step_span(&mut a, "graph", 80, true);
         let mut term = Terminal::new(TestBackend::new(80, 22)).unwrap();
-        term.draw(|f| draw_axis_notice_dialog(f, f.area(), &Theme::default(), &n, 4)).unwrap();
+        term.draw(|f| draw_axis_notice_dialog(f, f.area(), &Theme::default(), &n, 4))
+            .unwrap();
         let buf = term.backend().buffer();
         let row = |y: u16| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>();
-        assert!(row(8).contains("x \u{2014} time axis") && row(8).contains("4s"), "{}", row(8));
-        assert!(row(10).contains("span: 10m  (max: the current window setting)"), "{}", row(10));
+        assert!(
+            row(8).contains("x \u{2014} time axis") && row(8).contains("4s"),
+            "{}",
+            row(8)
+        );
+        assert!(
+            row(10).contains("span: 10m  (max: the current window setting)"),
+            "{}",
+            row(10)
+        );
         assert!(row(11).contains("press x for full settings"), "{}", row(11));
         assert_eq!(step_scale(&mut a, 100.0, true).1.key, "y");
     }
@@ -3204,7 +4762,13 @@ const DIAL_REACH: isize = 2;
 
 /// What a key did to a `DurationDial`.
 #[cfg_attr(not(feature = "native"), allow(dead_code))]
-enum DialKey { Cancel, Accept, /** A different mode or preset is selected. */ Moved, Stay }
+enum DialKey {
+    Cancel,
+    Accept,
+    /** A different mode or preset is selected. */
+    Moved,
+    Stay,
+}
 
 /// Mode, horizontal preset dial and typed duration. Up/Down picks the mode,
 /// Left/Right turns the dial. The first mode (`ScaleMode::Auto`) is whatever
@@ -3230,23 +4794,37 @@ impl DurationDial {
     /// on `fallback`.
     fn new(presets: Vec<u64>, current: Option<u64>, fallback: u64) -> Self {
         let shown = current.unwrap_or(fallback);
-        let wheel = presets.iter().position(|&p| p >= shown).unwrap_or(presets.len() - 1);
-        let mode  = match current {
+        let wheel = presets
+            .iter()
+            .position(|&p| p >= shown)
+            .unwrap_or(presets.len() - 1);
+        let mode = match current {
             None => ScaleMode::Auto,
             Some(v) if presets[wheel] == v => ScaleMode::Preset,
             Some(_) => ScaleMode::Custom,
         };
-        let input = current.map(crate::cli::format_window_hms).unwrap_or_default();
-        DurationDial { mode, presets, wheel, input, input_fresh: true, invalid: false }
+        let input = current
+            .map(crate::cli::format_window_hms)
+            .unwrap_or_default();
+        DurationDial {
+            mode,
+            presets,
+            wheel,
+            input,
+            input_fresh: true,
+            invalid: false,
+        }
     }
 
-    fn preset(&self) -> u64 { self.presets[self.wheel] }
+    fn preset(&self) -> u64 {
+        self.presets[self.wheel]
+    }
 
     /// The selected value (`Some(None)` = the first mode; `None` = the custom
     /// field doesn't parse). The picker checks its own limits.
     fn choice(&self) -> Option<Option<u64>> {
         match self.mode {
-            ScaleMode::Auto   => Some(None),
+            ScaleMode::Auto => Some(None),
             ScaleMode::Preset => Some(Some(self.preset())),
             ScaleMode::Custom => crate::cli::parse_window_input_secs(&self.input).map(Some),
         }
@@ -3282,7 +4860,9 @@ impl DurationDial {
             // Unit letters, once a number is being typed ('h' otherwise turns the dial).
             KeyCode::Char(c @ ('h' | 'm' | 's')) if typing => {
                 self.invalid = false;
-                if self.input.len() < 9 { self.input.push(c); }
+                if self.input.len() < 9 {
+                    self.input.push(c);
+                }
                 DialKey::Stay
             }
             KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
@@ -3293,11 +4873,11 @@ impl DurationDial {
             }
             KeyCode::Char('a') => self.set_mode(ScaleMode::Auto),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('+') => self.turn(1),
-            KeyCode::Left  | KeyCode::Char('h') | KeyCode::Char('-') => self.turn(-1),
-            KeyCode::PageUp   => self.turn(3),
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('-') => self.turn(-1),
+            KeyCode::PageUp => self.turn(3),
             KeyCode::PageDown => self.turn(-3),
             KeyCode::Home => self.turn(-(self.presets.len() as isize)),
-            KeyCode::End  => self.turn(self.presets.len() as isize),
+            KeyCode::End => self.turn(self.presets.len() as isize),
             KeyCode::Char(c) if c.is_ascii_digit() => {
                 if self.mode != ScaleMode::Custom || self.input_fresh {
                     self.input.clear();
@@ -3305,11 +4885,17 @@ impl DurationDial {
                 self.mode = ScaleMode::Custom;
                 self.input_fresh = false;
                 self.invalid = false;
-                if self.input.len() < 9 { self.input.push(c); }
+                if self.input.len() < 9 {
+                    self.input.push(c);
+                }
                 DialKey::Stay // applies on Enter, like the scale picker
             }
             KeyCode::Backspace if self.mode == ScaleMode::Custom => {
-                if self.input_fresh { self.input.clear(); } else { self.input.pop(); }
+                if self.input_fresh {
+                    self.input.clear();
+                } else {
+                    self.input.pop();
+                }
                 self.input_fresh = false;
                 self.invalid = false;
                 DialKey::Stay
@@ -3320,36 +4906,62 @@ impl DurationDial {
 }
 
 /// The three modes, one per row: (label, what it stands for).
-fn dial_mode_lines(theme: &Theme, mode: ScaleMode, rows: [(&'static str, String); 3]) -> Vec<Line<'static>> {
-    let key    = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let sel    = Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD);
-    let label  = Style::default().fg(theme.c(theme.dlg_help_label));
-    let hint   = label.add_modifier(Modifier::DIM);
+fn dial_mode_lines(
+    theme: &Theme,
+    mode: ScaleMode,
+    rows: [(&'static str, String); 3],
+) -> Vec<Line<'static>> {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let sel = Style::default()
+        .fg(Color::Black)
+        .bg(theme.dlg_help_title)
+        .add_modifier(Modifier::BOLD);
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let hint = label.add_modifier(Modifier::DIM);
     let w = rows.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
-    ScaleMode::ALL.into_iter().zip(rows).map(|(m, (name, desc))| {
-        let on = m == mode;
-        Line::from(vec![
-            Span::raw("   "),
-            Span::styled(format!(" {name:<w$} "), if on { sel } else { key }),
-            Span::styled(format!("  {desc}"), if on { label } else { hint }),
-        ])
-    }).collect()
+    ScaleMode::ALL
+        .into_iter()
+        .zip(rows)
+        .map(|(m, (name, desc))| {
+            let on = m == mode;
+            Line::from(vec![
+                Span::raw("   "),
+                Span::styled(format!(" {name:<w$} "), if on { sel } else { key }),
+                Span::styled(format!("  {desc}"), if on { label } else { hint }),
+            ])
+        })
+        .collect()
 }
 
 /// The dial (longer to the right) and the caption row under it. `tag` gives
 /// the caption for a preset, by index.
-fn dial_lines(theme: &Theme, ascii: bool, d: &DurationDial, tag: impl Fn(usize) -> &'static str) -> [Line<'static>; 2] {
-    let key    = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
-    let label  = Style::default().fg(theme.c(theme.dlg_help_label));
-    let hint   = label.add_modifier(Modifier::DIM);
+fn dial_lines(
+    theme: &Theme,
+    ascii: bool,
+    d: &DurationDial,
+    tag: impl Fn(usize) -> &'static str,
+) -> [Line<'static>; 2] {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let hint = label.add_modifier(Modifier::DIM);
     let live = d.mode == ScaleMode::Preset;
-    let (l_mark, r_mark) = if ascii { (">", "<") } else { ("\u{25b8}", "\u{25c2}") };
-    let mut dial    = vec![Span::raw("   ")];
+    let (l_mark, r_mark) = if ascii {
+        (">", "<")
+    } else {
+        ("\u{25b8}", "\u{25c2}")
+    };
+    let mut dial = vec![Span::raw("   ")];
     let mut caption = vec![Span::raw("   ")];
     for off in -DIAL_REACH..=DIAL_REACH {
-        let i = usize::try_from(d.wheel as isize + off).ok().filter(|&i| i < d.presets.len());
+        let i = usize::try_from(d.wheel as isize + off)
+            .ok()
+            .filter(|&i| i < d.presets.len());
         let text = i.map_or_else(String::new, |i| crate::cli::format_window_hms(d.presets[i]));
-        let tag  = i.map_or("", &tag);
+        let tag = i.map_or("", &tag);
         if off == 0 {
             let (marks, style) = if live { (label, key) } else { (hint, hint) };
             dial.extend([
@@ -3374,7 +4986,12 @@ fn dial_nav_line(theme: &Theme, ascii: bool) -> Line<'static> {
     } else {
         "  \u{2191}\u{2193} mode  \u{2190}\u{2192} turn  0-9 type  \u{23ce} ok  Esc cancel"
     };
-    Line::from(Span::styled(nav, Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM)))
+    Line::from(Span::styled(
+        nav,
+        Style::default()
+            .fg(theme.c(theme.dlg_help_label))
+            .add_modifier(Modifier::DIM),
+    ))
 }
 
 /// State of the time-axis dialog. Works like `ScalePicker` turned on its side
@@ -3401,58 +5018,114 @@ pub struct SpanPicker {
 impl SpanPicker {
     pub fn new(current: Option<u64>, auto: AutoSpan, max: u64, lifetime: bool) -> Self {
         let dial = DurationDial::new(span_presets(max), current, auto.secs());
-        SpanPicker { dial, prev: current, auto, max, lifetime }
+        SpanPicker {
+            dial,
+            prev: current,
+            auto,
+            max,
+            lifetime,
+        }
     }
 
     /// Same meaning as `ScalePicker::value`.
     fn value(&self) -> Option<Option<u64>> {
-        self.dial.choice().filter(|v| v.is_none_or(|secs| {
-            (crate::constants::WINDOW_MIN_SECS..=self.max).contains(&secs) || *v == self.prev
-        }))
+        self.dial.choice().filter(|v| {
+            v.is_none_or(|secs| {
+                (crate::constants::WINDOW_MIN_SECS..=self.max).contains(&secs) || *v == self.prev
+            })
+        })
     }
 
     #[cfg(feature = "native")]
     pub fn handle_key(&mut self, code: crossterm::event::KeyCode) -> PickerOutcome<u64> {
         match self.dial.handle_key(code, 'x') {
-            DialKey::Cancel => PickerOutcome { set: Some(self.prev), close: true },
+            DialKey::Cancel => PickerOutcome {
+                set: Some(self.prev),
+                close: true,
+            },
             DialKey::Accept => {
                 let set = self.value();
                 self.dial.invalid = set.is_none();
-                PickerOutcome { set, close: set.is_some() }
+                PickerOutcome {
+                    set,
+                    close: set.is_some(),
+                }
             }
-            DialKey::Moved => PickerOutcome { set: self.value(), close: false },
-            DialKey::Stay  => PickerOutcome { set: None, close: false },
+            DialKey::Moved => PickerOutcome {
+                set: self.value(),
+                close: false,
+            },
+            DialKey::Stay => PickerOutcome {
+                set: None,
+                close: false,
+            },
         }
     }
 }
 
-pub fn draw_span_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, p: &SpanPicker) {
-    let hms   = crate::cli::format_window_hms;
+pub fn draw_span_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    p: &SpanPicker,
+) {
+    let hms = crate::cli::format_window_hms;
     let label = Style::default().fg(theme.c(theme.dlg_help_label));
-    let d     = &p.dial;
+    let d = &p.dial;
 
     let mut body: Vec<Line> = vec![Line::raw("")];
-    body.extend(dial_mode_lines(theme, d.mode, [
-        ("auto",   match p.auto {
-            AutoSpan::Window(s)   => format!("{} (5m, or the window if shorter)", hms(s)),
-            AutoSpan::PerProbe(s) => format!("one point per probe ({} here)", hms(s)),
-        }),
-        ("preset", hms(d.preset())),
-        ("custom", "type a span".to_string()),
-    ]));
+    body.extend(dial_mode_lines(
+        theme,
+        d.mode,
+        [
+            (
+                "auto",
+                match p.auto {
+                    AutoSpan::Window(s) => format!("{} (5m, or the window if shorter)", hms(s)),
+                    AutoSpan::PerProbe(s) => format!("one point per probe ({} here)", hms(s)),
+                },
+            ),
+            ("preset", hms(d.preset())),
+            ("custom", "type a span".to_string()),
+        ],
+    ));
     body.push(Line::raw(""));
 
     // Dial with its end stop captioned, or the custom field in its place: two
     // rows either way.
     if d.mode == ScaleMode::Custom {
         let error = d.invalid.then(|| {
-            let why = if p.lifetime { "" } else { " (the current window)" };
-            format!("enter {} to {}{}", hms(crate::constants::WINDOW_MIN_SECS), hms(p.max), why)
+            let why = if p.lifetime {
+                ""
+            } else {
+                " (the current window)"
+            };
+            format!(
+                "enter {} to {}{}",
+                hms(crate::constants::WINDOW_MIN_SECS),
+                hms(p.max),
+                why
+            )
         });
-        body.extend(custom_field_lines(theme, "span", &d.input, "", d.input_fresh, error, "type e.g. 90s or 1h30m, Enter to apply"));
+        body.extend(custom_field_lines(
+            theme,
+            "span",
+            &d.input,
+            "",
+            d.input_fresh,
+            error,
+            "type e.g. 90s or 1h30m, Enter to apply",
+        ));
     } else {
         let end_tag = if p.lifetime { "limit" } else { "window" };
-        body.extend(dial_lines(theme, ascii, d, |i| if i == d.presets.len() - 1 { end_tag } else { "" }));
+        body.extend(dial_lines(theme, ascii, d, |i| {
+            if i == d.presets.len() - 1 {
+                end_tag
+            } else {
+                ""
+            }
+        }));
     }
 
     body.push(Line::raw(""));
@@ -3475,7 +5148,9 @@ mod span_picker_tests {
     use ratatui::{backend::TestBackend, Terminal};
 
     fn type_str(p: &mut SpanPicker, s: &str) {
-        for c in s.chars() { assert_eq!(p.handle_key(KeyCode::Char(c)).set, None, "{c}"); }
+        for c in s.chars() {
+            assert_eq!(p.handle_key(KeyCode::Char(c)).set, None, "{c}");
+        }
     }
 
     #[test]
@@ -3485,13 +5160,22 @@ mod span_picker_tests {
         let p = SpanPicker::new(Some(900), AutoSpan::Window(300), 3600, false);
         assert_eq!((p.dial.mode, p.dial.preset()), (ScaleMode::Preset, 900));
         let p = SpanPicker::new(Some(450), AutoSpan::Window(300), 3600, false);
-        assert_eq!((p.dial.mode, p.dial.input.as_str()), (ScaleMode::Custom, "7m30s"));
+        assert_eq!(
+            (p.dial.mode, p.dial.input.as_str()),
+            (ScaleMode::Custom, "7m30s")
+        );
     }
 
     #[test]
     fn wheel_applies_live_and_stops_at_the_window() {
         let mut p = SpanPicker::new(None, AutoSpan::Window(300), 2700, false);
-        assert_eq!(p.handle_key(KeyCode::Right), PickerOutcome { set: Some(Some(600)), close: false });
+        assert_eq!(
+            p.handle_key(KeyCode::Right),
+            PickerOutcome {
+                set: Some(Some(600)),
+                close: false
+            }
+        );
         // 45m isn't a preset, but the full window is always the last step.
         assert_eq!(p.handle_key(KeyCode::End).set, Some(Some(2700)));
         assert_eq!(p.handle_key(KeyCode::Right).set, Some(Some(2700)));
@@ -3502,18 +5186,36 @@ mod span_picker_tests {
         assert_eq!(p.handle_key(KeyCode::Home).set, Some(Some(10)));
         assert_eq!(p.handle_key(KeyCode::Char('a')).set, Some(None));
         // The smallest window leaves exactly one step.
-        assert_eq!(SpanPicker::new(None, AutoSpan::Window(10), 10, false).dial.presets, [10]);
+        assert_eq!(
+            SpanPicker::new(None, AutoSpan::Window(10), 10, false)
+                .dial
+                .presets,
+            [10]
+        );
     }
 
     #[test]
     fn typed_span_takes_units_and_is_limited_to_the_window() {
         let mut p = SpanPicker::new(None, AutoSpan::Window(300), 7200, false);
         type_str(&mut p, "1h30m");
-        assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: Some(Some(5400)), close: true });
+        assert_eq!(
+            p.handle_key(KeyCode::Enter),
+            PickerOutcome {
+                set: Some(Some(5400)),
+                close: true
+            }
+        );
         for bad in ["2h1s", "9", "1m1h"] {
             let mut p = SpanPicker::new(None, AutoSpan::Window(300), 7200, false);
             type_str(&mut p, bad);
-            assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: None, close: false }, "{bad}");
+            assert_eq!(
+                p.handle_key(KeyCode::Enter),
+                PickerOutcome {
+                    set: None,
+                    close: false
+                },
+                "{bad}"
+            );
             assert!(p.dial.invalid);
         }
         // Before anything is typed, 'h' still turns the dial.
@@ -3525,16 +5227,33 @@ mod span_picker_tests {
     #[test]
     fn a_startup_span_above_the_window_is_kept_until_changed() {
         let mut p = SpanPicker::new(Some(7200), AutoSpan::Window(300), 3600, false);
-        assert_eq!((p.dial.mode, p.value()), (ScaleMode::Custom, Some(Some(7200))));
+        assert_eq!(
+            (p.dial.mode, p.value()),
+            (ScaleMode::Custom, Some(Some(7200)))
+        );
         assert_eq!(p.handle_key(KeyCode::End).set, Some(Some(3600)));
-        assert_eq!(p.handle_key(KeyCode::Esc), PickerOutcome { set: Some(Some(7200)), close: true });
+        assert_eq!(
+            p.handle_key(KeyCode::Esc),
+            PickerOutcome {
+                set: Some(Some(7200)),
+                close: true
+            }
+        );
     }
 
     fn render(p: &SpanPicker, w: u16, ascii: bool) -> String {
         let mut term = Terminal::new(TestBackend::new(w, 20)).unwrap();
-        term.draw(|f| draw_span_picker_dialog(f, f.area(), ascii, &Theme::default(), p)).unwrap();
+        term.draw(|f| draw_span_picker_dialog(f, f.area(), ascii, &Theme::default(), p))
+            .unwrap();
         let buf = term.backend().buffer();
-        (0..20).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>() + "\n").collect()
+        (0..20)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect()
     }
 
     #[test]
@@ -3542,26 +5261,60 @@ mod span_picker_tests {
         for ascii in [true, false] {
             let p = SpanPicker::new(Some(900), AutoSpan::Window(300), 3600, false);
             let out = render(&p, 80, ascii);
-            let row = |needle: &str| out.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle:?} missing:\n{out}"));
-            assert_eq!((row(" preset "), row(" custom ")), (row(" auto ") + 1, row(" auto ") + 2), "{out}");
+            let row = |needle: &str| {
+                out.lines()
+                    .position(|l| l.contains(needle))
+                    .unwrap_or_else(|| panic!("{needle:?} missing:\n{out}"))
+            };
+            assert_eq!(
+                (row(" preset "), row(" custom ")),
+                (row(" auto ") + 1, row(" auto ") + 2),
+                "{out}"
+            );
             let dial = out.lines().nth(row("30m")).unwrap();
-            let at = |v: &str| dial.find(v).unwrap_or_else(|| panic!("{v:?} not on the dial: {dial}"));
-            assert!(at(" 5m") < at("10m") && at("10m") < at("15m") && at("15m") < at("30m") && at("30m") < at("1h"), "{dial}");
-            assert!(out.contains("max: 1h (the current window setting)"), "{out}");
+            let at = |v: &str| {
+                dial.find(v)
+                    .unwrap_or_else(|| panic!("{v:?} not on the dial: {dial}"))
+            };
+            assert!(
+                at(" 5m") < at("10m")
+                    && at("10m") < at("15m")
+                    && at("15m") < at("30m")
+                    && at("30m") < at("1h"),
+                "{dial}"
+            );
+            assert!(
+                out.contains("max: 1h (the current window setting)"),
+                "{out}"
+            );
             assert!(out.contains("Esc cancel"), "{out}");
             // The dial's end stop is tagged as the window, under its value.
             let tag = out.lines().nth(row("30m") + 1).unwrap();
             assert!(tag.contains("window"), "{out}");
-            assert_eq!(out.lines().filter(|l| l.contains('\u{2502}')).count() as u16 + 2, SPAN_PICKER_H);
+            assert_eq!(
+                out.lines().filter(|l| l.contains('\u{2502}')).count() as u16 + 2,
+                SPAN_PICKER_H
+            );
         }
     }
 
     #[test]
     fn says_what_auto_means_in_each_view() {
-        let out = render(&SpanPicker::new(None, AutoSpan::Window(300), 3600, false), 80, false);
+        let out = render(
+            &SpanPicker::new(None, AutoSpan::Window(300), 3600, false),
+            80,
+            false,
+        );
         assert!(out.contains("5m (5m, or the window if shorter)"), "{out}");
-        let out = render(&SpanPicker::new(None, AutoSpan::PerProbe(86_399), 3600, false), 80, false);
-        assert!(out.contains("one point per probe (23h59m59s here)"), "{out}");
+        let out = render(
+            &SpanPicker::new(None, AutoSpan::PerProbe(86_399), 3600, false),
+            80,
+            false,
+        );
+        assert!(
+            out.contains("one point per probe (23h59m59s here)"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -3572,15 +5325,28 @@ mod span_picker_tests {
         type_str(&mut p, "2h");
         p.handle_key(KeyCode::Enter);
         let custom = render(&p, 80, false);
-        assert!(custom.contains("span: 2h_") && custom.contains("enter 10s to 1h (the current window)"), "{custom}");
-        assert!(custom.contains("max: 1h (the current window setting)"), "{custom}");
-        assert_eq!(rows(&auto), rows(&custom), "dialog height must not jump between modes");
+        assert!(
+            custom.contains("span: 2h_") && custom.contains("enter 10s to 1h (the current window)"),
+            "{custom}"
+        );
+        assert!(
+            custom.contains("max: 1h (the current window setting)"),
+            "{custom}"
+        );
+        assert_eq!(
+            rows(&auto),
+            rows(&custom),
+            "dialog height must not jump between modes"
+        );
 
         // A lifetime window has no length to be the limit.
         let mut p = SpanPicker::new(None, AutoSpan::Window(300), 86_400, true);
         p.handle_key(KeyCode::End);
         let out = render(&p, 80, false);
-        assert!(out.contains("max: 24h (the window setting is lifetime)") && out.contains(" limit "), "{out}");
+        assert!(
+            out.contains("max: 24h (the window setting is lifetime)") && out.contains(" limit "),
+            "{out}"
+        );
         assert!(!out.contains("current window"), "{out}");
 
         // The longest labels still fit, and narrow terminals don't panic.
@@ -3612,34 +5378,55 @@ pub struct WindowPicker {
 impl WindowPicker {
     pub fn new(current: u64, span: Option<u64>) -> Self {
         let set = (current > 0).then_some(current);
-        let dial = DurationDial::new(DURATION_PRESETS.to_vec(), set, crate::constants::DEFAULT_WINDOW_SECS);
-        WindowPicker { dial, current, span }
+        let dial = DurationDial::new(
+            DURATION_PRESETS.to_vec(),
+            set,
+            crate::constants::DEFAULT_WINDOW_SECS,
+        );
+        WindowPicker {
+            dial,
+            current,
+            span,
+        }
     }
 
     /// The selected window in seconds (0 = lifetime, which can also be typed),
     /// or `None` if the custom field isn't valid. Same limits as `--window`.
     fn value(&self) -> Option<u64> {
         use crate::constants::{WINDOW_MAX_SECS, WINDOW_MIN_SECS};
-        self.dial.choice().map(Option::unwrap_or_default)
+        self.dial
+            .choice()
+            .map(Option::unwrap_or_default)
             .filter(|s| *s == 0 || (WINDOW_MIN_SECS..=WINDOW_MAX_SECS).contains(s))
     }
 
     /// What Enter will do: to the stats, and to the graph span ("" = nothing).
     fn effects(&self) -> [String; 2] {
         let hms = crate::cli::format_window_hms;
-        let Some(new) = self.value().filter(|&v| v != self.current) else { return Default::default() };
+        let Some(new) = self.value().filter(|&v| v != self.current) else {
+            return Default::default();
+        };
         // A lifetime window only keeps this much to start a new window from.
         let kept = crate::constants::GRADE_SPAN_SECS;
         let stats = match (self.current, new) {
-            (cur, 0) if cur > kept => format!("covers the whole run; going back starts from only {}", hms(kept)),
+            (cur, 0) if cur > kept => format!(
+                "covers the whole run; going back starts from only {}",
+                hms(kept)
+            ),
             (_, 0) => "covers the whole run".to_string(),
-            (0, n) if n > kept => format!("starts from the last {}, then fills up to {}", hms(kept), hms(n)),
+            (0, n) if n > kept => format!(
+                "starts from the last {}, then fills up to {}",
+                hms(kept),
+                hms(n)
+            ),
             (0, n) => format!("stats will cover the last {}", hms(n)),
             (cur, n) if n < cur => format!("drops results older than {} (can't be undone)", hms(n)),
             (_, n) => format!("fills up to {} as results arrive", hms(n)),
         };
         let span = match self.span {
-            Some(s) if new > 0 && s > new => format!("shortens the graph span from {} to {}", hms(s), hms(new)),
+            Some(s) if new > 0 && s > new => {
+                format!("shortens the graph span from {} to {}", hms(s), hms(new))
+            }
             _ => String::new(),
         };
         [stats, span]
@@ -3650,48 +5437,90 @@ impl WindowPicker {
     #[cfg(feature = "native")]
     pub fn handle_key(&mut self, code: crossterm::event::KeyCode) -> PickerOutcome<u64> {
         match self.dial.handle_key(code, 'w') {
-            DialKey::Cancel => PickerOutcome { set: None, close: true },
+            DialKey::Cancel => PickerOutcome {
+                set: None,
+                close: true,
+            },
             DialKey::Accept => {
                 let value = self.value();
                 self.dial.invalid = value.is_none();
-                let set = value.filter(|&v| v != self.current).map(|v| (v > 0).then_some(v));
-                PickerOutcome { set, close: value.is_some() }
+                let set = value
+                    .filter(|&v| v != self.current)
+                    .map(|v| (v > 0).then_some(v));
+                PickerOutcome {
+                    set,
+                    close: value.is_some(),
+                }
             }
-            DialKey::Moved | DialKey::Stay => PickerOutcome { set: None, close: false },
+            DialKey::Moved | DialKey::Stay => PickerOutcome {
+                set: None,
+                close: false,
+            },
         }
     }
 }
 
-pub fn draw_window_picker_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, p: &WindowPicker) {
+pub fn draw_window_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    p: &WindowPicker,
+) {
     use crate::constants::{DEFAULT_WINDOW_SECS, WINDOW_MAX_SECS, WINDOW_MIN_SECS};
-    let hms   = crate::cli::format_window_hms;
+    let hms = crate::cli::format_window_hms;
     let label = Style::default().fg(theme.c(theme.dlg_help_label));
-    let d     = &p.dial;
+    let d = &p.dial;
 
     let mut body: Vec<Line> = vec![Line::raw("")];
-    body.extend(dial_mode_lines(theme, d.mode, [
-        ("lifetime", "the whole run, nothing expires".to_string()),
-        ("preset",   hms(d.preset())),
-        ("custom",   "type a window".to_string()),
-    ]));
+    body.extend(dial_mode_lines(
+        theme,
+        d.mode,
+        [
+            ("lifetime", "the whole run, nothing expires".to_string()),
+            ("preset", hms(d.preset())),
+            ("custom", "type a window".to_string()),
+        ],
+    ));
     body.push(Line::raw(""));
 
     // Two rows either way, like the time-axis picker.
     if d.mode == ScaleMode::Custom {
-        let error = d.invalid.then(|| format!("enter {} to {}, or 0 for lifetime", hms(WINDOW_MIN_SECS), hms(WINDOW_MAX_SECS)));
-        body.extend(custom_field_lines(theme, "window", &d.input, "", d.input_fresh, error, "type e.g. 90s or 1h30m, Enter to apply"));
+        let error = d.invalid.then(|| {
+            format!(
+                "enter {} to {}, or 0 for lifetime",
+                hms(WINDOW_MIN_SECS),
+                hms(WINDOW_MAX_SECS)
+            )
+        });
+        body.extend(custom_field_lines(
+            theme,
+            "window",
+            &d.input,
+            "",
+            d.input_fresh,
+            error,
+            "type e.g. 90s or 1h30m, Enter to apply",
+        ));
     } else {
         body.extend(dial_lines(theme, ascii, d, |i| match d.presets[i] {
-            v if v == p.current     => "current",
-            DEFAULT_WINDOW_SECS     => "default",
-            WINDOW_MAX_SECS         => "limit",
-            _                       => "",
+            v if v == p.current => "current",
+            DEFAULT_WINDOW_SECS => "default",
+            WINDOW_MAX_SECS => "limit",
+            _ => "",
         }));
     }
 
     body.push(Line::raw(""));
-    let current = if p.current == 0 { "lifetime".to_string() } else { hms(p.current) };
-    body.push(Line::from(Span::styled(format!("   current: {current}"), label)));
+    let current = if p.current == 0 {
+        "lifetime".to_string()
+    } else {
+        hms(p.current)
+    };
+    body.push(Line::from(Span::styled(
+        format!("   current: {current}"),
+        label,
+    )));
     for effect in p.effects() {
         body.push(Line::from(Span::styled(format!("   {effect}"), label)));
     }
@@ -3707,48 +5536,101 @@ mod window_picker_tests {
     use crossterm::event::KeyCode;
     use ratatui::{backend::TestBackend, Terminal};
 
-    const STAY: PickerOutcome<u64> = PickerOutcome { set: None, close: false };
-    const CLOSE: PickerOutcome<u64> = PickerOutcome { set: None, close: true };
+    const STAY: PickerOutcome<u64> = PickerOutcome {
+        set: None,
+        close: false,
+    };
+    const CLOSE: PickerOutcome<u64> = PickerOutcome {
+        set: None,
+        close: true,
+    };
 
     fn type_str(p: &mut WindowPicker, s: &str) {
-        for c in s.chars() { assert_eq!(p.handle_key(KeyCode::Char(c)), STAY, "{c}"); }
+        for c in s.chars() {
+            assert_eq!(p.handle_key(KeyCode::Char(c)), STAY, "{c}");
+        }
     }
 
     #[test]
     fn opens_on_the_current_setting() {
         let p = WindowPicker::new(0, None);
-        assert_eq!((p.dial.mode, p.dial.preset()), (ScaleMode::Auto, crate::constants::DEFAULT_WINDOW_SECS));
+        assert_eq!(
+            (p.dial.mode, p.dial.preset()),
+            (ScaleMode::Auto, crate::constants::DEFAULT_WINDOW_SECS)
+        );
         let p = WindowPicker::new(900, None);
         assert_eq!((p.dial.mode, p.dial.preset()), (ScaleMode::Preset, 900));
         let p = WindowPicker::new(5400, None);
-        assert_eq!((p.dial.mode, p.dial.input.as_str()), (ScaleMode::Custom, "1h30m"));
+        assert_eq!(
+            (p.dial.mode, p.dial.input.as_str()),
+            (ScaleMode::Custom, "1h30m")
+        );
     }
 
     #[test]
     fn nothing_applies_until_enter() {
         // Trying out short windows, or lifetime, would throw samples away.
-        let keys = [KeyCode::Left, KeyCode::Home, KeyCode::Up, KeyCode::Down, KeyCode::End, KeyCode::Char('a')];
+        let keys = [
+            KeyCode::Left,
+            KeyCode::Home,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::End,
+            KeyCode::Char('a'),
+        ];
         let mut p = WindowPicker::new(3600, None);
-        for k in keys { assert_eq!(p.handle_key(k), STAY, "{k:?}"); }
+        for k in keys {
+            assert_eq!(p.handle_key(k), STAY, "{k:?}");
+        }
         assert_eq!(p.handle_key(KeyCode::Esc), CLOSE);
         // Accepting the window already in use changes nothing either.
-        assert_eq!(WindowPicker::new(3600, None).handle_key(KeyCode::Enter), CLOSE);
-        assert_eq!(WindowPicker::new(0, None).handle_key(KeyCode::Char('w')), CLOSE);
+        assert_eq!(
+            WindowPicker::new(3600, None).handle_key(KeyCode::Enter),
+            CLOSE
+        );
+        assert_eq!(
+            WindowPicker::new(0, None).handle_key(KeyCode::Char('w')),
+            CLOSE
+        );
 
         let mut p = WindowPicker::new(3600, None);
         p.handle_key(KeyCode::Left);
-        assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: Some(Some(1800)), close: true });
+        assert_eq!(
+            p.handle_key(KeyCode::Enter),
+            PickerOutcome {
+                set: Some(Some(1800)),
+                close: true
+            }
+        );
         let mut p = WindowPicker::new(3600, None);
         p.handle_key(KeyCode::Up);
-        assert_eq!(p.handle_key(KeyCode::Char('w')), PickerOutcome { set: Some(None), close: true });
+        assert_eq!(
+            p.handle_key(KeyCode::Char('w')),
+            PickerOutcome {
+                set: Some(None),
+                close: true
+            }
+        );
     }
 
     #[test]
     fn typed_window_has_the_cli_limits_and_0_is_lifetime() {
-        for (text, want) in [("1h30m", Some(5400)), ("300", Some(300)), ("24h", Some(86_400)), ("0", None)] {
+        for (text, want) in [
+            ("1h30m", Some(5400)),
+            ("300", Some(300)),
+            ("24h", Some(86_400)),
+            ("0", None),
+        ] {
             let mut p = WindowPicker::new(3600, None);
             type_str(&mut p, text);
-            assert_eq!(p.handle_key(KeyCode::Enter), PickerOutcome { set: Some(want), close: true }, "{text}");
+            assert_eq!(
+                p.handle_key(KeyCode::Enter),
+                PickerOutcome {
+                    set: Some(want),
+                    close: true
+                },
+                "{text}"
+            );
         }
         for bad in ["9", "24h1s", "1m1h"] {
             let mut p = WindowPicker::new(3600, None);
@@ -3765,12 +5647,26 @@ mod window_picker_tests {
             type_str(&mut p, typed);
             p.effects()
         };
-        assert_eq!(effects(3600, Some(1800), "10m"),
-            ["drops results older than 10m (can't be undone)", "shortens the graph span from 30m to 10m"]);
-        assert_eq!(effects(3600, Some(1800), "2h"), ["fills up to 2h as results arrive", ""]);
-        assert_eq!(effects(3600, Some(1800), "0"), ["covers the whole run; going back starts from only 5m", ""]);
+        assert_eq!(
+            effects(3600, Some(1800), "10m"),
+            [
+                "drops results older than 10m (can't be undone)",
+                "shortens the graph span from 30m to 10m"
+            ]
+        );
+        assert_eq!(
+            effects(3600, Some(1800), "2h"),
+            ["fills up to 2h as results arrive", ""]
+        );
+        assert_eq!(
+            effects(3600, Some(1800), "0"),
+            ["covers the whole run; going back starts from only 5m", ""]
+        );
         assert_eq!(effects(300, None, "0"), ["covers the whole run", ""]);
-        assert_eq!(effects(0, None, "1h"), ["starts from the last 5m, then fills up to 1h", ""]);
+        assert_eq!(
+            effects(0, None, "1h"),
+            ["starts from the last 5m, then fills up to 1h", ""]
+        );
         assert_eq!(effects(0, None, "1m"), ["stats will cover the last 1m", ""]);
         // Unchanged or invalid: nothing to say.
         assert_eq!(effects(3600, Some(7200), "1h"), ["", ""]);
@@ -3779,9 +5675,17 @@ mod window_picker_tests {
 
     fn render(p: &WindowPicker, w: u16, ascii: bool) -> String {
         let mut term = Terminal::new(TestBackend::new(w, 20)).unwrap();
-        term.draw(|f| draw_window_picker_dialog(f, f.area(), ascii, &Theme::default(), p)).unwrap();
+        term.draw(|f| draw_window_picker_dialog(f, f.area(), ascii, &Theme::default(), p))
+            .unwrap();
         let buf = term.backend().buffer();
-        (0..20).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>() + "\n").collect()
+        (0..20)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect()
     }
 
     #[test]
@@ -3790,18 +5694,31 @@ mod window_picker_tests {
         for ascii in [true, false] {
             let mut p = WindowPicker::new(7200, Some(86_399));
             let preset = render(&p, 80, ascii);
-            for text in [" lifetime ", " preset ", " custom ", "current: 2h", "default", "Esc cancel"] {
+            for text in [
+                " lifetime ",
+                " preset ",
+                " custom ",
+                "current: 2h",
+                "default",
+                "Esc cancel",
+            ] {
                 assert!(preset.contains(text), "{text:?} missing:\n{preset}");
             }
             assert_eq!(rows(&preset), WINDOW_PICKER_H);
             p.handle_key(KeyCode::Up);
             let lifetime = render(&p, 80, ascii);
-            assert!(lifetime.contains("going back starts from only 5m"), "{lifetime}");
+            assert!(
+                lifetime.contains("going back starts from only 5m"),
+                "{lifetime}"
+            );
             assert_eq!(rows(&lifetime), WINDOW_PICKER_H);
             type_str(&mut p, "1h59m59s");
             let custom = render(&p, 80, ascii);
             assert!(custom.contains("window: 1h59m59s_"), "{custom}");
-            assert!(custom.contains("older than 1h59m59s (can't be undone)"), "{custom}");
+            assert!(
+                custom.contains("older than 1h59m59s (can't be undone)"),
+                "{custom}"
+            );
             assert!(custom.contains("from 23h59m59s to 1h59m59s"), "{custom}");
             assert_eq!(rows(&custom), WINDOW_PICKER_H);
             let mut p = WindowPicker::new(7200, None);
@@ -3820,9 +5737,12 @@ mod version_tests {
 
     fn row_text(width: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(width, 3)).unwrap();
-        term.draw(|f| render_version(f, f.area(), 1, &Theme::default())).unwrap();
+        term.draw(|f| render_version(f, f.area(), 1, &Theme::default()))
+            .unwrap();
         let buf = term.backend().buffer();
-        (0..width).map(|x| buf[(x, 1)].symbol().to_string()).collect()
+        (0..width)
+            .map(|x| buf[(x, 1)].symbol().to_string())
+            .collect()
     }
 
     #[test]
@@ -3830,7 +5750,9 @@ mod version_tests {
         let ver = format!("v{}", crate::cli::VERSION);
         assert!(ver.contains(env!("GIT_DESCRIBE")));
         let row = row_text(80);
-        let start = row.find(&ver).unwrap_or_else(|| panic!("{ver:?} not in {row:?}"));
+        let start = row
+            .find(&ver)
+            .unwrap_or_else(|| panic!("{ver:?} not in {row:?}"));
         let end_pad = 80 - start - ver.len();
         assert!(start.abs_diff(end_pad) <= 1, "not centered: {row:?}");
     }
@@ -3839,10 +5761,15 @@ mod version_tests {
     fn version_clips_on_narrow_terminal() {
         let row = row_text(10);
         let ver = format!("v{}", crate::cli::VERSION);
-        assert_eq!(row, ver.chars().take(10).collect::<String>(), "should be the clipped prefix");
+        assert_eq!(
+            row,
+            ver.chars().take(10).collect::<String>(),
+            "should be the clipped prefix"
+        );
         // Zero-width must not panic.
         let mut term = Terminal::new(TestBackend::new(1, 3)).unwrap();
-        term.draw(|f| render_version(f, Rect::new(0, 0, 0, 3), 1, &Theme::default())).unwrap();
+        term.draw(|f| render_version(f, Rect::new(0, 0, 0, 3), 1, &Theme::default()))
+            .unwrap();
     }
 }
 
@@ -3855,12 +5782,23 @@ mod about_tests {
         screen_with_files(w, h, command, &[], ascii)
     }
 
-    fn screen_with_files(w: u16, h: u16, command: &str, files: &[crate::cli::InputFile], ascii: bool) -> Vec<String> {
+    fn screen_with_files(
+        w: u16,
+        h: u16,
+        command: &str,
+        files: &[crate::cli::InputFile],
+        ascii: bool,
+    ) -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         let logo = LogoAnim::new();
-        term.draw(|f| draw_about_dialog(f, f.area(), &logo, command, files, ascii, &Theme::default())).unwrap();
+        term.draw(|f| {
+            draw_about_dialog(f, f.area(), &logo, command, files, ascii, &Theme::default())
+        })
+        .unwrap();
         let buf = term.backend().buffer();
-        (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect()
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect()
     }
 
     const CMD: &str = "vlat --view list --interval 500ms 1.1.1.1 www.example.com:tcp:443 https://a-rather-long-hostname.example.org/some/very/long/health/check/path";
@@ -3869,9 +5807,15 @@ mod about_tests {
     /// wrapped values can be checked for completeness.
     fn boxed_text(rows: &[String]) -> String {
         rows.iter()
-            .filter_map(|r| { let a = r.find('│')?; let b = r.rfind('│')?; (b > a).then(|| r[a + '│'.len_utf8()..b].to_string()) })
+            .filter_map(|r| {
+                let a = r.find('│')?;
+                let b = r.rfind('│')?;
+                (b > a).then(|| r[a + '│'.len_utf8()..b].to_string())
+            })
             .collect::<String>()
-            .chars().filter(|c| !c.is_whitespace()).collect()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
     }
 
     #[test]
@@ -3879,9 +5823,21 @@ mod about_tests {
         use crate::cli::InputFile;
         let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
         let files = vec![
-            InputFile { role: "defaults", path: "~/.config/vlat/defaults".into(), note: Some("skipped: session restored") },
-            InputFile { role: "args file", path: "/srv/monitoring/vlat/targets-for-the-east-coast-datacenter.args".into(), note: None },
-            InputFile { role: "session", path: "~/.local/state/vlat/sessions/home.json".into(), note: None },
+            InputFile {
+                role: "defaults",
+                path: "~/.config/vlat/defaults".into(),
+                note: Some("skipped: session restored"),
+            },
+            InputFile {
+                role: "args file",
+                path: "/srv/monitoring/vlat/targets-for-the-east-coast-datacenter.args".into(),
+                note: None,
+            },
+            InputFile {
+                role: "session",
+                path: "~/.local/state/vlat/sessions/home.json".into(),
+                note: None,
+            },
         ];
         for w in [100u16, 60, 34] {
             let rows = screen_with_files(w, 60, "vlat 1.1.1.1", &files, false);
@@ -3889,17 +5845,33 @@ mod about_tests {
             let text = boxed_text(&rows);
             assert!(text.contains("files"), "w={w}:\n{all}");
             for f in &files {
-                assert!(text.contains(&squash(f.role)), "w={w}: role {} missing\n{all}", f.role);
-                assert!(text.contains(&squash(&f.path)), "w={w}: path clipped\n{all}");
-                if let Some(n) = f.note { assert!(text.contains(&squash(n)), "w={w}: note clipped\n{all}"); }
+                assert!(
+                    text.contains(&squash(f.role)),
+                    "w={w}: role {} missing\n{all}",
+                    f.role
+                );
+                assert!(
+                    text.contains(&squash(&f.path)),
+                    "w={w}: path clipped\n{all}"
+                );
+                if let Some(n) = f.note {
+                    assert!(text.contains(&squash(n)), "w={w}: note clipped\n{all}");
+                }
             }
             for r in rows.iter().filter(|r| r.matches('│').count() == 2) {
                 let b = r.rfind('│').unwrap();
                 assert!(r[..b].ends_with(' '), "w={w}: text touches border: {r:?}");
             }
             // The height used to grow the inline viewport matches what's drawn.
-            let drawn = rows.iter().filter(|r| r.contains('│') || r.contains('┌') || r.contains('└')).count() as u16;
-            assert_eq!(about_dialog_height("vlat 1.1.1.1", &files, w, false, &Theme::default()), drawn, "w={w}");
+            let drawn = rows
+                .iter()
+                .filter(|r| r.contains('│') || r.contains('┌') || r.contains('└'))
+                .count() as u16;
+            assert_eq!(
+                about_dialog_height("vlat 1.1.1.1", &files, w, false, &Theme::default()),
+                drawn,
+                "w={w}"
+            );
         }
     }
 
@@ -3911,8 +5883,14 @@ mod about_tests {
             let all = rows.join("\n");
             assert!(all.contains(" about "), "w={w}:\n{all}");
             let text = boxed_text(&rows);
-            assert!(text.contains("modernterminallatencymonitor"), "w={w}: tagline clipped\n{all}");
-            assert!(text.contains(&squash(&format!("version v{}", crate::cli::VERSION))), "w={w}: version clipped\n{all}");
+            assert!(
+                text.contains("modernterminallatencymonitor"),
+                "w={w}: tagline clipped\n{all}"
+            );
+            assert!(
+                text.contains(&squash(&format!("version v{}", crate::cli::VERSION))),
+                "w={w}: version clipped\n{all}"
+            );
             assert!(text.contains(&squash(CMD)), "w={w}: command clipped\n{all}");
             // Nothing touches the right border: last col before it is padding.
             for r in rows.iter().filter(|r| r.matches('│').count() == 2) {
@@ -3945,7 +5923,10 @@ mod stat_toggle_order_tests {
     #[test]
     fn row_order_is_a_permutation_of_column_ids() {
         let mut seen = [false; STAT_TOGGLE_COUNT];
-        for &id in &STAT_TOGGLE_ROW_ORDER { assert!(!seen[id], "id {id} listed twice"); seen[id] = true; }
+        for &id in &STAT_TOGGLE_ROW_ORDER {
+            assert!(!seen[id], "id {id} listed twice");
+            seen[id] = true;
+        }
         assert!(seen.iter().all(|&s| s));
         assert!(STAT_TOGGLE_SECTIONS.windows(2).all(|w| w[0].0 < w[1].0));
     }
@@ -3954,11 +5935,15 @@ mod stat_toggle_order_tests {
     fn extras_rows_follow_the_display_order() {
         // Dialog ids 9-26 are EXTRA_STAT_ALL positions; the extras section must
         // list them in EXTRA_STAT_DISPLAY_ORDER (minus the fixed-slot ones in "row").
-        let extras: Vec<_> = STAT_TOGGLE_ROW_ORDER[STAT_TOGGLE_SECTIONS[2].0..].iter()
-            .map(|&id| crate::cli::EXTRA_STAT_ALL[id - 9].clone()).collect();
-        let want: Vec<_> = crate::cli::EXTRA_STAT_DISPLAY_ORDER.iter()
+        let extras: Vec<_> = STAT_TOGGLE_ROW_ORDER[STAT_TOGGLE_SECTIONS[2].0..]
+            .iter()
+            .map(|&id| crate::cli::EXTRA_STAT_ALL[id - 9].clone())
+            .collect();
+        let want: Vec<_> = crate::cli::EXTRA_STAT_DISPLAY_ORDER
+            .iter()
             .filter(|s| !matches!(s, ExtraStat::Recent | ExtraStat::Bar | ExtraStat::Events))
-            .cloned().collect();
+            .cloned()
+            .collect();
         assert_eq!(extras, want);
     }
 
@@ -3966,21 +5951,59 @@ mod stat_toggle_order_tests {
     fn dialog_draws_rows_in_screen_order() {
         let mut term = Terminal::new(TestBackend::new(80, 50)).unwrap();
         let theme = Theme::default();
-        term.draw(|f| draw_stat_column_toggle_dialog(
-            f, f.area(), 5, &[true; 5], &crate::cli::default_extra_stats(), &[], 0, 0, 0, false, false, &theme,
-        )).unwrap();
+        term.draw(|f| {
+            draw_stat_column_toggle_dialog(
+                f,
+                f.area(),
+                5,
+                &[true; 5],
+                &crate::cli::default_extra_stats(),
+                &[],
+                0,
+                0,
+                0,
+                false,
+                false,
+                &theme,
+            )
+        })
+        .unwrap();
         let buf = term.backend().buffer();
         let lines: Vec<String> = (0..buf.area.height)
-            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()).collect();
-        let row_of = |needle: &str| lines.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} missing"));
-        // Match the name column ("] name    ") so words in descriptions don't hit.
-        let order: Vec<String> = ["mode", "res", "", "events", "recent", "bar", "avg", "range", "jitter", "drops",
-                     "", "loss", "quality", "p01", "p99", "mtr", "srtt", "std", "jitpct", "seen", "lost", "status"]
-            .iter().enumerate()
-            .map(|(i, n)| if n.is_empty() { if i == 2 { "\u{2500} row ".into() } else { "\u{2500} extras".into() } } else { format!("] {n:<7} ") })
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
             .collect();
+        let row_of = |needle: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} missing"))
+        };
+        // Match the name column ("] name    ") so words in descriptions don't hit.
+        let order: Vec<String> = [
+            "mode", "res", "", "events", "recent", "bar", "avg", "range", "jitter", "drops", "",
+            "loss", "quality", "p01", "p99", "mtr", "srtt", "std", "jitpct", "seen", "lost",
+            "status",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            if n.is_empty() {
+                if i == 2 {
+                    "\u{2500} row ".into()
+                } else {
+                    "\u{2500} extras".into()
+                }
+            } else {
+                format!("] {n:<7} ")
+            }
+        })
+        .collect();
         let rows: Vec<usize> = order.iter().map(|n| row_of(n)).collect();
-        assert!(rows.windows(2).all(|w| w[0] < w[1]), "{:?}", order.iter().zip(&rows).collect::<Vec<_>>());
+        assert!(
+            rows.windows(2).all(|w| w[0] < w[1]),
+            "{:?}",
+            order.iter().zip(&rows).collect::<Vec<_>>()
+        );
         // cursor 5 = first row of the "row" section = events (id 26)
         assert_eq!(stat_toggle_id(5), 26);
     }
@@ -3998,7 +6021,12 @@ mod view_order_tests {
         assert_eq!(VIEW_PICKER_ORDER[0], 10);
         assert_eq!(&VIEW_PICKER_ORDER[1..], VIEW_DISPLAY_ORDER);
         for (pos, &idx) in VIEW_PICKER_ORDER.iter().enumerate() {
-            assert_eq!(HELP_VIEWS[idx].0, pos.to_string(), "view {}", HELP_VIEWS[idx].1);
+            assert_eq!(
+                HELP_VIEWS[idx].0,
+                pos.to_string(),
+                "view {}",
+                HELP_VIEWS[idx].1
+            );
         }
         let mut next = 0;
         for &(_, start, count) in VIEW_GROUPS {

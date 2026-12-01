@@ -21,19 +21,19 @@
 //! change direction more erratically; drops flash the bubble red.  Soft
 //! repulsion keeps them from permanently stacking on top of each other.
 
-use ratatui::{
-    Frame,
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    widgets::Block,
-};
-use crate::cli::SortMode;
-use crate::state::TargetState;
 use super::ViewCtx;
 use super::{
     compute_no_data,
-    lerp_rgb,
     layout::{render_dialogs, render_window_label},
+    lerp_rgb,
+};
+use crate::cli::SortMode;
+use crate::state::TargetState;
+use ratatui::{
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    widgets::Block,
+    Frame,
 };
 
 // ── visual constants ──────────────────────────────────────────────────────────
@@ -49,11 +49,11 @@ const MAX_RY: f64 = 12.0;
 // ── motion constants ──────────────────────────────────────────────────────────
 
 // Base speed (rows/step) at zero jitter, and extra speed added at max jitter.
-const BASE_SPEED:   f64 = 0.025;
+const BASE_SPEED: f64 = 0.025;
 const JITTER_SPEED: f64 = 0.14;
 
 // Maximum random angle perturbation (radians) per step at zero / max jitter.
-const BASE_PERTURB:   f64 = 0.06;
+const BASE_PERTURB: f64 = 0.06;
 const JITTER_PERTURB: f64 = 0.55;
 
 // Bubbles start pushing each other when their distance falls below this multiple
@@ -68,17 +68,17 @@ const Y_SPRING: f64 = 0.008;
 
 #[derive(Clone)]
 struct Bubble {
-    x:          f64,   // center column (float for sub-cell motion)
-    y:          f64,   // center row
-    vx:         f64,   // velocity in cols/step
-    vy:         f64,   // velocity in rows/step
-    display_ry: f64,   // current row-radius (EMA-smoothed toward target)
+    x: f64,          // center column (float for sub-cell motion)
+    y: f64,          // center row
+    vx: f64,         // velocity in cols/step
+    vy: f64,         // velocity in rows/step
+    display_ry: f64, // current row-radius (EMA-smoothed toward target)
 }
 
 #[derive(Clone)]
 pub struct BubbleState {
     bubbles: Vec<Bubble>,
-    rng:     u64,
+    rng: u64,
 }
 
 impl BubbleState {
@@ -92,8 +92,19 @@ impl BubbleState {
         BubbleState { bubbles, rng }
     }
 
-    pub fn step(&mut self, states: &[TargetState], global_max_jitter: f64, w: u16, h: u16, sort_mode: &SortMode, window: bool) {
-        if w == 0 || h == 0 { return; }
+    #[expect(clippy::too_many_lines)]
+    pub fn step(
+        &mut self,
+        states: &[TargetState],
+        global_max_jitter: f64,
+        w: u16,
+        h: u16,
+        sort_mode: &SortMode,
+        window: bool,
+    ) {
+        if w == 0 || h == 0 {
+            return;
+        }
         let n = states.len();
 
         while self.bubbles.len() < n {
@@ -103,9 +114,14 @@ impl BubbleState {
         self.bubbles.truncate(n);
 
         // Waiting and no-data targets have no bubble (see `no_data`) and sit out the physics.
-        let down: Vec<bool> = states.iter().map(super::no_data::hidden_from_plot).collect();
+        let down: Vec<bool> = states
+            .iter()
+            .map(super::no_data::hidden_from_plot)
+            .collect();
 
-        let global_max_metric = states.iter().zip(&down)
+        let global_max_metric = states
+            .iter()
+            .zip(&down)
             .filter(|(s, &d)| !s.waiting && !d)
             .map(|(s, _)| bubble_metric(s, sort_mode, window))
             .fold(0.0f64, f64::max)
@@ -116,7 +132,9 @@ impl BubbleState {
 
         // Per-bubble position and radius update
         for (i, bubble) in self.bubbles.iter_mut().enumerate() {
-            if down[i] { continue; }
+            if down[i] {
+                continue;
+            }
             let state = states.get(i);
 
             let jitter_norm = jitter_norm(state, global_max_jitter);
@@ -130,10 +148,9 @@ impl BubbleState {
             let rx = ry * ASPECT;
 
             // Compute new speed and apply random angular perturbation
-            let speed      = BASE_SPEED + jitter_norm * JITTER_SPEED;
+            let speed = BASE_SPEED + jitter_norm * JITTER_SPEED;
             let max_perturb = BASE_PERTURB + jitter_norm * JITTER_PERTURB;
-            let perturb = (rng_unit(&mut self.rng) * 2.0 - 1.0)
-                          * max_perturb;
+            let perturb = (rng_unit(&mut self.rng) * 2.0 - 1.0) * max_perturb;
 
             let (vx, vy) = rotate(bubble.vx, bubble.vy, perturb);
 
@@ -142,7 +159,7 @@ impl BubbleState {
             let mag_logical = ((vx / ASPECT).powi(2) + vy.powi(2)).sqrt();
             if mag_logical > 1e-9 {
                 bubble.vx = (vx / ASPECT) / mag_logical * speed * ASPECT;
-                bubble.vy =  vy            / mag_logical * speed;
+                bubble.vy = vy / mag_logical * speed;
             }
 
             bubble.x += bubble.vx;
@@ -154,30 +171,62 @@ impl BubbleState {
             bubble.vy += (preferred_y - bubble.y) * Y_SPRING;
 
             // Wall bounce (keep centre at least radius away from each edge)
-            if bubble.x - rx < 0.0 { bubble.x = rx;       if bubble.vx < 0.0 { bubble.vx = -bubble.vx; } }
-            if bubble.x + rx > wf  { bubble.x = wf - rx;  if bubble.vx > 0.0 { bubble.vx = -bubble.vx; } }
-            if bubble.y - ry < 0.0 { bubble.y = ry;       if bubble.vy < 0.0 { bubble.vy = -bubble.vy; } }
-            if bubble.y + ry > hf  { bubble.y = hf - ry;  if bubble.vy > 0.0 { bubble.vy = -bubble.vy; } }
+            if bubble.x - rx < 0.0 {
+                bubble.x = rx;
+                if bubble.vx < 0.0 {
+                    bubble.vx = -bubble.vx;
+                }
+            }
+            if bubble.x + rx > wf {
+                bubble.x = wf - rx;
+                if bubble.vx > 0.0 {
+                    bubble.vx = -bubble.vx;
+                }
+            }
+            if bubble.y - ry < 0.0 {
+                bubble.y = ry;
+                if bubble.vy < 0.0 {
+                    bubble.vy = -bubble.vy;
+                }
+            }
+            if bubble.y + ry > hf {
+                bubble.y = hf - ry;
+                if bubble.vy > 0.0 {
+                    bubble.vy = -bubble.vy;
+                }
+            }
         }
 
         // Accumulate repulsion forces in a separate array to avoid borrow conflicts
         let mut forces: Vec<(f64, f64)> = vec![(0.0, 0.0); n];
         for i in 0..n {
-            if down[i] { continue; }
+            if down[i] {
+                continue;
+            }
             for j in (i + 1)..n {
-                if down[j] { continue; }
-                let (xi, yi, ri) = (self.bubbles[i].x, self.bubbles[i].y, self.bubbles[i].display_ry);
-                let (xj, yj, rj) = (self.bubbles[j].x, self.bubbles[j].y, self.bubbles[j].display_ry);
+                if down[j] {
+                    continue;
+                }
+                let (xi, yi, ri) = (
+                    self.bubbles[i].x,
+                    self.bubbles[i].y,
+                    self.bubbles[i].display_ry,
+                );
+                let (xj, yj, rj) = (
+                    self.bubbles[j].x,
+                    self.bubbles[j].y,
+                    self.bubbles[j].display_ry,
+                );
                 let dx = xi - xj;
                 let dy = yi - yj;
                 // Distance in logical (isotropic) space
                 let dist_logical = ((dx / ASPECT).powi(2) + dy.powi(2)).sqrt();
-                let min_logical  = (ri + rj) * REPULSION_MARGIN;
+                let min_logical = (ri + rj) * REPULSION_MARGIN;
                 if dist_logical < min_logical && dist_logical > 1e-3 {
                     let overlap = min_logical - dist_logical;
-                    let force   = (overlap / min_logical) * 0.12;
+                    let force = (overlap / min_logical) * 0.12;
                     let nx = (dx / ASPECT) / dist_logical;
-                    let ny = dy              / dist_logical;
+                    let ny = dy / dist_logical;
                     forces[i].0 += nx * force * ASPECT;
                     forces[i].1 += ny * force;
                     forces[j].0 -= nx * force * ASPECT;
@@ -188,7 +237,9 @@ impl BubbleState {
 
         let max_speed = BASE_SPEED + JITTER_SPEED;
         for (i, bubble) in self.bubbles.iter_mut().enumerate() {
-            if down[i] { continue; }
+            if down[i] {
+                continue;
+            }
             bubble.vx += forces[i].0;
             bubble.vy += forces[i].1;
             // Cap speed so a pile-up can't launch bubbles off-screen
@@ -210,7 +261,8 @@ fn mk_bubble(rng: &mut u64, w: u16, h: u16) -> Bubble {
     let y = rng_unit(rng) * hf;
     let angle = rng_unit(rng) * std::f64::consts::TAU;
     Bubble {
-        x, y,
+        x,
+        y,
         vx: angle.cos() * BASE_SPEED * ASPECT,
         vy: angle.sin() * BASE_SPEED,
         display_ry: MIN_RY,
@@ -223,7 +275,9 @@ fn rotate(vx: f64, vy: f64, angle: f64) -> (f64, f64) {
 }
 
 fn rng_next(s: &mut u64) -> u64 {
-    *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    *s = s
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
     *s >> 17
 }
 
@@ -234,7 +288,9 @@ fn rng_unit(s: &mut u64) -> f64 {
 }
 
 fn jitter_norm(state: Option<&TargetState>, global_max_jitter: f64) -> f64 {
-    if global_max_jitter <= 0.0 { return 0.0; }
+    if global_max_jitter <= 0.0 {
+        return 0.0;
+    }
     let j = state.map_or(0.0, |s| if s.waiting { 0.0 } else { s.win_jitter_avg() });
     (j / global_max_jitter).clamp(0.0, 1.0)
 }
@@ -242,18 +298,31 @@ fn jitter_norm(state: Option<&TargetState>, global_max_jitter: f64) -> f64 {
 /// Return the metric value used to size this bubble.  When the sort mode is a
 /// numeric metric the bubble size reflects that metric; otherwise latency.
 pub fn bubble_metric(state: &TargetState, sort: &SortMode, window: bool) -> f64 {
-    if state.waiting { return 0.0; }
+    if state.waiting {
+        return 0.0;
+    }
     // Same window-or-lifetime value the sort and the columns use.
     let avg = || state.sort_stat(&SortMode::Avg, window).unwrap_or(0.0);
     match sort {
         SortMode::None | SortMode::Name => avg(),
-        SortMode::Mtr    => state.sort_stat(sort, window).unwrap_or_else(avg),
-        SortMode::Seen   => state.last_up
-            .map(|t| crate::time::Instant::now().saturating_duration_since(t).as_secs_f64())
+        SortMode::Mtr => state.sort_stat(sort, window).unwrap_or_else(avg),
+        SortMode::Seen => state
+            .last_up
+            .map(|t| {
+                crate::time::Instant::now()
+                    .saturating_duration_since(t)
+                    .as_secs_f64()
+            })
             .unwrap_or(0.0),
         // Bigger the more recent the last drop; never dropped = smallest.
-        SortMode::Lost   => state.last_drop_at
-            .map(|t| 1.0 / (1.0 + crate::time::Instant::now().saturating_duration_since(t).as_secs_f64()))
+        SortMode::Lost => state
+            .last_drop_at
+            .map(|t| {
+                1.0 / (1.0
+                    + crate::time::Instant::now()
+                        .saturating_duration_since(t)
+                        .as_secs_f64())
+            })
             .unwrap_or(0.0),
         _ => state.sort_stat(sort, window).unwrap_or(0.0),
     }
@@ -268,12 +337,7 @@ pub fn bubble_metric(state: &TargetState, sort: &SortMode, window: bool) -> f64 
 //   row 2:  0x04  0x20
 //   row 3:  0x40  0x80
 // Adding the set bits to U+2800 gives the braille character.
-const BRAILLE_BITS: [[u8; 2]; 4] = [
-    [0x01, 0x08],
-    [0x02, 0x10],
-    [0x04, 0x20],
-    [0x40, 0x80],
-];
+const BRAILLE_BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
 
 /// Draw a single filled oval into `buf` using braille characters.
 /// Each terminal cell covers a 2×4 grid of braille dots, giving 4× vertical
@@ -281,13 +345,13 @@ const BRAILLE_BITS: [[u8; 2]; 4] = [
 /// `bx`/`by` are the bubble centre in bubble-area coordinates.
 #[allow(clippy::too_many_arguments)]
 fn draw_oval(
-    buf:        &mut ratatui::buffer::Buffer,
-    area:       Rect,
-    bx:         f64,
-    by:         f64,
-    ry:         f64,
-    base_rgb:   (u8, u8, u8),
-    drop_rgb:   (u8, u8, u8),
+    buf: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    bx: f64,
+    by: f64,
+    ry: f64,
+    base_rgb: (u8, u8, u8),
+    drop_rgb: (u8, u8, u8),
     drop_flash: u8,
 ) {
     let rx = ry * ASPECT;
@@ -301,18 +365,22 @@ fn draw_oval(
     let cy_sub = by * 4.0;
 
     let col_lo = (bx - rx - 1.0).floor() as i32;
-    let col_hi = (bx + rx + 1.0).ceil()  as i32;
+    let col_hi = (bx + rx + 1.0).ceil() as i32;
     let row_lo = (by - ry - 1.0).floor() as i32;
-    let row_hi = (by + ry + 1.0).ceil()  as i32;
+    let row_hi = (by + ry + 1.0).ceil() as i32;
 
-    let flash_t = if drop_flash > 0 { (drop_flash as f64 / 6.0).clamp(0.0, 1.0) } else { 0.0 };
+    let flash_t = if drop_flash > 0 {
+        (drop_flash as f64 / 6.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
 
     for tc_row in row_lo..=row_hi {
         for tc_col in col_lo..=col_hi {
             let screen_col = area.x as i32 + tc_col;
             let screen_row = area.y as i32 + tc_row;
             if screen_col < area.x as i32
-                || screen_col >= (area.x + area.width)  as i32
+                || screen_col >= (area.x + area.width) as i32
                 || screen_row < area.y as i32
                 || screen_row >= (area.y + area.height) as i32
             {
@@ -326,9 +394,8 @@ fn draw_oval(
             for (dr, row_bits) in BRAILLE_BITS.iter().enumerate() {
                 for (dc, &bit) in row_bits.iter().enumerate() {
                     let sx = tc_col as f64 * 2.0 + dc as f64 + 0.5;
-                    let sy = tc_row  as f64 * 4.0 + dr as f64 + 0.5;
-                    let d = ((sx - cx_sub) / rx_sub).powi(2)
-                          + ((sy - cy_sub) / ry_sub).powi(2);
+                    let sy = tc_row as f64 * 4.0 + dr as f64 + 0.5;
+                    let d = ((sx - cx_sub) / rx_sub).powi(2) + ((sy - cy_sub) / ry_sub).powi(2);
                     if d <= 1.0 {
                         bits |= bit;
                         d_sum += d;
@@ -337,7 +404,9 @@ fn draw_oval(
                 }
             }
 
-            if bits == 0 { continue; }
+            if bits == 0 {
+                continue;
+            }
 
             // Radial brightness shading based on average depth of lit dots
             let avg_d = d_sum / n_lit as f64;
@@ -362,14 +431,14 @@ fn draw_oval(
 /// both lines regardless of whether they'd spill past the bubble's edge.
 #[allow(clippy::too_many_arguments)]
 fn draw_bubble_label(
-    buf:      &mut ratatui::buffer::Buffer,
-    area:     Rect,
-    bx:       f64,
-    by:       f64,
-    _ry:      f64,
-    label:    &str,
-    tag:      Option<(char, Style)>,
-    avg_ms:   f64,
+    buf: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    bx: f64,
+    by: f64,
+    _ry: f64,
+    label: &str,
+    tag: Option<(char, Style)>,
+    avg_ms: f64,
     base_rgb: (u8, u8, u8),
 ) {
     let ms_str = fmt_bubble_ms(avg_ms);
@@ -383,8 +452,16 @@ fn draw_bubble_label(
     let center_col = bx.round() as i32;
     let center_row = by.round() as i32;
 
-    write_centered_tagged(buf, area, center_col, center_row - 1, tag, label, text_style);
-    write_centered(buf, area, center_col, center_row,     &ms_str,  text_style);
+    write_centered_tagged(
+        buf,
+        area,
+        center_col,
+        center_row - 1,
+        tag,
+        label,
+        text_style,
+    );
+    write_centered(buf, area, center_col, center_row, &ms_str, text_style);
 }
 
 /// Text width a label takes once its tag letter (and the space after it) is prepended.
@@ -395,20 +472,28 @@ fn tagged_len(label: &str, tag: Option<(char, Style)>) -> usize {
 /// The slot's tag letter, styled as a badge (black on the target color), or
 /// `None` when tags are off (the per-target rows that carry them are hidden).
 fn slot_badge(slot: usize, tags: bool, theme: &super::theme::Theme) -> Option<(char, Style)> {
-    if !tags { return None; }
+    if !tags {
+        return None;
+    }
     let (r, g, b) = theme.target_color(slot);
-    Some((super::slot_tag(slot), Style::default().fg(Color::Black).bg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD)))
+    Some((
+        super::slot_tag(slot),
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Rgb(r, g, b))
+            .add_modifier(Modifier::BOLD),
+    ))
 }
 
 /// `write_centered` for "T text": the tag letter in its own style, a space,
 /// then `text`, centered as one run.
 fn write_centered_tagged(
-    buf:   &mut ratatui::buffer::Buffer,
-    area:  Rect,
-    cx:    i32,
-    cy:    i32,
-    tag:   Option<(char, Style)>,
-    text:  &str,
+    buf: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    cx: i32,
+    cy: i32,
+    tag: Option<(char, Style)>,
+    text: &str,
     style: Style,
 ) {
     let Some((ch, tag_style)) = tag else {
@@ -424,19 +509,23 @@ fn write_centered_tagged(
 }
 
 fn write_centered(
-    buf:   &mut ratatui::buffer::Buffer,
-    area:  Rect,
-    cx:    i32,
-    cy:    i32,
-    text:  &str,
+    buf: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    cx: i32,
+    cy: i32,
+    text: &str,
     style: Style,
 ) {
-    if cy < 0 || cy >= area.height as i32 { return; }
+    if cy < 0 || cy >= area.height as i32 {
+        return;
+    }
     let chars: Vec<char> = text.chars().collect();
     let start_col = cx - (chars.len() as i32 / 2);
     for (i, ch) in chars.iter().enumerate() {
         let col = start_col + i as i32;
-        if col < 0 || col >= area.width as i32 { continue; }
+        if col < 0 || col >= area.width as i32 {
+            continue;
+        }
         let cell = &mut buf[(area.x + col as u16, area.y + cy as u16)];
         cell.set_symbol(&ch.to_string());
         cell.set_style(style);
@@ -455,12 +544,12 @@ fn fmt_bubble_ms(avg_ms: f64) -> String {
 /// the oval is drawn so the label pass can decide - per bubble - whether its
 /// name/value fit inside the oval or need to be moved outside it.
 struct LiveBubble {
-    slot:       usize,
-    bx:         f64,
-    by:         f64,
-    ry:         f64,
-    rx:         f64,
-    base_rgb:   (u8, u8, u8),
+    slot: usize,
+    bx: f64,
+    by: f64,
+    ry: f64,
+    rx: f64,
+    base_rgb: (u8, u8, u8),
     metric_val: f64,
 }
 
@@ -469,9 +558,9 @@ struct LiveBubble {
 /// on top of an unrelated bubble.
 fn bubble_bounds(bx: f64, by: f64, ry: f64, rx: f64) -> (i32, i32, i32, i32) {
     let col_lo = (bx - rx - 1.0).floor() as i32;
-    let col_hi = (bx + rx + 1.0).ceil()  as i32;
+    let col_hi = (bx + rx + 1.0).ceil() as i32;
     let row_lo = (by - ry - 1.0).floor() as i32;
-    let row_hi = (by + ry + 1.0).ceil()  as i32;
+    let row_hi = (by + ry + 1.0).ceil() as i32;
     (col_lo, col_hi, row_lo, row_hi)
 }
 
@@ -481,23 +570,39 @@ fn bubble_bounds(bx: f64, by: f64, ry: f64, rx: f64) -> (i32, i32, i32, i32) {
 /// would actually be readable sitting on top of the bubble, not spilling
 /// past its edge onto the black background beyond.
 fn label_fits_inside(
-    area_w:  u16,
+    area_w: u16,
     max_row: i32,
-    bx: f64, by: f64, ry: f64, rx: f64,
-    label_len: usize, ms_len: usize,
+    bx: f64,
+    by: f64,
+    ry: f64,
+    rx: f64,
+    label_len: usize,
+    ms_len: usize,
 ) -> bool {
     let half_w = |dy: f64| -> f64 {
-        if ry <= 0.0 { return 0.0; }
+        if ry <= 0.0 {
+            return 0.0;
+        }
         let t = dy / ry;
-        if t.abs() >= 1.0 { 0.0 } else { rx * (1.0 - t * t).sqrt() }
+        if t.abs() >= 1.0 {
+            0.0
+        } else {
+            rx * (1.0 - t * t).sqrt()
+        }
     };
-    if (half_w(1.0).floor() * 2.0) < label_len as f64 { return false; }
-    if (half_w(0.0).floor() * 2.0) < ms_len as f64    { return false; }
+    if (half_w(1.0).floor() * 2.0) < label_len as f64 {
+        return false;
+    }
+    if (half_w(0.0).floor() * 2.0) < ms_len as f64 {
+        return false;
+    }
 
     let center_col = bx.round() as i32;
     let center_row = by.round() as i32;
     let row_ok = |cy: i32, len: usize| -> bool {
-        if cy < 0 || cy >= max_row { return false; }
+        if cy < 0 || cy >= max_row {
+            return false;
+        }
         let start = center_col - (len as i32 / 2);
         start >= 0 && start + len as i32 <= area_w as i32
     };
@@ -510,30 +615,34 @@ fn label_fits_inside(
 /// back to it with a dotted leader line, the same technique the scatter view
 /// uses for crowded/overlapping points.
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 fn draw_bubble_labels(
-    buf:     &mut ratatui::buffer::Buffer,
-    area:    Rect,
+    buf: &mut ratatui::buffer::Buffer,
+    area: Rect,
     max_row: i32,
-    states:  &[TargetState],
-    live:    &[LiveBubble],
-    ascii:   bool,
-    tags:    bool,
-    theme:   &super::theme::Theme,
+    states: &[TargetState],
+    live: &[LiveBubble],
+    ascii: bool,
+    tags: bool,
+    theme: &super::theme::Theme,
 ) {
     let leader_ch = if ascii { ":" } else { "\u{250a}" };
 
     // Occupancy seeded with every bubble's bounding box, so external labels
     // and leader lines never get drawn over an unrelated bubble.
-    let mut row_occupied: std::collections::HashMap<i32, Vec<(i32, i32)>> = std::collections::HashMap::new();
+    let mut row_occupied: std::collections::HashMap<i32, Vec<(i32, i32)>> =
+        std::collections::HashMap::new();
     for b in live {
         let (col_lo, col_hi, row_lo, row_hi) = bubble_bounds(b.bx, b.by, b.ry, b.rx);
         for row in row_lo..=row_hi {
             row_occupied.entry(row).or_default().push((col_lo, col_hi));
         }
     }
-    let fits = |occ: &std::collections::HashMap<i32, Vec<(i32, i32)>>, row: i32, start: i32, end: i32| {
-        occ.get(&row).is_none_or(|ivs| ivs.iter().all(|&(a, b)| end <= a || start >= b))
-    };
+    let fits =
+        |occ: &std::collections::HashMap<i32, Vec<(i32, i32)>>, row: i32, start: i32, end: i32| {
+            occ.get(&row)
+                .is_none_or(|ivs| ivs.iter().all(|&(a, b)| end <= a || start >= b))
+        };
 
     const REACH: i32 = 10;
 
@@ -545,10 +654,26 @@ fn draw_bubble_labels(
         let ms_str = fmt_bubble_ms(b.metric_val);
         let tag = slot_badge(b.slot, tags, theme);
         if label_fits_inside(
-            area.width, max_row, b.bx, b.by, b.ry, b.rx,
-            tagged_len(&state.label, tag), ms_str.chars().count(),
+            area.width,
+            max_row,
+            b.bx,
+            b.by,
+            b.ry,
+            b.rx,
+            tagged_len(&state.label, tag),
+            ms_str.chars().count(),
         ) {
-            draw_bubble_label(buf, area, b.bx, b.by, b.ry, &state.label, tag, b.metric_val, b.base_rgb);
+            draw_bubble_label(
+                buf,
+                area,
+                b.bx,
+                b.by,
+                b.ry,
+                &state.label,
+                tag,
+                b.metric_val,
+                b.base_rgb,
+            );
         } else {
             overflow.push(b);
         }
@@ -568,41 +693,60 @@ fn draw_bubble_labels(
         let tag = slot_badge(b.slot, tags, theme);
         let text = match tag {
             Some((ch, _)) => format!(" {} {} {}", ch, display, ms_str),
-            None          => format!(" {} {}", display, ms_str),
+            None => format!(" {} {}", display, ms_str),
         };
         let text_len = text.chars().count() as i32;
-        if text_len > area.width as i32 { continue; }
+        if text_len > area.width as i32 {
+            continue;
+        }
 
         let anchor_col = b.bx.round() as i32;
-        let top_row    = (b.by - b.ry).floor() as i32;
-        let bot_row    = (b.by + b.ry).ceil()  as i32;
+        let top_row = (b.by - b.ry).floor() as i32;
+        let bot_row = (b.by + b.ry).ceil() as i32;
 
         let mut candidates: Vec<i32> = Vec::new();
-        for d in 0..=REACH { candidates.push(top_row - 1 - d); }
-        for d in 0..=REACH { candidates.push(bot_row + 1 + d); }
+        for d in 0..=REACH {
+            candidates.push(top_row - 1 - d);
+        }
+        for d in 0..=REACH {
+            candidates.push(bot_row + 1 + d);
+        }
 
         let half = text_len / 2;
         let mut placed: Option<(i32, i32)> = None; // (row, start_col)
         for &row in &candidates {
-            if row < 0 || row >= max_row { continue; }
+            if row < 0 || row >= max_row {
+                continue;
+            }
             let start = (anchor_col - half).clamp(0, (area.width as i32 - text_len).max(0));
             let end = start + text_len;
-            if end > area.width as i32 { continue; }
+            if end > area.width as i32 {
+                continue;
+            }
             if fits(&row_occupied, row, start, end) {
                 placed = Some((row, start));
                 break;
             }
         }
         let Some((row, start)) = placed else { continue };
-        row_occupied.entry(row).or_default().push((start, start + text_len));
+        row_occupied
+            .entry(row)
+            .or_default()
+            .push((start, start + text_len));
 
         // Leader: dotted vertical line from the bubble edge to the label row.
         let (lr, lg, lb) = lerp_rgb(b.base_rgb.0, b.base_rgb.1, b.base_rgb.2, 0, 0, 0, 0.45);
         let leader_style = Style::default().fg(Color::Rgb(lr, lg, lb)).bg(Color::Black);
-        let (lo, hi) = if row < top_row { (row + 1, top_row - 1) } else { (bot_row + 1, row - 1) };
+        let (lo, hi) = if row < top_row {
+            (row + 1, top_row - 1)
+        } else {
+            (bot_row + 1, row - 1)
+        };
         if lo <= hi && anchor_col >= 0 && anchor_col < area.width as i32 {
             for r in lo..=hi {
-                if r < 0 || r >= area.height as i32 { continue; }
+                if r < 0 || r >= area.height as i32 {
+                    continue;
+                }
                 let cell = &mut buf[(area.x + anchor_col as u16, area.y + r as u16)];
                 if cell.symbol() == " " {
                     cell.set_symbol(leader_ch);
@@ -616,10 +760,15 @@ fn draw_bubble_labels(
             .bg(Color::Black);
         for (i, ch) in text.chars().enumerate() {
             let c = start + i as i32;
-            if c < 0 || c >= area.width as i32 { continue; }
+            if c < 0 || c >= area.width as i32 {
+                continue;
+            }
             let cell = &mut buf[(area.x + c as u16, area.y + row as u16)];
             cell.set_symbol(&ch.to_string());
-            cell.set_style(match tag { Some((_, ts)) if i == 1 => ts, _ => text_style });
+            cell.set_style(match tag {
+                Some((_, ts)) if i == 1 => ts,
+                _ => text_style,
+            });
         }
     }
 }
@@ -627,23 +776,44 @@ fn draw_bubble_labels(
 // ── public draw entry point ───────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_bubble(
-    frame:             &mut Frame,
-    states:            &[TargetState],
-    bs:                &BubbleState,
-    ctx:   &ViewCtx,
-) {
-    let &ViewCtx { args, mode_labels, col_widths, log_fmt, tick, dialog, sort_mode, sort_mode_changed, frozen, show_headers, show_col_keys, .. } = ctx;
+#[expect(clippy::too_many_lines)]
+pub fn draw_bubble(frame: &mut Frame, states: &[TargetState], bs: &BubbleState, ctx: &ViewCtx) {
+    let &ViewCtx {
+        args,
+        mode_labels,
+        col_widths,
+        log_fmt,
+        tick,
+        dialog,
+        sort_mode,
+        sort_mode_changed,
+        frozen,
+        show_headers,
+        show_col_keys,
+        ..
+    } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
     let col_keys = super::col_keys_visible("bubble", show_col_keys, show_headers);
     let area = frame.area();
     {
         let (min_w, min_h) = super::min_size(
-            "bubble", states.len(), show_col_keys, show_headers, col_widths, mode_labels,
+            "bubble",
+            states.len(),
+            show_col_keys,
+            show_headers,
+            col_widths,
+            mode_labels,
             args.column_vis.mode,
         );
         if area.width < min_w || area.height < min_h {
-            super::layout::draw_too_small(frame, area.width, area.height, min_w, min_h, &args.theme);
+            super::layout::draw_too_small(
+                frame,
+                area.width,
+                area.height,
+                min_w,
+                min_h,
+                &args.theme,
+            );
             return;
         }
     }
@@ -661,15 +831,17 @@ pub fn draw_bubble(
     }
     constraints.push(Constraint::Min(1));
     let no_data_row = super::no_data::no_data_row_shown(states, show_headers);
-    if no_data_row { constraints.push(Constraint::Length(1)); } // no-data strip
+    if no_data_row {
+        constraints.push(Constraint::Length(1));
+    } // no-data strip
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints(constraints)
         .split(area);
 
-    let col_keys_offset  = if col_keys { 2usize } else { 0 };
-    let header_rows      = (n * rows_per_target) as usize;
+    let col_keys_offset = if col_keys { 2usize } else { 0 };
+    let header_rows = (n * rows_per_target) as usize;
     let bubble_chunk_idx = col_keys_offset + header_rows;
 
     // Black background for the whole view
@@ -678,21 +850,52 @@ pub fn draw_bubble(
         area,
     );
 
-    let col_key_areas = if col_keys { Some((chunks[0], chunks[1])) } else { None };
-    super::render_screensaver_headers(frame, states, ctx, &chunks[col_keys_offset..], true, col_key_areas);
+    let col_key_areas = if col_keys {
+        Some((chunks[0], chunks[1]))
+    } else {
+        None
+    };
+    super::render_screensaver_headers(
+        frame,
+        states,
+        ctx,
+        &chunks[col_keys_offset..],
+        true,
+        col_key_areas,
+    );
 
     let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("bubble", show_headers);
-    render_window_label(frame, area, states, args, sort_mode, sort_mode_changed, stat_cols_shown);
+    render_window_label(
+        frame,
+        area,
+        states,
+        args,
+        sort_mode,
+        sort_mode_changed,
+        stat_cols_shown,
+    );
     if no_data_row {
-        let avoid = super::layout::window_label_rect(area, states, args, sort_mode, stat_cols_shown);
-        super::no_data::render_no_data_row(frame.buffer_mut(), chunks[bubble_chunk_idx + 1], states, ctx.sort_order, args, tick, Some(avoid));
+        let avoid =
+            super::layout::window_label_rect(area, states, args, sort_mode, stat_cols_shown);
+        super::no_data::render_no_data_row(
+            frame.buffer_mut(),
+            chunks[bubble_chunk_idx + 1],
+            states,
+            ctx.sort_order,
+            args,
+            tick,
+            Some(avoid),
+        );
     }
 
     // ── bubble rendering ──────────────────────────────────────────────────────
     let bubble_area = chunks[bubble_chunk_idx];
-    if bubble_area.width == 0 || bubble_area.height == 0 { return; }
+    if bubble_area.width == 0 || bubble_area.height == 0 {
+        return;
+    }
 
-    let global_max_metric = states.iter()
+    let global_max_metric = states
+        .iter()
         .filter(|s| !super::no_data::hidden_from_plot(s))
         .map(|s| bubble_metric(s, sort_mode, args.is_window()))
         .fold(0.0f64, f64::max)
@@ -700,7 +903,11 @@ pub fn draw_bubble(
 
     let drop_rgb = {
         let c = args.theme.drop_color;
-        if let Color::Rgb(r, g, b) = c { (r, g, b) } else { (255, 60, 60) }
+        if let Color::Rgb(r, g, b) = c {
+            (r, g, b)
+        } else {
+            (255, 60, 60)
+        }
     };
 
     let buf = frame.buffer_mut();
@@ -712,40 +919,70 @@ pub fn draw_bubble(
     // says they're down.
     let mut live: Vec<LiveBubble> = Vec::new();
     for (i, bubble) in bs.bubbles.iter().enumerate() {
-        if i >= states.len() { break; }
+        if i >= states.len() {
+            break;
+        }
         let state = &states[i];
-        if super::no_data::hidden_from_plot(state) { continue; }
+        if super::no_data::hidden_from_plot(state) {
+            continue;
+        }
 
         let metric_val = bubble_metric(state, sort_mode, args.is_window());
         let norm = (metric_val / global_max_metric).clamp(0.0, 1.0);
         let base_rgb = args.theme.gradient_color(norm);
 
         draw_oval(
-            buf, bubble_area,
-            bubble.x, bubble.y,
+            buf,
+            bubble_area,
+            bubble.x,
+            bubble.y,
             bubble.display_ry,
-            base_rgb, drop_rgb,
+            base_rgb,
+            drop_rgb,
             state.drop_flash,
         );
 
         live.push(LiveBubble {
             slot: i,
-            bx: bubble.x, by: bubble.y,
-            ry: bubble.display_ry, rx: bubble.display_ry * ASPECT,
-            base_rgb, metric_val,
+            bx: bubble.x,
+            by: bubble.y,
+            ry: bubble.display_ry,
+            rx: bubble.display_ry * ASPECT,
+            base_rgb,
+            metric_val,
         });
     }
 
     let labels_max_row = bubble_area.height as i32;
-    draw_bubble_labels(buf, bubble_area, labels_max_row, states, &live, args.ascii, show_headers, &args.theme);
+    draw_bubble_labels(
+        buf,
+        bubble_area,
+        labels_max_row,
+        states,
+        &live,
+        args.ascii,
+        show_headers,
+        &args.theme,
+    );
 
     // ── dialog overlay ────────────────────────────────────────────────────────
     let space_hidden = 0u32;
     let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
     render_dialogs(
-        frame, area, args, dialog, frozen, sort_mode,
-        states.len(), "bubble", tick, !log_fmt.is_empty(),
-        space_hidden, no_data, show_col_keys, show_headers,
+        frame,
+        area,
+        args,
+        dialog,
+        frozen,
+        sort_mode,
+        states.len(),
+        "bubble",
+        tick,
+        !log_fmt.is_empty(),
+        space_hidden,
+        no_data,
+        show_col_keys,
+        show_headers,
     );
 
     if frozen {
@@ -768,8 +1005,14 @@ mod spawn_tests {
     #[test]
     fn bubbles_spawn_across_the_whole_field() {
         let bs = BubbleState::new(40, 200, 50);
-        assert!(bs.bubbles.iter().any(|b| b.x > 100.0), "no bubble in the right half");
-        assert!(bs.bubbles.iter().any(|b| b.y > 25.0), "no bubble in the bottom half");
+        assert!(
+            bs.bubbles.iter().any(|b| b.x > 100.0),
+            "no bubble in the right half"
+        );
+        assert!(
+            bs.bubbles.iter().any(|b| b.y > 25.0),
+            "no bubble in the bottom half"
+        );
     }
 }
 

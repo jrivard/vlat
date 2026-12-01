@@ -13,48 +13,49 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::time::{Instant, SystemTime, UNIX_EPOCH};
-use ratatui::{
-    Frame,
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::Paragraph,
+use super::ViewCtx;
+use super::{
+    compute_no_data,
+    dialogs::{
+        draw_about_dialog, draw_explain_dialog, draw_filename_dialog, draw_freeze_notice_dialog,
+        draw_frozen_notice, draw_help_dialog, draw_save_defaults_dialog, draw_sort_notice_dialog,
+        draw_sort_picker_dialog, draw_stat_column_toggle_dialog, draw_theme_notice_dialog,
+        draw_theme_picker_dialog, draw_view_notice_dialog, draw_view_picker_dialog,
+        draw_warning_dialog, DialogMode,
+    },
+    show_dups_any, trim_range_bar,
+    widgets::{
+        build_combined_row_line, build_current_rtt_spans, build_header_line, build_range_bar_spans,
+        build_stats_keys_line, build_stats_line, build_status_badge_spans,
+        build_target_sparkline_spans, inline_range_key, render_area_graph, render_area_graph_multi,
+        render_col_key_rule, KeysPrefix, SINGLE_RECENT_MAX_W, TARGET_SPARK_MIN,
+    },
+    Theme,
 };
 use crate::cli::{Args, BaseStat, ExtraStat, SortMode};
 use crate::constants::{BAR_ANIM_SECS, THEME_LABEL_SECS};
 use crate::state::TargetState;
-use super::ViewCtx;
+use crate::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::types::Sample;
-use super::{
-    show_dups_any, trim_range_bar, compute_no_data,
-    dialogs::{
-        DialogMode, draw_warning_dialog, draw_help_dialog,
-        draw_filename_dialog, draw_explain_dialog, draw_about_dialog, draw_frozen_notice,
-        draw_freeze_notice_dialog, draw_sort_notice_dialog, draw_sort_picker_dialog, draw_theme_notice_dialog,
-        draw_theme_picker_dialog, draw_view_notice_dialog, draw_view_picker_dialog, draw_save_defaults_dialog,
-        draw_stat_column_toggle_dialog,
-    },
-    Theme,
-    widgets::{
-        build_combined_row_line,
-        build_stats_keys_line, render_col_key_rule, KeysPrefix,
-        build_current_rtt_spans, build_header_line,
-        build_range_bar_spans,
-        build_status_badge_spans, build_stats_line,
-        build_target_sparkline_spans, TARGET_SPARK_MIN, SINGLE_RECENT_MAX_W,
-        inline_range_key,
-        render_area_graph, render_area_graph_multi,
-    },
+use ratatui::{
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::Paragraph,
+    Frame,
 };
 
 /// Truncate a `Line`'s spans so the total visible character count ≤ `max_cols`.
 pub fn truncate_line(line: Line<'static>, max_cols: usize) -> Line<'static> {
-    if max_cols == 0 { return Line::from(""); }
+    if max_cols == 0 {
+        return Line::from("");
+    }
     let mut remaining = max_cols;
     let mut out: Vec<Span<'static>> = Vec::new();
     for span in line.spans {
-        if remaining == 0 { break; }
+        if remaining == 0 {
+            break;
+        }
         let len = span.content.chars().count();
         if len <= remaining {
             remaining -= len;
@@ -68,18 +69,25 @@ pub fn truncate_line(line: Line<'static>, max_cols: usize) -> Line<'static> {
     Line::from(out)
 }
 
-
 fn fmt_window_secs(secs: u64) -> String {
     if secs < 60 {
         format!("{}s", secs)
     } else if secs < 3600 {
         let m = secs / 60;
         let s = secs % 60;
-        if s == 0 { format!("{}m", m) } else { format!("{}m{}s", m, s) }
+        if s == 0 {
+            format!("{}m", m)
+        } else {
+            format!("{}m{}s", m, s)
+        }
     } else {
         let h = secs / 3600;
         let m = (secs % 3600) / 60;
-        if m == 0 { format!("{}h", h) } else { format!("{}h{}m", h, m) }
+        if m == 0 {
+            format!("{}h", h)
+        } else {
+            format!("{}h{}m", h, m)
+        }
     }
 }
 
@@ -87,10 +95,18 @@ fn fmt_window_secs(secs: u64) -> String {
 /// sample (reply or drop) of any target goes. Short of the window size right
 /// after start-up or after `w` widens it, until it fills.
 fn window_coverage_secs(states: &[TargetState], now: Instant) -> u64 {
-    states.iter()
-        .flat_map(|s| s.window.first().map(|&(t, _)| t).into_iter().chain(s.win_drop_times.first().copied()))
+    states
+        .iter()
+        .flat_map(|s| {
+            s.window
+                .first()
+                .map(|&(t, _)| t)
+                .into_iter()
+                .chain(s.win_drop_times.first().copied())
+        })
         .map(|t| now.saturating_duration_since(t).as_secs())
-        .max().unwrap_or(0)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The bottom-border window label: "1h window", or "1h window (12m so far)"
@@ -98,7 +114,12 @@ fn window_coverage_secs(states: &[TargetState], now: Instant) -> u64 {
 /// columns use when one is shown (they stay recent in lifetime mode).
 /// `stat_cols_shown` is false while the view's stat columns are hidden (`i`),
 /// which drops the status/quality span note since it would describe nothing.
-pub fn window_label_text(states: &[TargetState], args: &Args, now: Instant, stat_cols_shown: bool) -> String {
+pub fn window_label_text(
+    states: &[TargetState],
+    args: &Args,
+    now: Instant,
+    stat_cols_shown: bool,
+) -> String {
     use crate::constants::GRADE_SPAN_SECS;
     let dot = if args.ascii { "-" } else { "\u{00b7}" };
     let base = if args.window == 0 {
@@ -108,18 +129,27 @@ pub fn window_label_text(states: &[TargetState], args: &Args, now: Instant, stat
         // Allow a probe interval or so of slack before calling it full.
         if (have as f64) < args.window as f64 * 0.95 && !states.is_empty() {
             let have = if have >= 60 { have / 60 * 60 } else { have }; // whole minutes once past one
-            format!("{} window ({} so far)", fmt_window_secs(args.window), fmt_window_secs(have))
+            format!(
+                "{} window ({} so far)",
+                fmt_window_secs(args.window),
+                fmt_window_secs(have)
+            )
         } else {
             format!("{} window", fmt_window_secs(args.window))
         }
     };
     // The text columns judge only the last GRADE_SPAN_SECS: say so when that's
     // narrower than what the label names, and one of them is on screen.
-    if !stat_cols_shown || (args.window != 0 && args.window <= GRADE_SPAN_SECS) { return base; }
-    let which = match (args.extra_stats.contains(&ExtraStat::Status), args.extra_stats.contains(&ExtraStat::Quality)) {
-        (true, true)   => "status/quality",
-        (true, false)  => "status",
-        (false, true)  => "quality",
+    if !stat_cols_shown || (args.window != 0 && args.window <= GRADE_SPAN_SECS) {
+        return base;
+    }
+    let which = match (
+        args.extra_stats.contains(&ExtraStat::Status),
+        args.extra_stats.contains(&ExtraStat::Quality),
+    ) {
+        (true, true) => "status/quality",
+        (true, false) => "status",
+        (false, true) => "quality",
         (false, false) => return base,
     };
     format!("{base} {dot} {which} {}", fmt_window_secs(GRADE_SPAN_SECS))
@@ -128,39 +158,59 @@ pub fn window_label_text(states: &[TargetState], args: &Args, now: Instant, stat
 /// Where `render_window_label` draws: the bottom row of `area`, at the left
 /// for lifetime stats, else right-aligned. Other footer content (the no-data
 /// strip) uses this to stay clear of it.
-pub fn window_label_rect(area: Rect, states: &[TargetState], args: &Args, sort_mode: &SortMode, stat_cols_shown: bool) -> Rect {
-    let w = (window_label_text(states, args, Instant::now(), stat_cols_shown).chars().count()
+pub fn window_label_rect(
+    area: Rect,
+    states: &[TargetState],
+    args: &Args,
+    sort_mode: &SortMode,
+    stat_cols_shown: bool,
+) -> Rect {
+    let w = (window_label_text(states, args, Instant::now(), stat_cols_shown)
+        .chars()
+        .count()
         + sort_tag(sort_mode).chars().count()) as u16;
     let y = area.y + area.height.saturating_sub(1);
-    let x = if args.window == 0 { area.x + 1 } else { area.x + area.width.saturating_sub(w + 1) };
+    let x = if args.window == 0 {
+        area.x + 1
+    } else {
+        area.x + area.width.saturating_sub(w + 1)
+    };
     Rect::new(x, y, w.min(area.width), 1)
 }
 
 /// Sort indicator after the window label: "  ⇅a" for name, "  ⇅▲" for mtr, empty for unsorted.
 fn sort_tag(sort_mode: &SortMode) -> &'static str {
     match sort_mode {
-        SortMode::None   => "",
-        SortMode::Name   => "  \u{21c5}a",                        // ⇅a
-        SortMode::Mtr    => "  \u{21c5}\u{25b2}",                 // ⇅▲
-        SortMode::Avg    => "  \u{21c5}\u{00f8}",                 // ⇅ø
-        SortMode::Loss   => "  \u{21c5}%",                        // ⇅%
-        SortMode::Std    => "  \u{21c5}\u{03c3}",                 // ⇅σ
-        SortMode::Jitter => "  \u{21c5}j",                        // ⇅j
-        SortMode::P50    => "  \u{21c5}\u{00bd}",                 // ⇅½
-        SortMode::P95    => "  \u{21c5}\u{2089}\u{2085}",         // ⇅₉₅
-        SortMode::P99    => "  \u{21c5}\u{2089}\u{2089}",         // ⇅₉₉
-        SortMode::P01    => "  \u{21c5}\u{2080}\u{2081}",         // ⇅₀₁
-        SortMode::P10    => "  \u{21c5}\u{2081}\u{2080}",         // ⇅₁₀
-        SortMode::Cv     => "  \u{21c5}cv",                       // ⇅cv
-        SortMode::Jitpct => "  \u{21c5}\u{0394}",                 // ⇅Δ
-        SortMode::Srtt   => "  \u{21c5}\u{03c4}",                 // ⇅τ
-        SortMode::Seen   => "  \u{21c5}\u{2191}",                 // ⇅↑
-        SortMode::Lost   => "  \u{21c5}\u{2193}",                 // ⇅↓
+        SortMode::None => "",
+        SortMode::Name => "  \u{21c5}a",               // ⇅a
+        SortMode::Mtr => "  \u{21c5}\u{25b2}",         // ⇅▲
+        SortMode::Avg => "  \u{21c5}\u{00f8}",         // ⇅ø
+        SortMode::Loss => "  \u{21c5}%",               // ⇅%
+        SortMode::Std => "  \u{21c5}\u{03c3}",         // ⇅σ
+        SortMode::Jitter => "  \u{21c5}j",             // ⇅j
+        SortMode::P50 => "  \u{21c5}\u{00bd}",         // ⇅½
+        SortMode::P95 => "  \u{21c5}\u{2089}\u{2085}", // ⇅₉₅
+        SortMode::P99 => "  \u{21c5}\u{2089}\u{2089}", // ⇅₉₉
+        SortMode::P01 => "  \u{21c5}\u{2080}\u{2081}", // ⇅₀₁
+        SortMode::P10 => "  \u{21c5}\u{2081}\u{2080}", // ⇅₁₀
+        SortMode::Cv => "  \u{21c5}cv",                // ⇅cv
+        SortMode::Jitpct => "  \u{21c5}\u{0394}",      // ⇅Δ
+        SortMode::Srtt => "  \u{21c5}\u{03c4}",        // ⇅τ
+        SortMode::Seen => "  \u{21c5}\u{2191}",        // ⇅↑
+        SortMode::Lost => "  \u{21c5}\u{2193}",        // ⇅↓
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn render_window_label(f: &mut Frame, area: Rect, states: &[TargetState], args: &Args, sort_mode: &SortMode, sort_mode_changed: Option<Instant>, stat_cols_shown: bool) {
+pub fn render_window_label(
+    f: &mut Frame,
+    area: Rect,
+    states: &[TargetState],
+    args: &Args,
+    sort_mode: &SortMode,
+    sort_mode_changed: Option<Instant>,
+    stat_cols_shown: bool,
+) {
     let theme = &args.theme;
     let label_text = window_label_text(states, args, Instant::now(), stat_cols_shown);
     let label_style = Style::default().fg(theme.c(theme.uptime));
@@ -171,7 +221,9 @@ pub fn render_window_label(f: &mut Frame, area: Rect, states: &[TargetState], ar
         .map(|t| t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS)
         .unwrap_or(false);
     let sort_style = if recently_changed {
-        Style::default().fg(theme.xaxis_now).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(theme.xaxis_now)
+            .add_modifier(Modifier::BOLD)
     } else {
         label_style
     };
@@ -186,10 +238,7 @@ pub fn render_window_label(f: &mut Frame, area: Rect, states: &[TargetState], ar
         ]);
         f.render_widget(Paragraph::new(line), rect);
     } else {
-        f.render_widget(
-            Paragraph::new(Span::styled(label_text, label_style)),
-            rect,
-        );
+        f.render_widget(Paragraph::new(Span::styled(label_text, label_style)), rect);
     }
 }
 
@@ -209,11 +258,15 @@ fn render_theme_label(f: &mut Frame, area: Rect, theme: &Theme, theme_changed: O
     let x = area.x + area.width.saturating_sub(w + gap);
     let y = area.y + area.height.saturating_sub(1);
     let max_w = w.min(area.width.saturating_sub(gap));
-    if max_w == 0 { return; }
+    if max_w == 0 {
+        return;
+    }
     f.render_widget(
         Paragraph::new(Span::styled(
             label,
-            Style::default().fg(theme.xaxis_now).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme.xaxis_now)
+                .add_modifier(Modifier::BOLD),
         )),
         Rect::new(x, y, max_w, 1),
     );
@@ -221,6 +274,7 @@ fn render_theme_label(f: &mut Frame, area: Rect, theme: &Theme, theme_changed: O
 
 /// Helper to render floating dialogs (warning, help, explain, filename, freeze notice).
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_lines)]
 pub fn render_dialogs(
     f: &mut Frame,
     area: Rect,
@@ -239,44 +293,125 @@ pub fn render_dialogs(
 ) {
     match dialog {
         DialogMode::None => {}
-        DialogMode::Warning { message, dismiss_at } => {
-            let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
+        DialogMode::Warning {
+            message,
+            dismiss_at,
+        } => {
+            let secs_left = dismiss_at
+                .saturating_duration_since(crate::time::Instant::now())
+                .as_secs();
             draw_warning_dialog(f, area, message, secs_left, args.ascii, &args.theme);
         }
-        DialogMode::Help { page, scroll, dismiss_at, logo, cursor, sub_menu, collapsed } => {
-            let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
-            let sort_name = if target_count <= 1 { "n/a" } else { sort_mode.as_str() };
+        DialogMode::Help {
+            page,
+            scroll,
+            dismiss_at,
+            logo,
+            cursor,
+            sub_menu,
+            collapsed,
+        } => {
+            let secs_left = dismiss_at
+                .saturating_duration_since(crate::time::Instant::now())
+                .as_secs();
+            let sort_name = if target_count <= 1 {
+                "n/a"
+            } else {
+                sort_mode.as_str()
+            };
             let extra_cols_on = !args.extra_stats.is_empty();
-            draw_help_dialog(f, area, *page, *scroll, args.ascii, &args.theme, secs_left, sort_name, frozen, current_view, logo, args.window, *cursor, sub_menu.as_ref(), is_logging, show_col_keys, show_headers, extra_cols_on, collapsed, target_count, args.max_range, args.span);
+            draw_help_dialog(
+                f,
+                area,
+                *page,
+                *scroll,
+                args.ascii,
+                &args.theme,
+                secs_left,
+                sort_name,
+                frozen,
+                current_view,
+                logo,
+                args.window,
+                *cursor,
+                sub_menu.as_ref(),
+                is_logging,
+                show_col_keys,
+                show_headers,
+                extra_cols_on,
+                collapsed,
+                target_count,
+                args.max_range,
+                args.span,
+            );
         }
         DialogMode::Explain { scroll } => {
             draw_explain_dialog(f, area, *scroll, args.ascii, &args.theme);
         }
         DialogMode::About { logo, command } => {
-            draw_about_dialog(f, area, logo, command, &args.input_files, args.ascii, &args.theme);
+            draw_about_dialog(
+                f,
+                area,
+                logo,
+                command,
+                &args.input_files,
+                args.ascii,
+                &args.theme,
+            );
         }
         DialogMode::FilenameInput { format, input } => {
             draw_filename_dialog(f, area, format, input, &args.theme);
         }
-        DialogMode::FreezeNotice { dismiss_at, now_frozen } => {
-            let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
+        DialogMode::FreezeNotice {
+            dismiss_at,
+            now_frozen,
+        } => {
+            let secs_left = dismiss_at
+                .saturating_duration_since(crate::time::Instant::now())
+                .as_secs();
             draw_freeze_notice_dialog(f, area, args.ascii, &args.theme, *now_frozen, secs_left);
         }
-        DialogMode::SortNotice { dismiss_at, sort_mode: mode } => {
-            let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
+        DialogMode::SortNotice {
+            dismiss_at,
+            sort_mode: mode,
+        } => {
+            let secs_left = dismiss_at
+                .saturating_duration_since(crate::time::Instant::now())
+                .as_secs();
             draw_sort_notice_dialog(f, area, args.ascii, &args.theme, mode, secs_left);
         }
         DialogMode::AxisNotice { dismiss_at, notice } => {
-            let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
+            let secs_left = dismiss_at
+                .saturating_duration_since(crate::time::Instant::now())
+                .as_secs();
             super::dialogs::draw_axis_notice_dialog(f, area, &args.theme, notice, secs_left);
         }
-        DialogMode::ThemeNotice { dismiss_at, theme_name } => {
-            let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
+        DialogMode::ThemeNotice {
+            dismiss_at,
+            theme_name,
+        } => {
+            let secs_left = dismiss_at
+                .saturating_duration_since(crate::time::Instant::now())
+                .as_secs();
             draw_theme_notice_dialog(f, area, args.ascii, &args.theme, theme_name, secs_left);
         }
-        DialogMode::ViewNotice { dismiss_at, view_name, view_desc } => {
-            let secs_left = dismiss_at.saturating_duration_since(crate::time::Instant::now()).as_secs();
-            draw_view_notice_dialog(f, area, args.ascii, &args.theme, view_name, view_desc, secs_left);
+        DialogMode::ViewNotice {
+            dismiss_at,
+            view_name,
+            view_desc,
+        } => {
+            let secs_left = dismiss_at
+                .saturating_duration_since(crate::time::Instant::now())
+                .as_secs();
+            draw_view_notice_dialog(
+                f,
+                area,
+                args.ascii,
+                &args.theme,
+                view_name,
+                view_desc,
+                secs_left,
+            );
         }
         DialogMode::WindowPicker(p) => {
             super::dialogs::draw_window_picker_dialog(f, area, args.ascii, &args.theme, p);
@@ -287,34 +422,97 @@ pub fn render_dialogs(
         DialogMode::SpanPicker(p) => {
             super::dialogs::draw_span_picker_dialog(f, area, args.ascii, &args.theme, p);
         }
-        DialogMode::SaveDefaults { view_name, theme_name, sort_name, config_path,
-                                   save_view, save_theme, save_sort,
-                                   save_keys, save_window, save_scale, save_span, save_cols,
-                                   cursor, keys_current, window_current, scale_current, span_current, cols_delta,
-                                   file_view, file_theme, file_sort,
-                                   file_keys, file_window, file_scale, file_span, file_cols, .. } => {
-            draw_save_defaults_dialog(f, area, *view_name, theme_name, sort_name, config_path,
-                                      *save_view, *save_theme, *save_sort,
-                                      *save_keys, *save_window, *save_scale, *save_span, *save_cols,
-                                      *cursor, *keys_current, *window_current, *scale_current, *span_current, cols_delta,
-                                      file_view.as_deref(), file_theme.as_deref(), file_sort.as_deref(),
-                                      file_keys.as_deref(), file_window.as_deref(), *file_scale, *file_span, file_cols.as_deref(),
-                                      args.ascii, &args.theme);
+        DialogMode::SaveDefaults {
+            view_name,
+            theme_name,
+            sort_name,
+            config_path,
+            save_view,
+            save_theme,
+            save_sort,
+            save_keys,
+            save_window,
+            save_scale,
+            save_span,
+            save_cols,
+            cursor,
+            keys_current,
+            window_current,
+            scale_current,
+            span_current,
+            cols_delta,
+            file_view,
+            file_theme,
+            file_sort,
+            file_keys,
+            file_window,
+            file_scale,
+            file_span,
+            file_cols,
+            ..
+        } => {
+            draw_save_defaults_dialog(
+                f,
+                area,
+                *view_name,
+                theme_name,
+                sort_name,
+                config_path,
+                *save_view,
+                *save_theme,
+                *save_sort,
+                *save_keys,
+                *save_window,
+                *save_scale,
+                *save_span,
+                *save_cols,
+                *cursor,
+                *keys_current,
+                *window_current,
+                *scale_current,
+                *span_current,
+                cols_delta,
+                file_view.as_deref(),
+                file_theme.as_deref(),
+                file_sort.as_deref(),
+                file_keys.as_deref(),
+                file_window.as_deref(),
+                *file_scale,
+                *file_span,
+                file_cols.as_deref(),
+                args.ascii,
+                &args.theme,
+            );
         }
         DialogMode::StatColumnToggle { cursor, identity } => {
             // The single view's 'status' row reflects its own flag, not the list column.
             let single_extra: Vec<ExtraStat>;
             let extra_stats: &[ExtraStat] = if current_view == "single" {
-                single_extra = args.extra_stats.iter().filter(|s| **s != ExtraStat::Status).cloned()
-                    .chain(args.single_status.then_some(ExtraStat::Status)).collect();
+                single_extra = args
+                    .extra_stats
+                    .iter()
+                    .filter(|s| **s != ExtraStat::Status)
+                    .cloned()
+                    .chain(args.single_status.then_some(ExtraStat::Status))
+                    .collect();
                 &single_extra
             } else {
                 &args.extra_stats
             };
-            draw_stat_column_toggle_dialog(f, area, *cursor, identity, extra_stats, &args.hidden_base_stats, space_hidden, no_data,
+            draw_stat_column_toggle_dialog(
+                f,
+                area,
+                *cursor,
+                identity,
+                extra_stats,
+                &args.hidden_base_stats,
+                space_hidden,
+                no_data,
                 super::dialogs::stat_toggles_not_in_view(current_view),
                 super::dialogs::columns_hidden_by_headers(current_view, show_headers),
-                args.ascii, &args.theme);
+                args.ascii,
+                &args.theme,
+            );
         }
         DialogMode::SortPicker { cursor, .. } => {
             draw_sort_picker_dialog(f, area, args.ascii, &args.theme, *cursor, args.reverse_sort);
@@ -334,26 +532,40 @@ pub fn render_dialogs(
         // kept only for exhaustiveness.
         DialogMode::MetricPicker { .. } => {}
     }
-    if frozen { draw_frozen_notice(f, area, args.ascii, &args.theme, tick); }
+    if frozen {
+        draw_frozen_notice(f, area, args.ascii, &args.theme, tick);
+    }
 }
-
-
 
 /// Full-screen "terminal too small" replacement overlay — btop-style.
 /// Fills the frame with the background colour and shows a centered box with
 /// the current vs. needed dimensions, highlighting whichever axis is too small.
-pub fn draw_too_small(f: &mut Frame, curr_w: u16, curr_h: u16, min_w: u16, min_h: u16, theme: &super::Theme) {
+pub fn draw_too_small(
+    f: &mut Frame,
+    curr_w: u16,
+    curr_h: u16,
+    min_w: u16,
+    min_h: u16,
+    theme: &super::Theme,
+) {
     use ratatui::widgets::{Block, Clear};
     let area = f.area();
 
     // Clear / fill background
     f.render_widget(Clear, area);
-    f.render_widget(Block::default().style(Style::default().bg(Color::Black)), area);
+    f.render_widget(
+        Block::default().style(Style::default().bg(Color::Black)),
+        area,
+    );
 
-    let warn  = Style::default().fg(theme.rtt_warn).add_modifier(Modifier::BOLD);
-    let ok    = Style::default().fg(theme.rtt_good);
+    let warn = Style::default()
+        .fg(theme.rtt_warn)
+        .add_modifier(Modifier::BOLD);
+    let ok = Style::default().fg(theme.rtt_good);
     let plain = Style::default().fg(Color::Gray);
-    let title = Style::default().fg(Color::White).add_modifier(Modifier::BOLD);
+    let title = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
 
     let w_ok = curr_w >= min_w;
     let h_ok = curr_h >= min_h;
@@ -385,9 +597,17 @@ pub fn draw_too_small(f: &mut Frame, curr_w: u16, curr_h: u16, min_w: u16, min_h
     ];
 
     // Find the widest line (in characters) to center the block
-    let box_w: u16 = lines.iter().map(|l| {
-        l.spans.iter().map(|s| s.content.chars().count()).sum::<usize>()
-    }).max().unwrap_or(40) as u16 + 4;
+    let box_w: u16 = lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.chars().count())
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(40) as u16
+        + 4;
 
     let box_h: u16 = lines.len() as u16 + 2;
 
@@ -413,22 +633,24 @@ fn dim_color(color: Color, factor: f64) -> Color {
 #[allow(clippy::too_many_arguments)]
 #[expect(clippy::too_many_lines)]
 fn render_single_target_history(
-    f:            &mut Frame,
-    chunks:       &[Rect],
-    offset:       usize,
-    n_hist:       usize,
-    since:        usize,
-    max_bar_w:    usize,
-    state:        &TargetState,
-    args:         &Args,
+    f: &mut Frame,
+    chunks: &[Rect],
+    offset: usize,
+    n_hist: usize,
+    since: usize,
+    max_bar_w: usize,
+    state: &TargetState,
+    args: &Args,
     shared_scale: f64,
 ) {
-
     // `since` (the first successful reply's index) keeps a long pre-success drop
     // backlog out of the block: with `n_hist` now reserved at its final size (see
     // draw_single_ui), taking the last `n_hist` non-pending samples unrestricted
     // would reach back past the first success into that backlog to pad itself out.
-    let mut recent: Vec<(Sample, u8)> = state.history.iter().enumerate()
+    let mut recent: Vec<(Sample, u8)> = state
+        .history
+        .iter()
+        .enumerate()
         .rev()
         .filter(|(i, s)| *i >= since && !s.is_pending())
         .take(n_hist)
@@ -439,20 +661,27 @@ fn render_single_target_history(
     for row in 0..n_hist {
         let chunk = chunks[offset + row];
 
-        if row >= recent.len() { continue; } // blank space until history fills in
+        if row >= recent.len() {
+            continue;
+        } // blank space until history fills in
 
         // Oldest rows fade out; newest row is full brightness.
         let brightness = 0.35 + 0.65 * ((row + 1) as f64 / recent.len() as f64);
 
         let content_w = chunk.width as usize;
         const RTT_W: usize = 5;
-        const GAP:   usize = 1;
-        if content_w <= RTT_W + GAP { continue; }
+        const GAP: usize = 1;
+        if content_w <= RTT_W + GAP {
+            continue;
+        }
         let bar_w = (content_w - RTT_W - GAP).min(max_bar_w);
 
         let (ref sample, tier) = recent[row];
         let effective_scale = if state.scale_anim.is_some() && state.bar_anim_old > 0.0 {
-            let elapsed = state.bar_anim_start.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+            let elapsed = state
+                .bar_anim_start
+                .map(|t| t.elapsed().as_secs_f64())
+                .unwrap_or(0.0);
             let frac = (elapsed / BAR_ANIM_SECS).clamp(0.0, 1.0);
             state.bar_anim_old + (shared_scale - state.bar_anim_old) * frac
         } else {
@@ -461,13 +690,21 @@ fn render_single_target_history(
         let (rtt_label, base_color, fill_ratio): (String, Color, f64) = match sample {
             Sample::Hit(rtt) => {
                 let color = match tier {
-                    0   => args.theme.rtt_good,
-                    2   => args.theme.rtt_warn,
+                    0 => args.theme.rtt_good,
+                    2 => args.theme.rtt_warn,
                     255 => args.theme.drop_color,
-                    _   => args.theme.rtt_normal,
+                    _ => args.theme.rtt_normal,
                 };
-                let ratio = if effective_scale > 0.0 { rtt / effective_scale } else { 0.0 };
-                (format!("{:>5}", super::fmt_rtt(*rtt)), color, ratio.clamp(0.0, 1.0))
+                let ratio = if effective_scale > 0.0 {
+                    rtt / effective_scale
+                } else {
+                    0.0
+                };
+                (
+                    format!("{:>5}", super::fmt_rtt(*rtt)),
+                    color,
+                    ratio.clamp(0.0, 1.0),
+                )
             }
             Sample::Drop => {
                 let sym = if args.ascii { "x" } else { "\u{d7}" };
@@ -476,16 +713,24 @@ fn render_single_target_history(
             Sample::Pending => continue,
         };
 
-        let label_col    = dim_color(base_color, brightness);
-        let bar_col      = dim_color(base_color, brightness * 0.8);
+        let label_col = dim_color(base_color, brightness);
+        let bar_col = dim_color(base_color, brightness * 0.8);
         let is_animating = state.scale_anim.is_some() && state.bar_anim_old > 0.0;
 
         // Avg RTT for the ⋮ marker — non-zero only for Hit samples.
         let avg_rtt: f64 = if matches!(sample, Sample::Hit(_)) {
             // Use window avg when in window mode; fall back to lifetime avg when window is
             // empty (e.g. early in session or after a window-size change).
-            let r = if args.is_window() { state.win_avg() } else { 0.0 };
-            if r > 0.0 { r } else { state.avg_latency() }
+            let r = if args.is_window() {
+                state.win_avg()
+            } else {
+                0.0
+            };
+            if r > 0.0 {
+                r
+            } else {
+                state.avg_latency()
+            }
         } else {
             0.0
         };
@@ -507,7 +752,11 @@ fn render_single_target_history(
             let fill_n = (fill_ratio * bar_w as f64).round() as usize;
             if is_animating {
                 // Border arrows at the outermost columns; fill renders in inner_w columns.
-                let (left_arrow, right_arrow) = if state.bar_anim_up { (">", ">") } else { ("<", "<") };
+                let (left_arrow, right_arrow) = if state.bar_anim_up {
+                    (">", ">")
+                } else {
+                    ("<", "<")
+                };
                 spans.push(Span::styled(left_arrow, Style::default().fg(label_col)));
                 let inner_w = bar_w.saturating_sub(2);
                 if inner_w > 0 {
@@ -515,24 +764,35 @@ fn render_single_target_history(
                     let ap_i: Option<usize> = if avg_rtt > 0.0 && effective_scale > 0.0 {
                         let pos = ((avg_rtt / effective_scale) * inner_w as f64).round() as usize;
                         Some(pos.min(inner_w - 1))
-                    } else { None };
+                    } else {
+                        None
+                    };
                     if let Some(ap) = ap_i {
                         let good_col = dim_color(args.theme.rtt_good, brightness * 0.8);
                         let warn_col = dim_color(args.theme.rtt_warn, brightness * 0.8);
-                        let avg_col  = dim_color(Color::White, brightness);
+                        let avg_col = dim_color(Color::White, brightness);
                         if fill_i <= ap {
-                            spans.push(Span::styled("-".repeat(fill_i),          Style::default().fg(good_col)));
+                            spans.push(Span::styled(
+                                "-".repeat(fill_i),
+                                Style::default().fg(good_col),
+                            ));
                             spans.push(Span::raw(" ".repeat(ap - fill_i)));
-                            spans.push(Span::styled("|",                          Style::default().fg(avg_col)));
+                            spans.push(Span::styled("|", Style::default().fg(avg_col)));
                             spans.push(Span::raw(" ".repeat(inner_w - ap - 1)));
                         } else {
-                            spans.push(Span::styled("-".repeat(ap),               Style::default().fg(good_col)));
-                            spans.push(Span::styled("|",                          Style::default().fg(avg_col)));
-                            spans.push(Span::styled("-".repeat(fill_i - ap - 1), Style::default().fg(warn_col)));
+                            spans.push(Span::styled("-".repeat(ap), Style::default().fg(good_col)));
+                            spans.push(Span::styled("|", Style::default().fg(avg_col)));
+                            spans.push(Span::styled(
+                                "-".repeat(fill_i - ap - 1),
+                                Style::default().fg(warn_col),
+                            ));
                             spans.push(Span::raw(" ".repeat(inner_w - fill_i)));
                         }
                     } else {
-                        spans.push(Span::styled("-".repeat(fill_i), Style::default().fg(bar_col)));
+                        spans.push(Span::styled(
+                            "-".repeat(fill_i),
+                            Style::default().fg(bar_col),
+                        ));
                         spans.push(Span::raw(" ".repeat(inner_w - fill_i)));
                     }
                 }
@@ -540,27 +800,36 @@ fn render_single_target_history(
             } else if let Some(ap) = avg_char {
                 let good_col = dim_color(args.theme.rtt_good, brightness * 0.8);
                 let warn_col = dim_color(args.theme.rtt_warn, brightness * 0.8);
-                let avg_col  = dim_color(Color::White, brightness);
+                let avg_col = dim_color(Color::White, brightness);
                 if fill_n <= ap {
-                    spans.push(Span::styled("-".repeat(fill_n),          Style::default().fg(good_col)));
+                    spans.push(Span::styled(
+                        "-".repeat(fill_n),
+                        Style::default().fg(good_col),
+                    ));
                     spans.push(Span::raw(" ".repeat(ap - fill_n)));
-                    spans.push(Span::styled("|",                          Style::default().fg(avg_col)));
+                    spans.push(Span::styled("|", Style::default().fg(avg_col)));
                     spans.push(Span::raw(" ".repeat(bar_w - ap - 1)));
                 } else {
-                    spans.push(Span::styled("-".repeat(ap),               Style::default().fg(good_col)));
-                    spans.push(Span::styled("|",                          Style::default().fg(avg_col)));
-                    spans.push(Span::styled("-".repeat(fill_n - ap - 1), Style::default().fg(warn_col)));
+                    spans.push(Span::styled("-".repeat(ap), Style::default().fg(good_col)));
+                    spans.push(Span::styled("|", Style::default().fg(avg_col)));
+                    spans.push(Span::styled(
+                        "-".repeat(fill_n - ap - 1),
+                        Style::default().fg(warn_col),
+                    ));
                     spans.push(Span::raw(" ".repeat(bar_w - fill_n)));
                 }
             } else {
-                spans.push(Span::styled("-".repeat(fill_n), Style::default().fg(bar_col)));
+                spans.push(Span::styled(
+                    "-".repeat(fill_n),
+                    Style::default().fg(bar_col),
+                ));
                 spans.push(Span::raw(" ".repeat(bar_w - fill_n)));
             }
         } else {
-            let sub          = (fill_ratio * bar_w as f64 * 2.0) as usize;
-            let full         = (sub / 2).min(bar_w);
-            let half         = sub % 2 == 1 && full < bar_w;
-            let empty        = bar_w - full - if half { 1 } else { 0 };
+            let sub = (fill_ratio * bar_w as f64 * 2.0) as usize;
+            let full = (sub / 2).min(bar_w);
+            let half = sub % 2 == 1 && full < bar_w;
+            let empty = bar_w - full - if half { 1 } else { 0 };
             if is_animating {
                 // Border arrows at the outermost columns; fill renders in inner_w columns.
                 let (left_arrow, right_arrow) = if state.bar_anim_up {
@@ -571,22 +840,27 @@ fn render_single_target_history(
                 spans.push(Span::styled(left_arrow, Style::default().fg(label_col)));
                 let inner_w = bar_w.saturating_sub(2);
                 if inner_w > 0 {
-                    let sub_i   = (fill_ratio * inner_w as f64 * 2.0) as usize;
-                    let full_i  = (sub_i / 2).min(inner_w);
-                    let half_i  = sub_i % 2 == 1 && full_i < inner_w;
+                    let sub_i = (fill_ratio * inner_w as f64 * 2.0) as usize;
+                    let full_i = (sub_i / 2).min(inner_w);
+                    let half_i = sub_i % 2 == 1 && full_i < inner_w;
                     let empty_i = inner_w - full_i - if half_i { 1 } else { 0 };
                     let ap_i: Option<usize> = if avg_rtt > 0.0 && effective_scale > 0.0 {
                         let pos = ((avg_rtt / effective_scale) * inner_w as f64).round() as usize;
                         Some(pos.min(inner_w - 1))
-                    } else { None };
+                    } else {
+                        None
+                    };
                     if let Some(ap) = ap_i {
-                        let good_col  = dim_color(args.theme.rtt_good, brightness * 0.8);
-                        let warn_col  = dim_color(args.theme.rtt_warn, brightness * 0.8);
-                        let avg_col   = dim_color(Color::White, brightness);
+                        let good_col = dim_color(args.theme.rtt_good, brightness * 0.8);
+                        let warn_col = dim_color(args.theme.rtt_warn, brightness * 0.8);
+                        let avg_col = dim_color(Color::White, brightness);
                         let below_avg = full_i <= ap;
                         let green_full = if below_avg { full_i } else { ap };
                         let green_half = half_i && full_i < ap;
-                        spans.push(Span::styled("\u{2836}".repeat(green_full), Style::default().fg(good_col)));
+                        spans.push(Span::styled(
+                            "\u{2836}".repeat(green_full),
+                            Style::default().fg(good_col),
+                        ));
                         if green_half {
                             spans.push(Span::styled("\u{2806}", Style::default().fg(good_col)));
                         }
@@ -599,14 +873,20 @@ fn render_single_target_history(
                             spans.push(Span::raw(" ".repeat(inner_w - ap - 1)));
                         } else {
                             let orange_full = full_i.saturating_sub(ap + 1);
-                            spans.push(Span::styled("\u{2836}".repeat(orange_full), Style::default().fg(warn_col)));
+                            spans.push(Span::styled(
+                                "\u{2836}".repeat(orange_full),
+                                Style::default().fg(warn_col),
+                            ));
                             if half_i {
                                 spans.push(Span::styled("\u{2806}", Style::default().fg(warn_col)));
                             }
                             spans.push(Span::raw(" ".repeat(empty_i)));
                         }
                     } else {
-                        spans.push(Span::styled("\u{2836}".repeat(full_i), Style::default().fg(bar_col)));
+                        spans.push(Span::styled(
+                            "\u{2836}".repeat(full_i),
+                            Style::default().fg(bar_col),
+                        ));
                         if half_i {
                             spans.push(Span::styled("\u{2806}", Style::default().fg(bar_col)));
                         }
@@ -615,14 +895,17 @@ fn render_single_target_history(
                 }
                 spans.push(Span::styled(right_arrow, Style::default().fg(label_col)));
             } else if let Some(ap) = avg_char {
-                let good_col  = dim_color(args.theme.rtt_good, brightness * 0.8);
-                let warn_col  = dim_color(args.theme.rtt_warn, brightness * 0.8);
-                let avg_col   = dim_color(Color::White, brightness);
+                let good_col = dim_color(args.theme.rtt_good, brightness * 0.8);
+                let warn_col = dim_color(args.theme.rtt_warn, brightness * 0.8);
+                let avg_col = dim_color(Color::White, brightness);
                 let below_avg = full <= ap;
                 let green_full = if below_avg { full } else { ap };
                 // Half char lands before the marker only when fill doesn't reach marker position.
                 let green_half = half && full < ap;
-                spans.push(Span::styled("\u{2836}".repeat(green_full), Style::default().fg(good_col)));
+                spans.push(Span::styled(
+                    "\u{2836}".repeat(green_full),
+                    Style::default().fg(good_col),
+                ));
                 if green_half {
                     spans.push(Span::styled("\u{2806}", Style::default().fg(good_col)));
                 }
@@ -635,14 +918,20 @@ fn render_single_target_history(
                     spans.push(Span::raw(" ".repeat(bar_w - ap - 1)));
                 } else {
                     let orange_full = full.saturating_sub(ap + 1);
-                    spans.push(Span::styled("\u{2836}".repeat(orange_full), Style::default().fg(warn_col)));
+                    spans.push(Span::styled(
+                        "\u{2836}".repeat(orange_full),
+                        Style::default().fg(warn_col),
+                    ));
                     if half {
                         spans.push(Span::styled("\u{2806}", Style::default().fg(warn_col)));
                     }
                     spans.push(Span::raw(" ".repeat(empty)));
                 }
             } else {
-                spans.push(Span::styled("\u{2836}".repeat(full), Style::default().fg(bar_col)));
+                spans.push(Span::styled(
+                    "\u{2836}".repeat(full),
+                    Style::default().fg(bar_col),
+                ));
                 if half {
                     spans.push(Span::styled("\u{2806}", Style::default().fg(bar_col)));
                 }
@@ -657,11 +946,33 @@ fn render_single_target_history(
 
 #[expect(clippy::too_many_lines)]
 pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
-    let &ViewCtx { args, mode_labels, col_widths, shared_scale, log_fmt, dialog, tick, frozen, sort_order, sort_arrows, sort_mode, show_col_keys, .. } = ctx;
+    let &ViewCtx {
+        args,
+        mode_labels,
+        col_widths,
+        shared_scale,
+        log_fmt,
+        dialog,
+        tick,
+        frozen,
+        sort_order,
+        sort_arrows,
+        sort_mode,
+        show_col_keys,
+        ..
+    } = ctx;
     let area = f.area();
     let n = states.len();
     {
-        let (min_w, min_h) = super::min_size("list", n, show_col_keys, false, col_widths, mode_labels, args.column_vis.mode);
+        let (min_w, min_h) = super::min_size(
+            "list",
+            n,
+            show_col_keys,
+            false,
+            col_widths,
+            mode_labels,
+            args.column_vis.mode,
+        );
         if area.width < min_w || area.height < min_h {
             draw_too_small(f, area.width, area.height, min_w, min_h, &args.theme);
             return;
@@ -689,44 +1000,88 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     };
     let show_badges = super::mode_badge_visible(args.column_vis.mode, mode_labels);
     let badge_pad_w = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
-    let max_ip_chg  = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
+    let max_ip_chg = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
     let ip_changes_slot_w = super::ip_changes_slot_width(args.column_vis.resolve, max_ip_chg);
     let show_drp = true;
     let show_dup = show_dups_any(states, args);
-    let name_part = if col_widths.name_w > 0 { col_widths.name_w + 2 } else { 0 };
+    let name_part = if col_widths.name_w > 0 {
+        col_widths.name_w + 2
+    } else {
+        0
+    };
     let terminal_w = area.width as usize;
     let content_w = terminal_w; // full row width
-    // Mirrors build_combined_row_line: sort-arrow slot, mode badge (only when shown),
-    // name, addr, resolve slot, then the addr gap (up to 3, settled by pick_gaps).
+                                // Mirrors build_combined_row_line: sort-arrow slot, mode badge (only when shown),
+                                // name, addr, resolve slot, then the addr gap (up to 3, settled by pick_gaps).
     let badge_w = if show_badges { badge_pad_w + 3 } else { 0 };
     let base_overhead = 2 + badge_w + name_part + col_widths.label + ip_changes_slot_w + 3;
     let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
-    let show_bar    = args.extra_stats.contains(&ExtraStat::Bar);
+    let show_bar = args.extra_stats.contains(&ExtraStat::Bar);
     let extra = content_w.saturating_sub(base_overhead);
-    let super::RowFit { circles_w, bar_w, stats_avail, cw: effective_cw } =
-        super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
+    let super::RowFit {
+        circles_w,
+        bar_w,
+        stats_avail,
+        cw: effective_cw,
+    } = super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
     let (addr_gap, gap) = super::pick_gaps(stats_avail + 3, &effective_cw, show_drp, show_dup);
-    let space_hidden = super::compute_space_hidden(&effective_cw, show_recent, circles_w, stats_avail, gap, show_drp, show_dup);
+    let space_hidden = super::compute_space_hidden(
+        &effective_cw,
+        show_recent,
+        circles_w,
+        stats_avail,
+        gap,
+        show_drp,
+        show_dup,
+    );
 
     if show_col_keys {
         let badge_part = if show_badges { badge_pad_w + 3 } else { 0 };
         let anim_state = states.iter().find(|s| s.scale_anim.is_some());
-        let (inline_range_label, inline_range_spans) = if bar_w > 0 { inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme) } else { (String::new(), vec![]) };
-        let pfx = KeysPrefix {
-            lead: 2, probe: badge_part, name: name_part, addr: col_widths.label,
-            trailer: addr_gap, resolve: ip_changes_slot_w, status: super::STATUS_BADGE_W,
-            pings_gap: if circles_w > 0 { 1 } else { 0 }, pings: circles_w,
-            inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 }, inline_range_label, inline_range_spans,
+        let (inline_range_label, inline_range_spans) = if bar_w > 0 {
+            inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme)
+        } else {
+            (String::new(), vec![])
         };
-        let hdr = build_stats_keys_line(&pfx, &effective_cw, gap, true, show_drp, show_dup, args.ascii, &args.theme);
+        let pfx = KeysPrefix {
+            lead: 2,
+            probe: badge_part,
+            name: name_part,
+            addr: col_widths.label,
+            trailer: addr_gap,
+            resolve: ip_changes_slot_w,
+            status: super::STATUS_BADGE_W,
+            pings_gap: if circles_w > 0 { 1 } else { 0 },
+            pings: circles_w,
+            inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
+            inline_range_label,
+            inline_range_spans,
+        };
+        let hdr = build_stats_keys_line(
+            &pfx,
+            &effective_cw,
+            gap,
+            true,
+            show_drp,
+            show_dup,
+            args.ascii,
+            &args.theme,
+        );
         render_col_key_rule(f, hdr, chunks[0], chunks[1], args.ascii, &args.theme);
     }
 
     for (display_i, &slot) in sort_order.iter().enumerate() {
         let state = &states[slot];
-        let sort_arrow = sort_arrows.get(slot).and_then(|&opt| opt).and_then(|(t, up)| {
-            if t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS { Some(up) } else { None }
-        });
+        let sort_arrow = sort_arrows
+            .get(slot)
+            .and_then(|&opt| opt)
+            .and_then(|(t, up)| {
+                if t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS {
+                    Some(up)
+                } else {
+                    None
+                }
+            });
         let color = if n > 1 {
             let (cr, cg, cb) = args.theme.target_color(slot);
             Color::Rgb(cr, cg, cb)
@@ -734,17 +1089,36 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
             args.theme.hostname
         };
 
-        let mut post_badge: Vec<Span<'static>> = build_current_rtt_spans(state, &effective_cw, args.ascii, &args.theme, args.graph_interval);
+        let mut post_badge: Vec<Span<'static>> = build_current_rtt_spans(
+            state,
+            &effective_cw,
+            args.ascii,
+            &args.theme,
+            args.graph_interval,
+        );
         if circles_w > 0 {
             post_badge.push(Span::raw(" "));
-            post_badge.extend(build_target_sparkline_spans(state, args, circles_w, shared_scale));
+            post_badge.extend(build_target_sparkline_spans(
+                state,
+                args,
+                circles_w,
+                shared_scale,
+            ));
         }
         if bar_w > 0 {
             post_badge.push(Span::raw(" "));
-            post_badge.extend(trim_range_bar(build_range_bar_spans(state, args.ascii, shared_scale, &args.theme, bar_w, show_col_keys)));
+            post_badge.extend(trim_range_bar(build_range_bar_spans(
+                state,
+                args.ascii,
+                shared_scale,
+                &args.theme,
+                bar_w,
+                show_col_keys,
+            )));
         }
         let line = build_combined_row_line(
-            state, args,
+            state,
+            args,
             &mode_labels[slot],
             &effective_cw,
             color,
@@ -769,7 +1143,6 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         let content_area = row_chunk;
         let w = content_area.width as usize;
 
-
         // Layout: [sort-arrow slot][badge?][label][UP/××][recent×28][ ][rtt+...]  [spinner][↻n]
         let spans = line.spans;
         let line = truncate_line(Line::from(spans), w);
@@ -777,21 +1150,43 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     }
 
     let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(f, area, args, dialog, frozen, sort_mode, states.len(), "list", tick, !log_fmt.is_empty(), space_hidden, no_data, show_col_keys, false);
+    render_dialogs(
+        f,
+        area,
+        args,
+        dialog,
+        frozen,
+        sort_mode,
+        states.len(),
+        "list",
+        tick,
+        !log_fmt.is_empty(),
+        space_hidden,
+        no_data,
+        show_col_keys,
+        false,
+    );
 }
 
 /// One item in the single-target view's stat row(s); packed by `compute_single_layout`
 /// into as many rows as needed and rendered with full-word labels ("jitter ", not "j").
 #[derive(Clone)]
-enum StatItem { Avg, Range, Jitter, Drops, Dup, Extra(ExtraStat) }
+enum StatItem {
+    Avg,
+    Range,
+    Jitter,
+    Drops,
+    Dup,
+    Extra(ExtraStat),
+}
 
 impl StatItem {
     fn base(&self) -> Option<BaseStat> {
         match self {
-            StatItem::Avg    => Some(BaseStat::Avg),
-            StatItem::Range  => Some(BaseStat::Range),
+            StatItem::Avg => Some(BaseStat::Avg),
+            StatItem::Range => Some(BaseStat::Range),
             StatItem::Jitter => Some(BaseStat::Jitter),
-            StatItem::Drops  => Some(BaseStat::Drops),
+            StatItem::Drops => Some(BaseStat::Drops),
             _ => None,
         }
     }
@@ -815,13 +1210,19 @@ struct SingleLayout {
     avail: usize,
 }
 
-fn compute_single_layout(area: Rect, states: &[TargetState], args: &Args, col_widths: &super::ColWidths) -> SingleLayout {
+#[expect(clippy::too_many_lines)]
+fn compute_single_layout(
+    area: Rect,
+    states: &[TargetState],
+    args: &Args,
+    col_widths: &super::ColWidths,
+) -> SingleLayout {
     const INDENT_W: usize = 2;
     const FIXED_ROWS: usize = 1; // combined name/address + status line (stats/recent-bar rows counted separately)
 
-    let show_drp   = true;
-    let show_dup   = show_dups_any(states, args);
-    let content_w  = area.width as usize; // full row width (name/address, history)
+    let show_drp = true;
+    let show_dup = show_dups_any(states, args);
+    let content_w = area.width as usize; // full row width (name/address, history)
     let content_w2 = (area.width as usize).saturating_sub(INDENT_W); // 2-space indent (status, recent bar, stats)
     let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
 
@@ -830,45 +1231,83 @@ fn compute_single_layout(area: Rect, states: &[TargetState], args: &Args, col_wi
     // width has to be settled before the status line below can borrow it).
     let stats_budget = content_w2 + super::STATUS_BADGE_W + col_widths.rtt.active_w();
     let effective_cw = col_widths.with_budget(stats_budget, show_drp, show_dup);
-    let gap = if effective_cw.stats_width_with_gap(2, show_drp, show_dup) <= content_w2 { 2 } else { 1 };
+    let gap = if effective_cw.stats_width_with_gap(2, show_drp, show_dup) <= content_w2 {
+        2
+    } else {
+        1
+    };
 
     // Pack the enabled stat columns into as many rows as needed to show all of them
     // (in display order) instead of truncating whatever doesn't fit on one line.
     let item_w = |item: &StatItem| -> usize {
         let (label_w, val_w): (usize, usize) = match item {
-            StatItem::Avg    => (4, effective_cw.rtt.active_w()),             // "avg "
-            StatItem::Range  => (6, 2 * effective_cw.range_compact + 1),      // "range " min-max
-            StatItem::Jitter => (7, effective_cw.jitter.active_w()),          // "jitter "
-            StatItem::Drops  => (5, effective_cw.drp),                       // "loss "
-            StatItem::Dup    => (4, effective_cw.dup + 1 + 4),               // "dup " count " " pct
-            StatItem::Extra(ExtraStat::Mtr)    => (4, effective_cw.mtr.as_ref().map_or(0,  |c| c.active_w())),
-            StatItem::Extra(ExtraStat::Std)    => (4, effective_cw.std.as_ref().map_or(0,  |c| c.active_w())),
-            StatItem::Extra(ExtraStat::P01)    => (4, effective_cw.p01.as_ref().map_or(0,  |c| c.active_w())),
-            StatItem::Extra(ExtraStat::P10)    => (4, effective_cw.p10.as_ref().map_or(0,  |c| c.active_w())),
-            StatItem::Extra(ExtraStat::P50)    => (4, effective_cw.p50.as_ref().map_or(0,  |c| c.active_w())),
-            StatItem::Extra(ExtraStat::P95)    => (4, effective_cw.p95.as_ref().map_or(0,  |c| c.active_w())),
-            StatItem::Extra(ExtraStat::P99)    => (4, effective_cw.p99.as_ref().map_or(0,  |c| c.active_w())),
-            StatItem::Extra(ExtraStat::Cv)     => (3, effective_cw.cv.unwrap_or(0)),
-            StatItem::Extra(ExtraStat::Srtt)   => (5, effective_cw.srtt.as_ref().map_or(0, |c| c.active_w())),
-            StatItem::Extra(ExtraStat::Seen)   => (5, effective_cw.seen.unwrap_or(0)),   // "seen "
-            StatItem::Extra(ExtraStat::Lost)   => (5, effective_cw.lost.unwrap_or(0)),   // "lost "
+            StatItem::Avg => (4, effective_cw.rtt.active_w()), // "avg "
+            StatItem::Range => (6, 2 * effective_cw.range_compact + 1), // "range " min-max
+            StatItem::Jitter => (7, effective_cw.jitter.active_w()), // "jitter "
+            StatItem::Drops => (5, effective_cw.drp),          // "loss "
+            StatItem::Dup => (4, effective_cw.dup + 1 + 4),    // "dup " count " " pct
+            StatItem::Extra(ExtraStat::Mtr) => {
+                (4, effective_cw.mtr.as_ref().map_or(0, |c| c.active_w()))
+            }
+            StatItem::Extra(ExtraStat::Std) => {
+                (4, effective_cw.std.as_ref().map_or(0, |c| c.active_w()))
+            }
+            StatItem::Extra(ExtraStat::P01) => {
+                (4, effective_cw.p01.as_ref().map_or(0, |c| c.active_w()))
+            }
+            StatItem::Extra(ExtraStat::P10) => {
+                (4, effective_cw.p10.as_ref().map_or(0, |c| c.active_w()))
+            }
+            StatItem::Extra(ExtraStat::P50) => {
+                (4, effective_cw.p50.as_ref().map_or(0, |c| c.active_w()))
+            }
+            StatItem::Extra(ExtraStat::P95) => {
+                (4, effective_cw.p95.as_ref().map_or(0, |c| c.active_w()))
+            }
+            StatItem::Extra(ExtraStat::P99) => {
+                (4, effective_cw.p99.as_ref().map_or(0, |c| c.active_w()))
+            }
+            StatItem::Extra(ExtraStat::Cv) => (3, effective_cw.cv.unwrap_or(0)),
+            StatItem::Extra(ExtraStat::Srtt) => {
+                (5, effective_cw.srtt.as_ref().map_or(0, |c| c.active_w()))
+            }
+            StatItem::Extra(ExtraStat::Seen) => (5, effective_cw.seen.unwrap_or(0)), // "seen "
+            StatItem::Extra(ExtraStat::Lost) => (5, effective_cw.lost.unwrap_or(0)), // "lost "
             StatItem::Extra(ExtraStat::Quality) => (8, effective_cw.quality.map_or(0, |w| w + 1)), // "quality " + padded word
             StatItem::Extra(ExtraStat::Jitpct) => (5, effective_cw.jitpct.unwrap_or(0)), // "jit% "
-            StatItem::Extra(ExtraStat::Loss)   => (6, effective_cw.loss.unwrap_or(0)),   // "loss% "
-            StatItem::Extra(ExtraStat::Events)  => (7, effective_cw.events.map_or(0, |w| w + 1)), // "events " + padded text
+            StatItem::Extra(ExtraStat::Loss) => (6, effective_cw.loss.unwrap_or(0)),     // "loss% "
+            StatItem::Extra(ExtraStat::Events) => (7, effective_cw.events.map_or(0, |w| w + 1)), // "events " + padded text
             StatItem::Extra(_) => (0, 0),
         };
-        if label_w == 0 && val_w == 0 { 0 } else { gap + label_w + val_w }
+        if label_w == 0 && val_w == 0 {
+            0
+        } else {
+            gap + label_w + val_w
+        }
     };
     let hide = |b: &BaseStat| effective_cw.hidden_base_stats.contains(b);
     let mut stat_items: Vec<StatItem> = Vec::new();
-    if !hide(&BaseStat::Avg)    { stat_items.push(StatItem::Avg); }
-    if !hide(&BaseStat::Range)  { stat_items.push(StatItem::Range); }
-    if !hide(&BaseStat::Jitter) { stat_items.push(StatItem::Jitter); }
-    if show_drp && !hide(&BaseStat::Drops) { stat_items.push(StatItem::Drops); }
-    if show_dup { stat_items.push(StatItem::Dup); }
+    if !hide(&BaseStat::Avg) {
+        stat_items.push(StatItem::Avg);
+    }
+    if !hide(&BaseStat::Range) {
+        stat_items.push(StatItem::Range);
+    }
+    if !hide(&BaseStat::Jitter) {
+        stat_items.push(StatItem::Jitter);
+    }
+    if show_drp && !hide(&BaseStat::Drops) {
+        stat_items.push(StatItem::Drops);
+    }
+    if show_dup {
+        stat_items.push(StatItem::Dup);
+    }
     // Status is drawn on the header line (see render), not as a stat-row item.
-    for stat in effective_cw.stat_order.iter().filter(|s| **s != ExtraStat::Status) {
+    for stat in effective_cw
+        .stat_order
+        .iter()
+        .filter(|s| **s != ExtraStat::Status)
+    {
         stat_items.push(StatItem::Extra(stat.clone()));
     }
     let mut stat_pages: Vec<Vec<StatItem>> = Vec::new();
@@ -890,20 +1329,41 @@ fn compute_single_layout(area: Rect, states: &[TargetState], args: &Args, col_wi
 
     // The recent-trend bar gets its own row, capped at SINGLE_RECENT_MAX_W rather
     // than stretching to fill a wide terminal - see that constant's doc comment.
-    let recent_w = if show_recent && content_w2 >= TARGET_SPARK_MIN { content_w2.min(SINGLE_RECENT_MAX_W) } else { 0 };
+    let recent_w = if show_recent && content_w2 >= TARGET_SPARK_MIN {
+        content_w2.min(SINGLE_RECENT_MAX_W)
+    } else {
+        0
+    };
     let recent_row_h: u16 = if recent_w > 0 { 1 } else { 0 };
 
-    let avail = area.height.saturating_sub(FIXED_ROWS as u16)
+    let avail = area
+        .height
+        .saturating_sub(FIXED_ROWS as u16)
         .saturating_sub(recent_row_h)
         .saturating_sub(n_stats_rows as u16) as usize;
 
-    SingleLayout { effective_cw, gap, content_w, show_drp, show_dup, recent_w, recent_row_h, stat_pages, avail }
+    SingleLayout {
+        effective_cw,
+        gap,
+        content_w,
+        show_drp,
+        show_dup,
+        recent_w,
+        recent_row_h,
+        stat_pages,
+        avail,
+    }
 }
 
 /// Max `--history-rows` the single-target view can actually display given the
 /// current terminal size - used to cap the Up/Down history-rows key adjustment so
 /// it stops at what fits on screen instead of an arbitrary constant.
-pub fn single_history_avail(area: Rect, states: &[TargetState], args: &Args, col_widths: &super::ColWidths) -> usize {
+pub fn single_history_avail(
+    area: Rect,
+    states: &[TargetState],
+    args: &Args,
+    col_widths: &super::ColWidths,
+) -> usize {
     compute_single_layout(area, states, args, col_widths).avail
 }
 
@@ -920,24 +1380,53 @@ pub fn single_history_avail(area: Rect, states: &[TargetState], args: &Args, col
 /// ever one target, so there is nothing to disambiguate.
 #[expect(clippy::too_many_lines)]
 pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
-    let &ViewCtx { args, mode_labels, col_widths, shared_scale, log_fmt, dialog, tick, frozen, sort_order, sort_mode, .. } = ctx;
+    let &ViewCtx {
+        args,
+        mode_labels,
+        col_widths,
+        shared_scale,
+        log_fmt,
+        dialog,
+        tick,
+        frozen,
+        sort_order,
+        sort_mode,
+        ..
+    } = ctx;
     let area = f.area();
     let n = states.len();
     {
-        let (min_w, min_h) = super::min_size("single", n, false, false, col_widths, mode_labels, args.column_vis.mode);
+        let (min_w, min_h) = super::min_size(
+            "single",
+            n,
+            false,
+            false,
+            col_widths,
+            mode_labels,
+            args.column_vis.mode,
+        );
         if area.width < min_w || area.height < min_h {
             draw_too_small(f, area.width, area.height, min_w, min_h, &args.theme);
             return;
         }
     }
 
-    let slot       = sort_order[0];
-    let state      = &states[slot];
+    let slot = sort_order[0];
+    let state = &states[slot];
     let mode_label = &mode_labels[slot];
     const INDENT_W: usize = 2;
 
-    let SingleLayout { effective_cw, gap, content_w, show_drp, show_dup, recent_w, recent_row_h, stat_pages, avail } =
-        compute_single_layout(area, states, args, col_widths);
+    let SingleLayout {
+        effective_cw,
+        gap,
+        content_w,
+        show_drp,
+        show_dup,
+        recent_w,
+        recent_row_h,
+        stat_pages,
+        avail,
+    } = compute_single_layout(area, states, args, col_widths);
 
     // Until the first successful reply comes back, skip the full row layout
     // (history/bar/stats/status) entirely and show one line: name/address, a
@@ -950,11 +1439,22 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
             .constraints([Constraint::Length(1), Constraint::Min(0)])
             .split(area);
 
-        let show_mode_badge = super::mode_badge_visible(args.column_vis.mode, std::slice::from_ref(mode_label));
+        let show_mode_badge =
+            super::mode_badge_visible(args.column_vis.mode, std::slice::from_ref(mode_label));
         let badge_pad_w = if show_mode_badge { mode_label.len() } else { 0 };
         let mut line = build_header_line(
-            state, args, false, mode_label, log_fmt, tick,
-            None, show_mode_badge, badge_pad_w, chunks[0].width, None, false,
+            state,
+            args,
+            false,
+            mode_label,
+            log_fmt,
+            tick,
+            None,
+            show_mode_badge,
+            badge_pad_w,
+            chunks[0].width,
+            None,
+            false,
         );
 
         if state.current_ip.is_some() {
@@ -963,7 +1463,9 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
             if is_down {
                 line.spans.push(Span::styled(
                     "DOWN",
-                    Style::default().fg(args.theme.drop_color).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(args.theme.drop_color)
+                        .add_modifier(Modifier::BOLD),
                 ));
             } else {
                 let spin_tick = SystemTime::now()
@@ -976,27 +1478,68 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
                     // 3-dot blob tracing the 12-position perimeter of the 4×4 braille grid CW -
                     // matches the "waiting for first probe result" spinner used elsewhere.
                     const FRAMES: &[&str] = &[
-                        "\u{2809}\u{2801}", "\u{2808}\u{2809}", "\u{2800}\u{2819}", "\u{2800}\u{2838}",
-                        "\u{2800}\u{28b0}", "\u{2800}\u{28e0}", "\u{2880}\u{28c0}", "\u{28c0}\u{2840}",
-                        "\u{28c4}\u{2800}", "\u{2846}\u{2800}", "\u{2807}\u{2800}", "\u{280b}\u{2800}",
+                        "\u{2809}\u{2801}",
+                        "\u{2808}\u{2809}",
+                        "\u{2800}\u{2819}",
+                        "\u{2800}\u{2838}",
+                        "\u{2800}\u{28b0}",
+                        "\u{2800}\u{28e0}",
+                        "\u{2880}\u{28c0}",
+                        "\u{28c0}\u{2840}",
+                        "\u{28c4}\u{2800}",
+                        "\u{2846}\u{2800}",
+                        "\u{2807}\u{2800}",
+                        "\u{280b}\u{2800}",
                     ];
                     FRAMES[spin_tick % FRAMES.len()].to_string()
                 };
-                line.spans.push(Span::styled(frame_str, Style::default().fg(Color::Gray)));
+                line.spans
+                    .push(Span::styled(frame_str, Style::default().fg(Color::Gray)));
             }
 
             if args.single_status {
                 line.spans.push(Span::raw("  "));
-                line.spans.extend(super::probe_status_spans(state, Instant::now(), args.interval, args.is_window(), args.ascii, &args.theme, Style::default()));
+                line.spans.extend(super::probe_status_spans(
+                    state,
+                    Instant::now(),
+                    args.interval,
+                    args.is_window(),
+                    args.ascii,
+                    &args.theme,
+                    Style::default(),
+                ));
             }
         }
 
         let w = chunks[0].width as usize;
         f.render_widget(Paragraph::new(truncate_line(line, w)), chunks[0]);
 
-        let space_hidden = super::compute_space_hidden(&effective_cw, false, 0, usize::MAX, gap, show_drp, show_dup);
+        let space_hidden = super::compute_space_hidden(
+            &effective_cw,
+            false,
+            0,
+            usize::MAX,
+            gap,
+            show_drp,
+            show_dup,
+        );
         let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-        render_dialogs(f, area, args, dialog, frozen, sort_mode, states.len(), "single", tick, !log_fmt.is_empty(), space_hidden, no_data, false, false);
+        render_dialogs(
+            f,
+            area,
+            args,
+            dialog,
+            frozen,
+            sort_mode,
+            states.len(),
+            "single",
+            tick,
+            !log_fmt.is_empty(),
+            space_hidden,
+            no_data,
+            false,
+            false,
+        );
         return;
     }
 
@@ -1018,7 +1561,10 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     // for the final layout) so the status line never has to jump when that
     // content does appear; only its rendering is gated on `reveal_extra` below.
     let filled_hist = match state.first_success_idx {
-        Some(start) => state.history[start..].iter().filter(|s| !s.is_pending()).count(),
+        Some(start) => state.history[start..]
+            .iter()
+            .filter(|s| !s.is_pending())
+            .count(),
         None => 0, // unreachable here - last_up.is_some() (checked above) implies this is Some too
     };
     let reveal_extra = filled_hist >= 2;
@@ -1028,9 +1574,9 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     for _ in 0..n_hist {
         constraints.push(Constraint::Length(1));
     }
-    constraints.push(Constraint::Length(1));         // name/address + status badge + probe summary, combined
+    constraints.push(Constraint::Length(1)); // name/address + status badge + probe summary, combined
     for _ in 0..n_stats_rows {
-        constraints.push(Constraint::Length(1));     // remaining enabled stat columns (as many rows as needed)
+        constraints.push(Constraint::Length(1)); // remaining enabled stat columns (as many rows as needed)
     }
     constraints.push(Constraint::Length(recent_row_h)); // large recent-trend bar, own row (closes out the block)
     constraints.push(Constraint::Min(0));
@@ -1052,7 +1598,17 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         let hist_content_w = content_w.min(HIST_LINE_MAX_W);
         let hist_max_bar_w = hist_content_w.saturating_sub(6); // 5 RTT label + 1 gap
         let since = state.first_success_idx.unwrap_or(0);
-        render_single_target_history(f, &chunks, 0, n_hist, since, hist_max_bar_w, state, args, shared_scale);
+        render_single_target_history(
+            f,
+            &chunks,
+            0,
+            n_hist,
+            since,
+            hist_max_bar_w,
+            state,
+            args,
+            shared_scale,
+        );
     }
 
     // ── Line: name/address · up/down status badge · probe summary ──────────────
@@ -1060,12 +1616,22 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     // text - the same shape as the pre-first-reply waiting line, whether or not a
     // reply has ever come back.
     {
-
-        let show_mode_badge = super::mode_badge_visible(args.column_vis.mode, std::slice::from_ref(mode_label));
+        let show_mode_badge =
+            super::mode_badge_visible(args.column_vis.mode, std::slice::from_ref(mode_label));
         let badge_pad_w = if show_mode_badge { mode_label.len() } else { 0 };
         let mut line = build_header_line(
-            state, args, false, mode_label, log_fmt, tick,
-            None, show_mode_badge, badge_pad_w, chunks[n_hist].width, None, false,
+            state,
+            args,
+            false,
+            mode_label,
+            log_fmt,
+            tick,
+            None,
+            show_mode_badge,
+            badge_pad_w,
+            chunks[n_hist].width,
+            None,
+            false,
         );
 
         // Currently down reads as the same bold "DOWN" word used by the pre-first-reply
@@ -1073,15 +1639,33 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         // paired with the probe-status text than the 3-char badge does.
         line.spans.push(Span::raw("  "));
         if state.is_currently_down() {
-            line.spans.push(Span::styled("DOWN", Style::default().fg(args.theme.drop_color).add_modifier(Modifier::BOLD)));
+            line.spans.push(Span::styled(
+                "DOWN",
+                Style::default()
+                    .fg(args.theme.drop_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
         } else {
-            line.spans.extend(build_status_badge_spans(state, tick, &args.theme, args.ascii));
+            line.spans.extend(build_status_badge_spans(
+                state,
+                tick,
+                &args.theme,
+                args.ascii,
+            ));
         }
         // The column dialog's 'status' row controls this text in the single view (via
         // args.single_status) - it lives here on the header line, not in the stat rows below.
         if args.single_status {
             line.spans.push(Span::raw("  "));
-            line.spans.extend(super::probe_status_spans(state, Instant::now(), args.interval, args.is_window(), args.ascii, &args.theme, Style::default()));
+            line.spans.extend(super::probe_status_spans(
+                state,
+                Instant::now(),
+                args.interval,
+                args.is_window(),
+                args.ascii,
+                &args.theme,
+                Style::default(),
+            ));
         }
 
         let w = chunks[n_hist].width as usize;
@@ -1093,11 +1677,24 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     // content is gated on `reveal_extra`.
     if reveal_extra {
         for (i, page) in stat_pages.iter().enumerate() {
-            let page_present_bases: Vec<BaseStat> = page.iter().filter_map(StatItem::base).collect();
-            let mut page_hidden = vec![BaseStat::Avg, BaseStat::Range, BaseStat::Jitter, BaseStat::Drops];
+            let page_present_bases: Vec<BaseStat> =
+                page.iter().filter_map(StatItem::base).collect();
+            let mut page_hidden = vec![
+                BaseStat::Avg,
+                BaseStat::Range,
+                BaseStat::Jitter,
+                BaseStat::Drops,
+            ];
             page_hidden.retain(|b| !page_present_bases.contains(b));
-            let page_stat_order: Vec<ExtraStat> = page.iter()
-                .filter_map(|it| if let StatItem::Extra(e) = it { Some(e.clone()) } else { None })
+            let page_stat_order: Vec<ExtraStat> = page
+                .iter()
+                .filter_map(|it| {
+                    if let StatItem::Extra(e) = it {
+                        Some(e.clone())
+                    } else {
+                        None
+                    }
+                })
                 .collect();
             let page_show_drp = page.iter().any(|it| matches!(it, StatItem::Drops));
             let page_show_dup = page.iter().any(|it| matches!(it, StatItem::Dup));
@@ -1111,14 +1708,30 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
             // rendered text lines up flush with the status line's 2-space indent.
             let stats_indent = Layout::default()
                 .direction(Direction::Horizontal)
-                .constraints([Constraint::Length(INDENT_W.saturating_sub(gap) as u16), Constraint::Min(0)])
+                .constraints([
+                    Constraint::Length(INDENT_W.saturating_sub(gap) as u16),
+                    Constraint::Min(0),
+                ])
                 .split(chunks[1 + n_hist + i]);
             let content_area = stats_indent[1];
 
             let line = build_stats_line(
-                state, args.ascii, args.is_window(), shared_scale, &page_cw,
-                false, false, false, &args.theme, page_show_drp, page_show_dup, tick, gap, true,
-                args.interval, args.graph_interval,
+                state,
+                args.ascii,
+                args.is_window(),
+                shared_scale,
+                &page_cw,
+                false,
+                false,
+                false,
+                &args.theme,
+                page_show_drp,
+                page_show_dup,
+                tick,
+                gap,
+                true,
+                args.interval,
+                args.graph_interval,
             );
             let w = content_area.width as usize;
             f.render_widget(Paragraph::new(truncate_line(line, w)), content_area);
@@ -1132,14 +1745,33 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         let content_area = indent_row(chunks[n_hist + 1 + n_stats_rows]);
         let spans = build_target_sparkline_spans(state, args, recent_w, shared_scale);
         let w = content_area.width as usize;
-        f.render_widget(Paragraph::new(truncate_line(Line::from(spans), w)), content_area);
+        f.render_widget(
+            Paragraph::new(truncate_line(Line::from(spans), w)),
+            content_area,
+        );
     }
 
     // Stats now wrap across as many rows as needed rather than being cut off, so
     // nothing is width-hidden here; pass an unbounded budget to compute_space_hidden.
-    let space_hidden = super::compute_space_hidden(&effective_cw, false, 0, usize::MAX, gap, show_drp, show_dup);
+    let space_hidden =
+        super::compute_space_hidden(&effective_cw, false, 0, usize::MAX, gap, show_drp, show_dup);
     let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(f, area, args, dialog, frozen, sort_mode, states.len(), "single", tick, !log_fmt.is_empty(), space_hidden, no_data, false, false);
+    render_dialogs(
+        f,
+        area,
+        args,
+        dialog,
+        frozen,
+        sort_mode,
+        states.len(),
+        "single",
+        tick,
+        !log_fmt.is_empty(),
+        space_hidden,
+        no_data,
+        false,
+        false,
+    );
 }
 
 /// Helper to render common fullscreen overlays (dialogs, window span, theme labels, freeze notice).
@@ -1163,40 +1795,83 @@ fn render_fullscreen_overlays(
     // Window span - bottom-right corner overlay (suppressed in fullscreen when showing lifetime stats)
     if args.is_window() {
         let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("graph", show_headers);
-        render_window_label(f, area, states, args, sort_mode, sort_mode_changed, stat_cols_shown);
+        render_window_label(
+            f,
+            area,
+            states,
+            args,
+            sort_mode,
+            sort_mode_changed,
+            stat_cols_shown,
+        );
     }
     render_theme_label(f, area, &args.theme, args.theme_changed);
 
     let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(f, area, args, dialog, frozen, sort_mode, states.len(), "graph", tick, is_logging, space_hidden, no_data, show_col_keys, show_headers);
+    render_dialogs(
+        f,
+        area,
+        args,
+        dialog,
+        frozen,
+        sort_mode,
+        states.len(),
+        "graph",
+        tick,
+        is_logging,
+        space_hidden,
+        no_data,
+        show_col_keys,
+        show_headers,
+    );
 }
 
 #[expect(clippy::too_many_lines)]
 pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx: &ViewCtx) {
-    let &ViewCtx { args, col_widths, shared_scale, log_fmt, dialog, tick, frozen, sort_mode, show_headers, show_col_keys, .. } = ctx;
+    let &ViewCtx {
+        args,
+        col_widths,
+        shared_scale,
+        log_fmt,
+        dialog,
+        tick,
+        frozen,
+        sort_mode,
+        show_headers,
+        show_col_keys,
+        ..
+    } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
     let col_keys = super::col_keys_visible("graph", show_col_keys, show_headers);
     let area = f.area();
     {
         let ml = vec![mode_label.to_string()];
-        let (min_w, min_h) = super::min_size("graph", 1, show_col_keys, show_headers, col_widths, &ml, args.column_vis.mode);
+        let (min_w, min_h) = super::min_size(
+            "graph",
+            1,
+            show_col_keys,
+            show_headers,
+            col_widths,
+            &ml,
+            args.column_vis.mode,
+        );
         if area.width < min_w || area.height < min_h {
             draw_too_small(f, area.width, area.height, min_w, min_h, &args.theme);
             return;
         }
     }
 
-    let hdr_h  = if show_headers  { 1u16 } else { 0 };
+    let hdr_h = if show_headers { 1u16 } else { 0 };
     let keys_h = if col_keys { 2u16 } else { 0 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(keys_h.min(1)),  // col-key names (0 or 1)
+            Constraint::Length(keys_h.min(1)), // col-key names (0 or 1)
             Constraint::Length(if col_keys { 1 } else { 0 }), // col-key rule (0 or 1)
-            Constraint::Length(hdr_h),           // combined header+stats
-            Constraint::Min(4),                  // graph
-            Constraint::Length(1),               // x-axis time labels
-            Constraint::Length(1),               // range bar
+            Constraint::Length(hdr_h),         // combined header+stats
+            Constraint::Min(4),                // graph
+            Constraint::Length(1),             // x-axis time labels
+            Constraint::Length(1),             // range bar
         ])
         .split(area);
     // chunks: [0]=key_names [1]=key_rule [2]=hdr [3]=graph [4]=x_axis [5]=range_bar
@@ -1206,30 +1881,75 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
     let ip_changes_slot_w = super::ip_changes_slot_width(args.column_vis.resolve, s.ip_changes);
     let avail_w = area.width as usize;
     let content_w = avail_w; // full row width
-    let global_mode: Option<&str> = if mode_label == "icmp" { Some("icmp") } else { None };
+    let global_mode: Option<&str> = if mode_label == "icmp" {
+        Some("icmp")
+    } else {
+        None
+    };
     let show_badge = args.column_vis.mode.unwrap_or(mode_label != "icmp");
     let badge_pad_w = if show_badge { mode_label.len() } else { 0 };
     let badge_w = if show_badge { badge_pad_w + 3 } else { 0 };
-    let name_part_w = if col_widths.name_w > 0 { col_widths.name_w + 2 } else { 0 };
+    let name_part_w = if col_widths.name_w > 0 {
+        col_widths.name_w + 2
+    } else {
+        0
+    };
     let prefix_w_base = 2 + badge_w + name_part_w + col_widths.label + 3 + ip_changes_slot_w;
     let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
-    let show_bar    = args.extra_stats.contains(&ExtraStat::Bar);
+    let show_bar = args.extra_stats.contains(&ExtraStat::Bar);
     let extra = content_w.saturating_sub(prefix_w_base);
-    let super::RowFit { circles_w, bar_w, stats_avail, cw: effective_cw } =
-        super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
+    let super::RowFit {
+        circles_w,
+        bar_w,
+        stats_avail,
+        cw: effective_cw,
+    } = super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
     let (addr_gap, gap) = super::pick_gaps(stats_avail + 3, &effective_cw, show_drp, show_dup);
-    let space_hidden = super::compute_space_hidden(&effective_cw, show_recent, circles_w, stats_avail, gap, show_drp, show_dup);
+    let space_hidden = super::compute_space_hidden(
+        &effective_cw,
+        show_recent,
+        circles_w,
+        stats_avail,
+        gap,
+        show_drp,
+        show_dup,
+    );
 
     if col_keys {
-        let anim_state = if s.scale_anim.is_some() { Some(s) } else { None };
-        let (inline_range_label, inline_range_spans) = if bar_w > 0 { inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme) } else { (String::new(), vec![]) };
-        let pfx = KeysPrefix {
-            lead: 2, probe: badge_w, name: name_part_w, addr: col_widths.label,
-            trailer: addr_gap, resolve: ip_changes_slot_w, status: super::STATUS_BADGE_W,
-            pings_gap: if circles_w > 0 { 1 } else { 0 }, pings: circles_w,
-            inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 }, inline_range_label, inline_range_spans,
+        let anim_state = if s.scale_anim.is_some() {
+            Some(s)
+        } else {
+            None
         };
-        let hdr = build_stats_keys_line(&pfx, &effective_cw, gap, true, show_drp, show_dup, args.ascii, &args.theme);
+        let (inline_range_label, inline_range_spans) = if bar_w > 0 {
+            inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme)
+        } else {
+            (String::new(), vec![])
+        };
+        let pfx = KeysPrefix {
+            lead: 2,
+            probe: badge_w,
+            name: name_part_w,
+            addr: col_widths.label,
+            trailer: addr_gap,
+            resolve: ip_changes_slot_w,
+            status: super::STATUS_BADGE_W,
+            pings_gap: if circles_w > 0 { 1 } else { 0 },
+            pings: circles_w,
+            inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
+            inline_range_label,
+            inline_range_spans,
+        };
+        let hdr = build_stats_keys_line(
+            &pfx,
+            &effective_cw,
+            gap,
+            true,
+            show_drp,
+            show_dup,
+            args.ascii,
+            &args.theme,
+        );
         render_col_key_rule(f, hdr, chunks[0], chunks[1], args.ascii, &args.theme);
     }
 
@@ -1237,17 +1957,36 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
         let hdr_chunk = chunks[2];
         let content_area = hdr_chunk;
         let hdr_avail_w = content_area.width as usize;
-        let mut post_badge = build_current_rtt_spans(s, &effective_cw, args.ascii, &args.theme, args.graph_interval);
+        let mut post_badge = build_current_rtt_spans(
+            s,
+            &effective_cw,
+            args.ascii,
+            &args.theme,
+            args.graph_interval,
+        );
         if circles_w > 0 {
             post_badge.push(Span::raw(" "));
-            post_badge.extend(build_target_sparkline_spans(s, args, circles_w, shared_scale));
+            post_badge.extend(build_target_sparkline_spans(
+                s,
+                args,
+                circles_w,
+                shared_scale,
+            ));
         }
         if bar_w > 0 {
             post_badge.push(Span::raw(" "));
-            post_badge.extend(trim_range_bar(build_range_bar_spans(s, args.ascii, shared_scale, &args.theme, bar_w, show_col_keys)));
+            post_badge.extend(trim_range_bar(build_range_bar_spans(
+                s,
+                args.ascii,
+                shared_scale,
+                &args.theme,
+                bar_w,
+                show_col_keys,
+            )));
         }
         let combined = build_combined_row_line(
-            s, args,
+            s,
+            args,
             mode_label,
             &effective_cw,
             args.theme.hostname,
@@ -1283,13 +2022,13 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
             0 | 7 => 200,
             1 | 6 => 150,
             2 | 5 => 100,
-            _     => 70,
+            _ => 70,
         };
         if s.waiting {
             let text = "awaiting response...";
-            let tw   = text.len() as u16;
-            let ox   = graph_area.x + (graph_area.width.saturating_sub(tw)) / 2;
-            let oy   = graph_area.y + graph_area.height / 2;
+            let tw = text.len() as u16;
+            let ox = graph_area.x + (graph_area.width.saturating_sub(tw)) / 2;
+            let oy = graph_area.y + graph_area.height / 2;
             let wait_rect = Rect::new(ox, oy, tw.min(graph_area.width), 1);
             let wait_line = Line::from(Span::styled(
                 text,
@@ -1309,21 +2048,65 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
     let range_line = build_range_line(s, args.ascii, shared_scale, &args.theme);
     f.render_widget(Paragraph::new(range_line), chunks[5]);
 
-    render_fullscreen_overlays(f, area, std::slice::from_ref(s), args, dialog, frozen, sort_mode, None, false, tick, !log_fmt.is_empty(), space_hidden, show_col_keys, show_headers);
+    render_fullscreen_overlays(
+        f,
+        area,
+        std::slice::from_ref(s),
+        args,
+        dialog,
+        frozen,
+        sort_mode,
+        None,
+        false,
+        tick,
+        !log_fmt.is_empty(),
+        space_hidden,
+        show_col_keys,
+        show_headers,
+    );
 }
 
 #[expect(clippy::too_many_lines)]
-pub fn draw_fullscreen_multi_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx, fs_logo: Option<&crate::ui::logo::LogoAnim>) {
-    let &ViewCtx { args, mode_labels, col_widths, shared_scale, log_fmt, dialog, tick, sort_order, sort_arrows, sort_mode, sort_mode_changed, frozen, show_headers, show_col_keys, .. } = ctx;
+pub fn draw_fullscreen_multi_ui(
+    f: &mut Frame,
+    states: &[TargetState],
+    ctx: &ViewCtx,
+    fs_logo: Option<&crate::ui::logo::LogoAnim>,
+) {
+    let &ViewCtx {
+        args,
+        mode_labels,
+        col_widths,
+        shared_scale,
+        log_fmt,
+        dialog,
+        tick,
+        sort_order,
+        sort_arrows,
+        sort_mode,
+        sort_mode_changed,
+        frozen,
+        show_headers,
+        show_col_keys,
+        ..
+    } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
     let col_keys = super::col_keys_visible("graph", show_col_keys, show_headers);
     let area = f.area();
-    let n    = states.len() as u16;
+    let n = states.len() as u16;
 
     let rows_per_target: u16 = if show_headers { 1 } else { 0 };
 
     {
-        let (min_w, min_h) = super::min_size("graph", states.len(), show_col_keys, show_headers, col_widths, mode_labels, args.column_vis.mode);
+        let (min_w, min_h) = super::min_size(
+            "graph",
+            states.len(),
+            show_col_keys,
+            show_headers,
+            col_widths,
+            mode_labels,
+            args.column_vis.mode,
+        );
         if area.width < min_w || area.height < min_h {
             draw_too_small(f, area.width, area.height, min_w, min_h, &args.theme);
             return;
@@ -1339,10 +2122,12 @@ pub fn draw_fullscreen_multi_ui(f: &mut Frame, states: &[TargetState], ctx: &Vie
     for _ in 0..(n * rows_per_target) {
         constraints.push(Constraint::Length(1));
     }
-    constraints.push(Constraint::Min(4));    // graph
+    constraints.push(Constraint::Min(4)); // graph
     constraints.push(Constraint::Length(1)); // x-axis
     let no_data_row = super::no_data::no_data_row_shown(states, show_headers);
-    if no_data_row { constraints.push(Constraint::Length(1)); } // no-data strip
+    if no_data_row {
+        constraints.push(Constraint::Length(1));
+    } // no-data strip
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1357,88 +2142,160 @@ pub fn draw_fullscreen_multi_ui(f: &mut Frame, states: &[TargetState], ctx: &Vie
     };
     let show_badges = super::mode_badge_visible(args.column_vis.mode, mode_labels);
     let badge_pad_w = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
-    let max_ip_chg  = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
+    let max_ip_chg = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
     let ip_changes_slot_w = super::ip_changes_slot_width(args.column_vis.resolve, max_ip_chg);
     let show_drp = true;
     let show_dup = show_dups_any(states, args);
     let terminal_w = area.width as usize;
-    let name_part_w = if col_widths.name_w > 0 { col_widths.name_w + 2 } else { 0 };
+    let name_part_w = if col_widths.name_w > 0 {
+        col_widths.name_w + 2
+    } else {
+        0
+    };
     // Mirrors build_combined_row_line (see draw_list_ui).
     let badge_w = if show_badges { badge_pad_w + 3 } else { 0 };
     let prefix_w = 2 + badge_w + name_part_w + col_widths.label + ip_changes_slot_w + 3;
     let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
-    let show_bar    = args.extra_stats.contains(&ExtraStat::Bar);
+    let show_bar = args.extra_stats.contains(&ExtraStat::Bar);
     let content_w = terminal_w; // full row width
     let extra = content_w.saturating_sub(prefix_w);
-    let super::RowFit { circles_w, bar_w, stats_avail: stats_budget, cw: effective_cw } =
-        super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
+    let super::RowFit {
+        circles_w,
+        bar_w,
+        stats_avail: stats_budget,
+        cw: effective_cw,
+    } = super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
     let (addr_gap, gap) = super::pick_gaps(stats_budget + 3, &effective_cw, show_drp, show_dup);
-    let space_hidden = super::compute_space_hidden(&effective_cw, show_recent, circles_w, stats_budget, gap, show_drp, show_dup);
+    let space_hidden = super::compute_space_hidden(
+        &effective_cw,
+        show_recent,
+        circles_w,
+        stats_budget,
+        gap,
+        show_drp,
+        show_dup,
+    );
 
     let col_keys_offset = if col_keys { 2usize } else { 0 };
 
     if col_keys {
         let badge_part = if show_badges { badge_pad_w + 3 } else { 0 };
         let anim_state = states.iter().find(|s| s.scale_anim.is_some());
-        let (inline_range_label, inline_range_spans) = if bar_w > 0 { inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme) } else { (String::new(), vec![]) };
-        let pfx = KeysPrefix {
-            lead: 2, probe: badge_part, name: name_part_w, addr: col_widths.label,
-            trailer: addr_gap, resolve: ip_changes_slot_w, status: super::STATUS_BADGE_W,
-            pings_gap: if circles_w > 0 { 1 } else { 0 }, pings: circles_w,
-            inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 }, inline_range_label, inline_range_spans,
+        let (inline_range_label, inline_range_spans) = if bar_w > 0 {
+            inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme)
+        } else {
+            (String::new(), vec![])
         };
-        let hdr = build_stats_keys_line(&pfx, &effective_cw, gap, true, show_drp, show_dup, args.ascii, &args.theme);
+        let pfx = KeysPrefix {
+            lead: 2,
+            probe: badge_part,
+            name: name_part_w,
+            addr: col_widths.label,
+            trailer: addr_gap,
+            resolve: ip_changes_slot_w,
+            status: super::STATUS_BADGE_W,
+            pings_gap: if circles_w > 0 { 1 } else { 0 },
+            pings: circles_w,
+            inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
+            inline_range_label,
+            inline_range_spans,
+        };
+        let hdr = build_stats_keys_line(
+            &pfx,
+            &effective_cw,
+            gap,
+            true,
+            show_drp,
+            show_dup,
+            args.ascii,
+            &args.theme,
+        );
         render_col_key_rule(f, hdr, chunks[0], chunks[1], args.ascii, &args.theme);
     }
 
     // Per-target header + stats rows
     if show_headers {
-    for (display_pos, &slot) in sort_order.iter().enumerate() {
-        if slot >= states.len() { continue; }
-        let state = &states[slot];
-        let (cr, cg, cb) = args.theme.target_color(slot);
-        let color = Color::Rgb(cr, cg, cb);
+        for (display_pos, &slot) in sort_order.iter().enumerate() {
+            if slot >= states.len() {
+                continue;
+            }
+            let state = &states[slot];
+            let (cr, cg, cb) = args.theme.target_color(slot);
+            let color = Color::Rgb(cr, cg, cb);
 
-        let sort_arrow = sort_arrows.get(slot).and_then(|&opt| opt).and_then(|(t, up)| {
-            if t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS { Some(up) } else { None }
-        });
+            let sort_arrow = sort_arrows
+                .get(slot)
+                .and_then(|&opt| opt)
+                .and_then(|(t, up)| {
+                    if t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS {
+                        Some(up)
+                    } else {
+                        None
+                    }
+                });
 
-        let mut post_badge = build_current_rtt_spans(state, &effective_cw, args.ascii, &args.theme, args.graph_interval);
-        if circles_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(build_target_sparkline_spans(state, args, circles_w, shared_scale));
+            let mut post_badge = build_current_rtt_spans(
+                state,
+                &effective_cw,
+                args.ascii,
+                &args.theme,
+                args.graph_interval,
+            );
+            if circles_w > 0 {
+                post_badge.push(Span::raw(" "));
+                post_badge.extend(build_target_sparkline_spans(
+                    state,
+                    args,
+                    circles_w,
+                    shared_scale,
+                ));
+            }
+            if bar_w > 0 {
+                post_badge.push(Span::raw(" "));
+                post_badge.extend(trim_range_bar(build_range_bar_spans(
+                    state,
+                    args.ascii,
+                    shared_scale,
+                    &args.theme,
+                    bar_w,
+                    show_col_keys,
+                )));
+            }
+            let line = build_combined_row_line(
+                state,
+                args,
+                &mode_labels[slot],
+                &effective_cw,
+                color,
+                shared_scale,
+                tick,
+                if display_pos == 0 { log_fmt } else { "" },
+                global_mode,
+                badge_pad_w,
+                ip_changes_slot_w,
+                sort_arrow,
+                show_drp,
+                show_dup,
+                false,
+                post_badge,
+                false,
+                true,
+                gap,
+                addr_gap,
+            );
+            let row_chunk = chunks[col_keys_offset + display_pos];
+            let content_area = row_chunk;
+            let chunk_w = content_area.width as usize;
+            let spans = if n > 1 {
+                super::tag_row_spans(line.spans, slot, args)
+            } else {
+                line.spans
+            };
+            f.render_widget(
+                Paragraph::new(truncate_line(Line::from(spans), chunk_w)),
+                content_area,
+            );
         }
-        if bar_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(trim_range_bar(build_range_bar_spans(state, args.ascii, shared_scale, &args.theme, bar_w, show_col_keys)));
-        }
-        let line = build_combined_row_line(
-            state, args,
-            &mode_labels[slot],
-            &effective_cw,
-            color,
-            shared_scale,
-            tick,
-            if display_pos == 0 { log_fmt } else { "" },
-            global_mode,
-            badge_pad_w,
-            ip_changes_slot_w,
-            sort_arrow,
-            show_drp,
-            show_dup,
-            false,
-            post_badge,
-            false,
-            true,
-            gap,
-            addr_gap,
-        );
-        let row_chunk = chunks[col_keys_offset + display_pos];
-        let content_area = row_chunk;
-        let chunk_w = content_area.width as usize;
-        let spans = if n > 1 { super::tag_row_spans(line.spans, slot, args) } else { line.spans };
-        f.render_widget(Paragraph::new(truncate_line(Line::from(spans), chunk_w)), content_area);
-    }
     } // end show_headers
 
     // Ambient logo - top-right of header area when there are enough rows to fit it
@@ -1450,7 +2307,8 @@ pub fn draw_fullscreen_multi_ui(f: &mut Frame, states: &[TargetState], ctx: &Vie
         if let Some(logo) = fs_logo {
             let logo_x = area.x + area.width - crate::ui::logo::LogoAnim::WIDTH;
             let logo_area = ratatui::layout::Rect::new(
-                logo_x, area.y,
+                logo_x,
+                area.y,
                 crate::ui::logo::LogoAnim::WIDTH,
                 crate::ui::logo::LogoAnim::HEIGHT,
             );
@@ -1458,16 +2316,34 @@ pub fn draw_fullscreen_multi_ui(f: &mut Frame, states: &[TargetState], ctx: &Vie
         }
     }
 
-    let graph_chunk_idx  = col_keys_offset + (n * rows_per_target) as usize;
-    let xaxis_chunk_idx  = graph_chunk_idx + 1;
+    let graph_chunk_idx = col_keys_offset + (n * rows_per_target) as usize;
+    let xaxis_chunk_idx = graph_chunk_idx + 1;
 
     // Graph
     {
-        render_area_graph_multi(f, chunks[graph_chunk_idx], states, args, shared_scale, sort_order, show_headers);
+        render_area_graph_multi(
+            f,
+            chunks[graph_chunk_idx],
+            states,
+            args,
+            shared_scale,
+            sort_order,
+            show_headers,
+        );
         if no_data_row {
             let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("graph", show_headers);
-            let avoid = args.is_window().then(|| window_label_rect(area, states, args, sort_mode, stat_cols_shown));
-            super::no_data::render_no_data_row(f.buffer_mut(), chunks[xaxis_chunk_idx + 1], states, sort_order, args, tick, avoid);
+            let avoid = args
+                .is_window()
+                .then(|| window_label_rect(area, states, args, sort_mode, stat_cols_shown));
+            super::no_data::render_no_data_row(
+                f.buffer_mut(),
+                chunks[xaxis_chunk_idx + 1],
+                states,
+                sort_order,
+                args,
+                tick,
+                avoid,
+            );
         }
 
         // X-axis
@@ -1476,14 +2352,37 @@ pub fn draw_fullscreen_multi_ui(f: &mut Frame, states: &[TargetState], ctx: &Vie
         f.render_widget(Paragraph::new(xaxis_line), chunks[xaxis_chunk_idx]);
     }
 
-    render_fullscreen_overlays(f, area, states, args, dialog, frozen, sort_mode, sort_mode_changed, true, tick, !log_fmt.is_empty(), space_hidden, show_col_keys, show_headers);
+    render_fullscreen_overlays(
+        f,
+        area,
+        states,
+        args,
+        dialog,
+        frozen,
+        sort_mode,
+        sort_mode_changed,
+        true,
+        tick,
+        !log_fmt.is_empty(),
+        space_hidden,
+        show_col_keys,
+        show_headers,
+    );
 }
 
 /// Standalone range bar line (bar + scale) for the fullscreen footer.
-pub fn build_range_line<'a>(s: &TargetState, ascii: bool, shared_scale: f64, theme: &Theme) -> Line<'a> {
+pub fn build_range_line<'a>(
+    s: &TargetState,
+    ascii: bool,
+    shared_scale: f64,
+    theme: &Theme,
+) -> Line<'a> {
     let mut spans = Vec::new();
     spans.push(Span::raw("  "));
-    for span in build_range_bar_spans(s, ascii, shared_scale, theme, 28, false).into_iter().skip(2) {
+    for span in build_range_bar_spans(s, ascii, shared_scale, theme, 28, false)
+        .into_iter()
+        .skip(2)
+    {
         spans.push(span);
     }
     Line::from(spans)
@@ -1495,9 +2394,11 @@ pub fn build_range_line<'a>(s: &TargetState, ascii: bool, shared_scale: f64, the
 pub fn build_xaxis_line<'a>(s: &TargetState, args: &Args, total_width: usize) -> Line<'a> {
     let y_label_w: usize = 9; // must match render_area_graph
     let graph_w = total_width.saturating_sub(y_label_w);
-    if graph_w == 0 { return Line::from(""); }
+    if graph_w == 0 {
+        return Line::from("");
+    }
 
-    let dim   = Style::default().fg(args.theme.c(args.theme.xaxis_dim));
+    let dim = Style::default().fg(args.theme.c(args.theme.xaxis_dim));
     let white = Style::default().fg(args.theme.xaxis_now);
 
     // ms each output column represents - fixed at span/width regardless of
@@ -1506,8 +2407,8 @@ pub fn build_xaxis_line<'a>(s: &TargetState, args: &Args, total_width: usize) ->
 
     // Use the cache's data_end for a stable "now" column that tracks the same
     // fill level as the rendered graph (no recomputation drift).
-    let data_cols  = s.graph_col_cache.borrow().data_end.min(graph_w);
-    let now_col    = data_cols.saturating_sub(1);
+    let data_cols = s.graph_col_cache.borrow().data_end.min(graph_w);
+    let now_col = data_cols.saturating_sub(1);
 
     // Total time the visible data represents
     let total_secs = data_cols as f64 * ms_per_col / 1000.0;
@@ -1526,18 +2427,28 @@ pub fn build_xaxis_line<'a>(s: &TargetState, args: &Args, total_width: usize) ->
     }
 
     // Time markers fanning leftward from now_col
-    let marker_interval_secs: f64 = if total_secs <= 120.0 { 30.0 }
-        else if total_secs <= 600.0  { 60.0 }
-        else if total_secs <= 1800.0 { 300.0 }
-        else if total_secs <= 5400.0 { 600.0 }
-        else if total_secs <= 14_400.0 { 1800.0 }
-        else if total_secs <= 28_800.0 { 3600.0 }
-        else { 10_800.0 };
+    let marker_interval_secs: f64 = if total_secs <= 120.0 {
+        30.0
+    } else if total_secs <= 600.0 {
+        60.0
+    } else if total_secs <= 1800.0 {
+        300.0
+    } else if total_secs <= 5400.0 {
+        600.0
+    } else if total_secs <= 14_400.0 {
+        1800.0
+    } else if total_secs <= 28_800.0 {
+        3600.0
+    } else {
+        10_800.0
+    };
 
     let mut t = marker_interval_secs;
     while t < total_secs - marker_interval_secs * 0.3 {
         let col_offset = (t * 1000.0 / ms_per_col) as usize;
-        if col_offset > now_col { break; }
+        if col_offset > now_col {
+            break;
+        }
         let col = now_col - col_offset;
 
         let label = if t < 60.0 {
@@ -1545,16 +2456,24 @@ pub fn build_xaxis_line<'a>(s: &TargetState, args: &Args, total_width: usize) ->
         } else if t < 3600.0 {
             let m = (t / 60.0) as u64;
             let sec = (t as u64) % 60;
-            if sec == 0 { format!("{}m", m) } else { format!("{}m{}s", m, sec) }
+            if sec == 0 {
+                format!("{}m", m)
+            } else {
+                format!("{}m{}s", m, sec)
+            }
         } else {
             let h = (t / 3600.0) as u64;
             let rem_min = (t as u64 % 3600) / 60;
-            if rem_min == 0 { format!("{}h", h) } else { format!("{}h{}m", h, rem_min) }
+            if rem_min == 0 {
+                format!("{}h", h)
+            } else {
+                format!("{}h{}m", h, rem_min)
+            }
         };
 
-        let half  = label.len() / 2;
+        let half = label.len() / 2;
         let start = col.saturating_sub(half);
-        let end   = (start + label.len()).min(graph_w);
+        let end = (start + label.len()).min(graph_w);
         if end <= graph_w && !occupied[start..end].iter().any(|&c| c) {
             occupied[start..end].fill(true);
             labels.push((start, label, false));
@@ -1606,7 +2525,11 @@ mod xaxis_tests {
             args.span = Some(hours * 3600);
             let s = TargetState::new("127.0.0.1".to_string());
             s.graph_col_cache.borrow_mut().data_end = 71;
-            let text: String = build_xaxis_line(&s, &args, 80).spans.iter().map(|sp| sp.content.to_string()).collect();
+            let text: String = build_xaxis_line(&s, &args, 80)
+                .spans
+                .iter()
+                .map(|sp| sp.content.to_string())
+                .collect();
             let labels: Vec<&str> = text.split_whitespace().collect();
             assert!(labels.len() >= 4, "{hours}h: {text:?}");
             // Labels that touch would merge into one longer word.
@@ -1640,7 +2563,13 @@ mod single_view_layout_tests {
 
         let states = vec![state];
         let col_widths = super::super::compute_col_widths(
-            &states, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval,
+            &states,
+            args.is_window(),
+            &args.extra_stats,
+            &args.hidden_base_stats,
+            args.ipv6,
+            &args.column_vis,
+            args.interval,
         );
         let mode_labels = vec!["tcp".to_string()];
         let sort_order = vec![0usize];
@@ -1648,20 +2577,20 @@ mod single_view_layout_tests {
         let dialog = super::super::DialogMode::None;
 
         let ctx = super::super::ViewCtx {
-            args:              &args,
-            mode_labels:       &mode_labels,
-            col_widths:        &col_widths,
-            shared_scale:      50.0,
-            log_fmt:           "",
-            tick:              0,
-            dialog:            &dialog,
-            sort_order:        &sort_order,
-            sort_arrows:       &sort_arrows,
-            sort_mode:         &args.sort,
+            args: &args,
+            mode_labels: &mode_labels,
+            col_widths: &col_widths,
+            shared_scale: 50.0,
+            log_fmt: "",
+            tick: 0,
+            dialog: &dialog,
+            sort_order: &sort_order,
+            sort_arrows: &sort_arrows,
+            sort_mode: &args.sort,
             sort_mode_changed: None,
-            frozen:            false,
-            show_headers:      false,
-            show_col_keys:     false,
+            frozen: false,
+            show_headers: false,
+            show_col_keys: false,
         };
 
         let backend = TestBackend::new(width, height);
@@ -1697,7 +2626,13 @@ mod single_view_layout_tests {
 
         let states = vec![state];
         let col_widths = super::super::compute_col_widths(
-            &states, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval,
+            &states,
+            args.is_window(),
+            &args.extra_stats,
+            &args.hidden_base_stats,
+            args.ipv6,
+            &args.column_vis,
+            args.interval,
         );
         let mode_labels = vec!["tcp".to_string()];
         let sort_order = vec![0usize];
@@ -1705,20 +2640,20 @@ mod single_view_layout_tests {
         let dialog = super::super::DialogMode::None;
 
         let ctx = super::super::ViewCtx {
-            args:              &args,
-            mode_labels:       &mode_labels,
-            col_widths:        &col_widths,
-            shared_scale:      50.0,
-            log_fmt:           "",
-            tick:              0,
-            dialog:            &dialog,
-            sort_order:        &sort_order,
-            sort_arrows:       &sort_arrows,
-            sort_mode:         &args.sort,
+            args: &args,
+            mode_labels: &mode_labels,
+            col_widths: &col_widths,
+            shared_scale: 50.0,
+            log_fmt: "",
+            tick: 0,
+            dialog: &dialog,
+            sort_order: &sort_order,
+            sort_arrows: &sort_arrows,
+            sort_mode: &args.sort,
             sort_mode_changed: None,
-            frozen:            false,
-            show_headers:      false,
-            show_col_keys:     false,
+            frozen: false,
+            show_headers: false,
+            show_col_keys: false,
         };
 
         let backend = TestBackend::new(width, height);
@@ -1740,14 +2675,20 @@ mod single_view_layout_tests {
     /// drop glyph) and a gap, starting in column 0.
     fn is_history_row(l: &str) -> bool {
         let c: Vec<char> = l.chars().collect();
-        if c.len() <= 6 || c[5] != ' ' { return false; }
+        if c.len() <= 6 || c[5] != ' ' {
+            return false;
+        }
         let label: String = c[..5].iter().collect();
         let t = label.trim();
-        t.parse::<f64>().is_ok() || (t.chars().count() == 1 && !t.chars().any(|ch| ch.is_alphanumeric()))
+        t.parse::<f64>().is_ok()
+            || (t.chars().count() == 1 && !t.chars().any(|ch| ch.is_alphanumeric()))
     }
 
     fn history_row_count(out: &str, width: u16) -> usize {
-        out.lines().filter(|l| is_history_row(l)).count().min(width as usize)
+        out.lines()
+            .filter(|l| is_history_row(l))
+            .count()
+            .min(width as usize)
     }
 
     #[test]
@@ -1761,9 +2702,21 @@ mod single_view_layout_tests {
 
         let out = render_single_state(100, 20, &[], state);
         let non_blank: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-        assert_eq!(non_blank.len(), 1, "only one line should render while waiting for the first reply: {non_blank:?}");
-        assert!(non_blank[0].contains("waiting for reply"), "should say it's waiting for the first reply: {:?}", non_blank[0]);
-        assert!(!non_blank[0].contains("DOWN"), "should not claim DOWN before any probe has timed out: {:?}", non_blank[0]);
+        assert_eq!(
+            non_blank.len(),
+            1,
+            "only one line should render while waiting for the first reply: {non_blank:?}"
+        );
+        assert!(
+            non_blank[0].contains("waiting for reply"),
+            "should say it's waiting for the first reply: {:?}",
+            non_blank[0]
+        );
+        assert!(
+            !non_blank[0].contains("DOWN"),
+            "should not claim DOWN before any probe has timed out: {:?}",
+            non_blank[0]
+        );
     }
 
     #[test]
@@ -1775,9 +2728,21 @@ mod single_view_layout_tests {
 
         let out = render_single_state(100, 20, &[], state);
         let non_blank: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-        assert_eq!(non_blank.len(), 1, "still just one compact line once down, not the full row layout: {non_blank:?}");
-        assert!(non_blank[0].contains("DOWN"), "should show DOWN once a probe has timed out with no reply ever: {:?}", non_blank[0]);
-        assert!(non_blank[0].trim_end().ends_with("unreachable"), "should read as just \"unreachable\": {:?}", non_blank[0]);
+        assert_eq!(
+            non_blank.len(),
+            1,
+            "still just one compact line once down, not the full row layout: {non_blank:?}"
+        );
+        assert!(
+            non_blank[0].contains("DOWN"),
+            "should show DOWN once a probe has timed out with no reply ever: {:?}",
+            non_blank[0]
+        );
+        assert!(
+            non_blank[0].trim_end().ends_with("unreachable"),
+            "should read as just \"unreachable\": {:?}",
+            non_blank[0]
+        );
     }
 
     #[test]
@@ -1790,12 +2755,20 @@ mod single_view_layout_tests {
         let extra = ["--history-rows", "10"];
         let (width, height) = (100u16, 20u16);
         let out = render_single_state(width, height, &extra, state.clone());
-        assert_eq!(history_row_count(&out, width), 1, "1 history row, not the full 10");
+        assert_eq!(
+            history_row_count(&out, width),
+            1,
+            "1 history row, not the full 10"
+        );
 
         state.record_sent(1);
         state.record_result(1, Ok(13.0), 0, false);
         let out2 = render_single_state(width, height, &extra, state);
-        assert_eq!(history_row_count(&out2, width), 2, "a second real sample should grow the block by exactly one row");
+        assert_eq!(
+            history_row_count(&out2, width),
+            2,
+            "a second real sample should grow the block by exactly one row"
+        );
     }
 
     #[test]
@@ -1822,7 +2795,11 @@ mod single_view_layout_tests {
         state.record_sent(31);
         state.record_result(31, Ok(13.0), 0, false);
         let out2 = render_single_state(width, height, &extra, state);
-        assert_eq!(history_row_count(&out2, width), 2, "a second reply since answering should grow the block by exactly one row");
+        assert_eq!(
+            history_row_count(&out2, width),
+            2,
+            "a second reply since answering should grow the block by exactly one row"
+        );
     }
 
     #[test]
@@ -1838,7 +2815,11 @@ mod single_view_layout_tests {
 
         let extra = ["--history-rows", "10"];
         let (width, height) = (100u16, 20u16);
-        let status_row = |out: &str| out.lines().position(|l| l.contains("no loss")).expect("status line present");
+        let status_row = |out: &str| {
+            out.lines()
+                .position(|l| l.contains("no loss"))
+                .expect("status line present")
+        };
 
         let out = render_single_state(width, height, &extra, state.clone());
         let first_row = status_row(&out);
@@ -1846,14 +2827,22 @@ mod single_view_layout_tests {
         state.record_sent(1);
         state.record_result(1, Ok(13.0), 0, false);
         let out2 = render_single_state(width, height, &extra, state.clone());
-        assert_eq!(status_row(&out2), first_row, "status line moved after the second reply: {out2:?}");
+        assert_eq!(
+            status_row(&out2),
+            first_row,
+            "status line moved after the second reply: {out2:?}"
+        );
 
         for seq in 2..8usize {
             state.record_sent(seq);
             state.record_result(seq, Ok(12.0 + seq as f64), 0, false);
         }
         let out3 = render_single_state(width, height, &extra, state);
-        assert_eq!(status_row(&out3), first_row, "status line moved while the history block kept filling in: {out3:?}");
+        assert_eq!(
+            status_row(&out3),
+            first_row,
+            "status line moved while the history block kept filling in: {out3:?}"
+        );
     }
 
     #[test]
@@ -1869,12 +2858,18 @@ mod single_view_layout_tests {
 
         let (width, height) = (100u16, 20u16);
         let out = render_single_state(width, height, &[], state.clone());
-        assert!(!out.contains("avg"), "stats row shouldn't render from a single sample: {out:?}");
+        assert!(
+            !out.contains("avg"),
+            "stats row shouldn't render from a single sample: {out:?}"
+        );
 
         state.record_sent(1);
         state.record_result(1, Ok(13.0), 0, false);
         let out2 = render_single_state(width, height, &[], state);
-        assert!(out2.contains("avg"), "stats row should appear once a second sample lands: {out2:?}");
+        assert!(
+            out2.contains("avg"),
+            "stats row should appear once a second sample lands: {out2:?}"
+        );
     }
 
     #[test]
@@ -1889,8 +2884,16 @@ mod single_view_layout_tests {
         let out = render_single_state(100, 20, &[], state);
         let non_blank: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(non_blank.len(), 1);
-        assert!(non_blank[0].trim_end().ends_with("unreachable"), "should read just \"unreachable\": {:?}", non_blank[0]);
-        assert!(!non_blank[0].contains("last seen"), "never having been up, must not say \"last seen\": {:?}", non_blank[0]);
+        assert!(
+            non_blank[0].trim_end().ends_with("unreachable"),
+            "should read just \"unreachable\": {:?}",
+            non_blank[0]
+        );
+        assert!(
+            !non_blank[0].contains("last seen"),
+            "never having been up, must not say \"last seen\": {:?}",
+            non_blank[0]
+        );
     }
 
     #[test]
@@ -1909,8 +2912,14 @@ mod single_view_layout_tests {
         state.last_up = state.last_up.map(|t| t - Duration::from_secs(30));
 
         let out = render_single_state(100, 20, &[], state);
-        assert!(out.contains("last success 30s ago"), "should say when it last replied once down long enough: {out:?}");
-        assert!(!out.contains("last seen") && !out.contains("last down"), "{out:?}");
+        assert!(
+            out.contains("last success 30s ago"),
+            "should say when it last replied once down long enough: {out:?}"
+        );
+        assert!(
+            !out.contains("last seen") && !out.contains("last down"),
+            "{out:?}"
+        );
     }
 
     #[test]
@@ -1924,8 +2933,14 @@ mod single_view_layout_tests {
 
         let out = render_single_state(100, 20, &[], state);
         // The verdict agrees with the badge at once; only its duration waits to settle.
-        assert!(out.contains("down \u{00b7} "), "a fresh outage reads as a bare \"down\": {out:?}");
-        assert!(out.contains("last success just now"), "a drop that just happened shouldn't get an age yet: {out:?}");
+        assert!(
+            out.contains("down \u{00b7} "),
+            "a fresh outage reads as a bare \"down\": {out:?}"
+        );
+        assert!(
+            out.contains("last success just now"),
+            "a drop that just happened shouldn't get an age yet: {out:?}"
+        );
     }
 
     #[test]
@@ -1938,9 +2953,18 @@ mod single_view_layout_tests {
         state.record_result(1, Err(()), 0, false); // now down
 
         let out = render_single_state(100, 20, &[], state);
-        let status_line = out.lines().find(|l| l.contains("last success")).expect("status line present");
-        assert!(status_line.contains("DOWN"), "should show the \"DOWN\" word, matching the pre-first-reply line: {status_line:?}");
-        assert!(!status_line.contains('\u{00d7}'), "should not also show the compact \u{00d7}\u{00d7} badge: {status_line:?}");
+        let status_line = out
+            .lines()
+            .find(|l| l.contains("last success"))
+            .expect("status line present");
+        assert!(
+            status_line.contains("DOWN"),
+            "should show the \"DOWN\" word, matching the pre-first-reply line: {status_line:?}"
+        );
+        assert!(
+            !status_line.contains('\u{00d7}'),
+            "should not also show the compact \u{00d7}\u{00d7} badge: {status_line:?}"
+        );
     }
 
     #[test]
@@ -1953,7 +2977,10 @@ mod single_view_layout_tests {
         state.record_result(1, Ok(13.0), 0, false);
 
         let out = render_single_state(100, 20, &[], state);
-        assert!(!out.contains("last seen") && !out.contains("last down"), "no down suffix while currently up: {out:?}");
+        assert!(
+            !out.contains("last seen") && !out.contains("last down"),
+            "no down suffix while currently up: {out:?}"
+        );
     }
 
     #[test]
@@ -1968,12 +2995,18 @@ mod single_view_layout_tests {
             state
         };
         let out = render_single_state(120, 20, &["--columns", "default,quality"], jittery());
-        assert!(out.contains("quality jittery"), "labelled word in the stats rows: {out:?}");
+        assert!(
+            out.contains("quality jittery"),
+            "labelled word in the stats rows: {out:?}"
+        );
 
         // Too few replies to judge yet.
         let mut few = TargetState::new("127.0.0.1".to_string());
         few.current_ip = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
-        for seq in 0..3usize { few.record_sent(seq); few.record_result(seq, Ok(10.0), 0, false); }
+        for seq in 0..3usize {
+            few.record_sent(seq);
+            few.record_result(seq, Ok(10.0), 0, false);
+        }
         let out = render_single_state(120, 20, &["--columns", "default,quality"], few);
         assert!(out.contains("quality ~"), "{out:?}");
     }
@@ -1990,16 +3023,30 @@ mod single_view_layout_tests {
         // On by default in the single view (though `status` isn't a default list column),
         // drawn once on the header line.
         let out_default = render_single_state(100, 20, &[], state.clone());
-        assert_eq!(out_default.matches("no loss for").count(), 1, "status text should be on by default, once: {out_default:?}");
+        assert_eq!(
+            out_default.matches("no loss for").count(),
+            1,
+            "status text should be on by default, once: {out_default:?}"
+        );
 
         // Enabling the column explicitly doesn't add a second copy in the stats rows.
         let out_on = render_single_state(100, 20, &["--columns", "default,status"], state.clone());
-        assert_eq!(out_on.matches("no loss for").count(), 1, "status text must not be duplicated into the stats rows: {out_on:?}");
-        assert!(!out_on.contains("status "), "no stats-row \"status\" label: {out_on:?}");
+        assert_eq!(
+            out_on.matches("no loss for").count(),
+            1,
+            "status text must not be duplicated into the stats rows: {out_on:?}"
+        );
+        assert!(
+            !out_on.contains("status "),
+            "no stats-row \"status\" label: {out_on:?}"
+        );
 
         // An explicit --columns without status turns it off.
         let out_off = render_single_state(100, 20, &["--columns", "default"], state);
-        assert!(!out_off.contains("no loss"), "--columns without status should hide the status text: {out_off:?}");
+        assert!(
+            !out_off.contains("no loss"),
+            "--columns without status should hide the status text: {out_off:?}"
+        );
     }
 
     #[test]
@@ -2012,7 +3059,11 @@ mod single_view_layout_tests {
         let lines: Vec<&str> = out.lines().collect();
 
         // First line is now a history row (no separate name/address row above it).
-        assert!(is_history_row(lines[0]), "first line should be a history row: {:?}", lines[0]);
+        assert!(
+            is_history_row(lines[0]),
+            "first line should be a history row: {:?}",
+            lines[0]
+        );
 
         let non_blank: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
         // Bottom three rows are, in order: the combined name/address + status line,
@@ -2020,17 +3071,42 @@ mod single_view_layout_tests {
         // bar/stats/status order so the name/status line follows straight after
         // the history rows).
         let status = non_blank[non_blank.len() - 3];
-        let stats  = non_blank[non_blank.len() - 2];
-        let bar    = non_blank[non_blank.len() - 1];
-        assert!(!status.contains("avg"), "third-to-last line should be the combined name/status line: {:?}", status);
-        assert!(stats.contains("avg"), "second-to-last line should be the stats line: {:?}", stats);
-        assert!(!bar.contains("avg"), "last line should be the recent-trend bar: {:?}", bar);
-        assert!(status.contains("no loss"), "name/status line should be the probe-summary line: {:?}", status);
-        assert!(status.contains("tcp"), "name/status line should also carry the name/address header (mode badge here): {:?}", status);
+        let stats = non_blank[non_blank.len() - 2];
+        let bar = non_blank[non_blank.len() - 1];
+        assert!(
+            !status.contains("avg"),
+            "third-to-last line should be the combined name/status line: {:?}",
+            status
+        );
+        assert!(
+            stats.contains("avg"),
+            "second-to-last line should be the stats line: {:?}",
+            stats
+        );
+        assert!(
+            !bar.contains("avg"),
+            "last line should be the recent-trend bar: {:?}",
+            bar
+        );
+        assert!(
+            status.contains("no loss"),
+            "name/status line should be the probe-summary line: {:?}",
+            status
+        );
+        assert!(
+            status.contains("tcp"),
+            "name/status line should also carry the name/address header (mode badge here): {:?}",
+            status
+        );
         let lead = |s: &str| s.chars().take_while(|c| *c == ' ').count();
         assert_eq!(lead(bar), 2, "recent bar indent: {:?}", bar);
         assert_eq!(lead(stats), 2, "stats line indent: {:?}", stats);
-        assert_eq!(lead(status), 2, "combined name/status line shares the 2-col sort-arrow/indent lead: {:?}", status);
+        assert_eq!(
+            lead(status),
+            2,
+            "combined name/status line shares the 2-col sort-arrow/indent lead: {:?}",
+            status
+        );
     }
 
     #[test]
@@ -2041,28 +3117,48 @@ mod single_view_layout_tests {
         // A stats row is one containing any of the (word-form) stat labels. With
         // `--columns all` there are far more labels than fit on one 60-wide row, so
         // they must be spread across several rows rather than truncated onto one.
-        let labels = ["avg ", "range ", "jitter ", "loss ", "mtr ", "std ", "p01 ", "p10 ", "p50 ", "p95 ", "p99 ", "cv ", "srtt ", "seen ", "lost "];
+        let labels = [
+            "avg ", "range ", "jitter ", "loss ", "mtr ", "std ", "p01 ", "p10 ", "p50 ", "p95 ",
+            "p99 ", "cv ", "srtt ", "seen ", "lost ",
+        ];
         // The header's status text ("ok · no loss for …", "N lost") isn't a stats row.
-        let is_stats_row = |l: &&str| !l.contains("no loss") && labels.iter().any(|lbl| l.contains(lbl));
+        let is_stats_row =
+            |l: &&str| !l.contains("no loss") && labels.iter().any(|lbl| l.contains(lbl));
         let stats_lines: Vec<&str> = lines.iter().copied().filter(is_stats_row).collect();
-        assert!(stats_lines.len() >= 2, "expected the enabled columns to wrap onto 2+ rows: {:?}", lines);
+        assert!(
+            stats_lines.len() >= 2,
+            "expected the enabled columns to wrap onto 2+ rows: {:?}",
+            lines
+        );
 
         // Every enabled stat must actually appear exactly once - none silently dropped.
         for lbl in labels {
             let count = stats_lines.iter().filter(|l| l.contains(lbl)).count();
-            assert_eq!(count, 1, "label {:?} should appear exactly once across the wrapped rows: {:?}", lbl, lines);
+            assert_eq!(
+                count, 1,
+                "label {:?} should appear exactly once across the wrapped rows: {:?}",
+                lbl, lines
+            );
         }
 
         // All wrapped stats rows keep the shared 2-space indent.
         let lead = |s: &str| s.chars().take_while(|c| *c == ' ').count();
         for l in &stats_lines {
-            assert_eq!(lead(l), 2, "wrapped stats row should keep the 2-space indent: {:?}", l);
+            assert_eq!(
+                lead(l),
+                2,
+                "wrapped stats row should keep the 2-space indent: {:?}",
+                l
+            );
         }
 
         // avg (first stat) must appear no later than lost (the last numeric extra stat) in reading order.
-        let avg_idx    = lines.iter().position(|l| l.contains("avg ")).unwrap();
-        let lost_idx   = lines.iter().position(|l| l.contains("lost ")).unwrap();
-        assert!(avg_idx <= lost_idx, "stats should stay in display order across wrapped rows");
+        let avg_idx = lines.iter().position(|l| l.contains("avg ")).unwrap();
+        let lost_idx = lines.iter().position(|l| l.contains("lost ")).unwrap();
+        assert!(
+            avg_idx <= lost_idx,
+            "stats should stay in display order across wrapped rows"
+        );
     }
 
     #[test]
@@ -2076,7 +3172,14 @@ mod single_view_layout_tests {
         // uses to know when to stop growing `--history-rows` further.
         let (width, height) = (100u16, 20u16);
 
-        let mut args = Args::parse_from(vec!["vlat", "127.0.0.1", "-v", "single", "--history-rows", "999"]);
+        let mut args = Args::parse_from(vec![
+            "vlat",
+            "127.0.0.1",
+            "-v",
+            "single",
+            "--history-rows",
+            "999",
+        ]);
         args.theme = args.theme_name.to_theme();
         let (stats, vis) = crate::cli::resolve_columns(&args.extra_stats).unwrap();
         args.extra_stats = stats;
@@ -2088,36 +3191,77 @@ mod single_view_layout_tests {
         }
         let states = vec![state];
         let col_widths = super::super::compute_col_widths(
-            &states, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval,
+            &states,
+            args.is_window(),
+            &args.extra_stats,
+            &args.hidden_base_stats,
+            args.ipv6,
+            &args.column_vis,
+            args.interval,
         );
-        let area = Rect { x: 0, y: 0, width, height };
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
         let avail = single_history_avail(area, &states, &args, &col_widths);
-        assert!(avail > 0 && (avail as u16) < height, "avail should be well within the terminal height: {avail}");
+        assert!(
+            avail > 0 && (avail as u16) < height,
+            "avail should be well within the terminal height: {avail}"
+        );
 
         let mode_labels = vec!["tcp".to_string()];
         let sort_order = vec![0usize];
         let sort_arrows: Vec<Option<(Instant, bool)>> = vec![None];
         let dialog = super::super::DialogMode::None;
         let ctx = super::super::ViewCtx {
-            args: &args, mode_labels: &mode_labels, col_widths: &col_widths, shared_scale: 50.0,
-            log_fmt: "", tick: 0, dialog: &dialog, sort_order: &sort_order, sort_arrows: &sort_arrows,
-            sort_mode: &args.sort, sort_mode_changed: None, frozen: false, show_headers: false, show_col_keys: false,
+            args: &args,
+            mode_labels: &mode_labels,
+            col_widths: &col_widths,
+            shared_scale: 50.0,
+            log_fmt: "",
+            tick: 0,
+            dialog: &dialog,
+            sort_order: &sort_order,
+            sort_arrows: &sort_arrows,
+            sort_mode: &args.sort,
+            sort_mode_changed: None,
+            frozen: false,
+            show_headers: false,
+            show_col_keys: false,
         };
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| draw_single_ui(f, &states, &ctx)).unwrap();
         let buf = terminal.backend().buffer().clone();
         let rendered_history_rows = (0..buf.area.height)
-            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
             .filter(|l| is_history_row(l))
             .count();
 
-        assert_eq!(rendered_history_rows, avail, "avail should equal what actually rendered");
+        assert_eq!(
+            rendered_history_rows, avail,
+            "avail should equal what actually rendered"
+        );
 
         // Growing the terminal grows the reported max in lock-step.
-        let taller = Rect { x: 0, y: 0, width, height: height + 5 };
+        let taller = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height: height + 5,
+        };
         let avail_taller = single_history_avail(taller, &states, &args, &col_widths);
-        assert_eq!(avail_taller, avail + 5, "avail should grow with the available terminal rows");
+        assert_eq!(
+            avail_taller,
+            avail + 5,
+            "avail should grow with the available terminal rows"
+        );
     }
 }
 
@@ -2150,23 +3294,71 @@ mod window_label_tests {
     fn a_window_says_how_much_it_holds_until_full() {
         let now = Instant::now() + Duration::from_secs(10_000);
         let a = args(&["-w", "1h", "--columns", "recent,bar"]); // no text columns
-        assert_eq!(window_label_text(&fed(12 * 60 + 30, 3_600, now), &a, now, true), "1h window (12m so far)");
-        assert_eq!(window_label_text(&fed(40, 3_600, now), &a, now, true), "1h window (39s so far)");
-        assert_eq!(window_label_text(&fed(3_600, 3_600, now), &a, now, true), "1h window");
+        assert_eq!(
+            window_label_text(&fed(12 * 60 + 30, 3_600, now), &a, now, true),
+            "1h window (12m so far)"
+        );
+        assert_eq!(
+            window_label_text(&fed(40, 3_600, now), &a, now, true),
+            "1h window (39s so far)"
+        );
+        assert_eq!(
+            window_label_text(&fed(3_600, 3_600, now), &a, now, true),
+            "1h window"
+        );
         let q = args(&["-w", "1h", "--columns", "default,quality"]);
-        assert_eq!(window_label_text(&fed(3_600, 3_600, now), &q, now, true), "1h window \u{00b7} quality 5m");
+        assert_eq!(
+            window_label_text(&fed(3_600, 3_600, now), &q, now, true),
+            "1h window \u{00b7} quality 5m"
+        );
         let short = args(&["-w", "2m", "--columns", "default,quality"]);
-        assert_eq!(window_label_text(&fed(120, 120, now), &short, now, true), "2m window", "a short window is the span");
+        assert_eq!(
+            window_label_text(&fed(120, 120, now), &short, now, true),
+            "2m window",
+            "a short window is the span"
+        );
     }
 
     #[test]
     fn lifetime_names_the_span_of_the_text_columns_when_shown() {
         let now = Instant::now();
-        assert_eq!(window_label_text(&[], &args(&["-w", "0", "--columns", "recent,bar"]), now, true), "lifetime");
-        assert_eq!(window_label_text(&[], &args(&["-w", "0"]), now, true), "lifetime \u{00b7} quality 5m", "quality is in the default set");
-        assert_eq!(window_label_text(&[], &args(&["-w", "0", "--columns", "default,quality"]), now, true), "lifetime \u{00b7} quality 5m");
-        assert_eq!(window_label_text(&[], &args(&["-w", "0", "--columns", "status,quality", "--ascii"]), now, true), "lifetime - status/quality 5m");
-        assert_eq!(window_label_text(&[], &args(&["-w", "0"]), now, false), "lifetime", "no span note while the stat columns are hidden");
+        assert_eq!(
+            window_label_text(
+                &[],
+                &args(&["-w", "0", "--columns", "recent,bar"]),
+                now,
+                true
+            ),
+            "lifetime"
+        );
+        assert_eq!(
+            window_label_text(&[], &args(&["-w", "0"]), now, true),
+            "lifetime \u{00b7} quality 5m",
+            "quality is in the default set"
+        );
+        assert_eq!(
+            window_label_text(
+                &[],
+                &args(&["-w", "0", "--columns", "default,quality"]),
+                now,
+                true
+            ),
+            "lifetime \u{00b7} quality 5m"
+        );
+        assert_eq!(
+            window_label_text(
+                &[],
+                &args(&["-w", "0", "--columns", "status,quality", "--ascii"]),
+                now,
+                true
+            ),
+            "lifetime - status/quality 5m"
+        );
+        assert_eq!(
+            window_label_text(&[], &args(&["-w", "0"]), now, false),
+            "lifetime",
+            "no span note while the stat columns are hidden"
+        );
     }
 }
 
@@ -2195,7 +3387,16 @@ mod row_fit_tests {
             for seq in 0..60usize {
                 s.record_sent(seq);
                 let drop = i == 2 && seq % 13 == 5;
-                s.record_result(seq, if drop { Err(()) } else { Ok(9.0 + i as f64 * 7.3 + (seq % 7) as f64 * 1.7) }, 3600, false);
+                s.record_result(
+                    seq,
+                    if drop {
+                        Err(())
+                    } else {
+                        Ok(9.0 + i as f64 * 7.3 + (seq % 7) as f64 * 1.7)
+                    },
+                    3600,
+                    false,
+                );
             }
             states.push(s);
         }
@@ -2205,21 +3406,44 @@ mod row_fit_tests {
     /// Renders the list view with column keys and returns its text lines.
     fn render_list(width: u16, cols: &[&str]) -> Vec<String> {
         let (args, states) = setup(cols);
-        let col_widths = super::super::compute_col_widths(&states, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval);
+        let col_widths = super::super::compute_col_widths(
+            &states,
+            args.is_window(),
+            &args.extra_stats,
+            &args.hidden_base_stats,
+            args.ipv6,
+            &args.column_vis,
+            args.interval,
+        );
         let mode_labels = vec!["icmp".to_string(); HOSTS.len()];
         let sort_order: Vec<usize> = (0..HOSTS.len()).collect();
         let sort_arrows: Vec<Option<(Instant, bool)>> = vec![None; HOSTS.len()];
         let dialog = super::super::DialogMode::None;
         let ctx = super::super::ViewCtx {
-            args: &args, mode_labels: &mode_labels, col_widths: &col_widths, shared_scale: 50.0,
-            log_fmt: "", tick: 0, dialog: &dialog, sort_order: &sort_order, sort_arrows: &sort_arrows,
-            sort_mode: &args.sort, sort_mode_changed: None, frozen: false, show_headers: true, show_col_keys: true,
+            args: &args,
+            mode_labels: &mode_labels,
+            col_widths: &col_widths,
+            shared_scale: 50.0,
+            log_fmt: "",
+            tick: 0,
+            dialog: &dialog,
+            sort_order: &sort_order,
+            sort_arrows: &sort_arrows,
+            sort_mode: &args.sort,
+            sort_mode_changed: None,
+            frozen: false,
+            show_headers: true,
+            show_col_keys: true,
         };
         let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
         terminal.draw(|f| draw_list_ui(f, &states, &ctx)).unwrap();
         let buf = terminal.backend().buffer().clone();
         (0..buf.area.height)
-            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
             .collect()
     }
 
@@ -2229,9 +3453,16 @@ mod row_fit_tests {
             let lines = render_list(w, &[]);
             let header = &lines[0];
             let shows_quality = header.contains("quality");
-            assert!(shows_quality || !header.contains(" qu"), "w={w}: clipped quality key: {header}");
+            assert!(
+                shows_quality || !header.contains(" qu"),
+                "w={w}: clipped quality key: {header}"
+            );
             for row in &lines[2..6] {
-                assert_eq!(shows_quality, row.contains("good"), "w={w}: quality cell clipped or orphaned: {row}");
+                assert_eq!(
+                    shows_quality,
+                    row.contains("good"),
+                    "w={w}: quality cell clipped or orphaned: {row}"
+                );
             }
         }
     }
@@ -2242,7 +3473,11 @@ mod row_fit_tests {
         // spare, and the range bar / sparkline can give those few up.
         for w in [82u16, 88, 94, 100, 106, 112] {
             let lines = render_list(w, &[]);
-            assert!(lines[2].contains("  \u{2248}") && lines[2].contains("  \u{21d5}"), "w={w}: gaps not widened: {}", lines[2]);
+            assert!(
+                lines[2].contains("  \u{2248}") && lines[2].contains("  \u{21d5}"),
+                "w={w}: gaps not widened: {}",
+                lines[2]
+            );
         }
     }
 
@@ -2260,8 +3495,13 @@ mod row_fit_tests {
             if let (true, Some(h), Some(r)) = (wide_gaps, col(hdr, "loss"), col(row, "\u{21e3}")) {
                 assert_eq!(h, r, "w={w}: loss label misaligned\n{hdr}\n{row}");
             }
-            if hdr.contains("qualit") { assert!(hdr.contains("quality"), "w={w}: clipped: {hdr}"); }
-            assert!(hdr.trim_end().chars().count() <= w as usize, "w={w}: header ran off screen: {hdr}");
+            if hdr.contains("qualit") {
+                assert!(hdr.contains("quality"), "w={w}: clipped: {hdr}");
+            }
+            assert!(
+                hdr.trim_end().chars().count() <= w as usize,
+                "w={w}: header ran off screen: {hdr}"
+            );
         }
     }
 
@@ -2269,13 +3509,25 @@ mod row_fit_tests {
     fn a_narrower_later_extra_fills_space_the_earlier_one_cannot() {
         // At 79 cols quality (earlier, wider) doesn't fit but p95 does.
         let lines = render_list(79, &[]);
-        assert!(!lines[0].contains("quality") && lines[0].contains("p95"), "{}", lines[0]);
+        assert!(
+            !lines[0].contains("quality") && lines[0].contains("p95"),
+            "{}",
+            lines[0]
+        );
     }
 
     #[test]
     fn quality_survives_longer_than_p95() {
         let (args, states) = setup(&[]);
-        let cw = super::super::compute_col_widths(&states, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval);
+        let cw = super::super::compute_col_widths(
+            &states,
+            args.is_window(),
+            &args.extra_stats,
+            &args.hidden_base_stats,
+            args.ipv6,
+            &args.column_vis,
+            args.interval,
+        );
         let full = cw.stats_width(true, false);
         let p95_w = 1 + 1 + cw.p95.as_ref().unwrap().active_w();
         // Room for everything except p95: quality stays, p95 goes.
@@ -2288,17 +3540,41 @@ mod row_fit_tests {
         // At 100 cols the default set leaves room for a sparkline; adding `lost`
         // used to crowd it out entirely - now `lost` is dropped instead.
         let lines = render_list(100, &["--columns", "default,lost"]);
-        assert!(lines[0].contains("recent"), "sparkline missing: {}", lines[0]);
-        assert!(!lines[0].contains("lost"), "lost should have given way: {}", lines[0]);
+        assert!(
+            lines[0].contains("recent"),
+            "sparkline missing: {}",
+            lines[0]
+        );
+        assert!(
+            !lines[0].contains("lost"),
+            "lost should have given way: {}",
+            lines[0]
+        );
     }
 
     #[test]
     fn dropped_extras_are_reported_as_space_hidden() {
         let (args, states) = setup(&[]);
-        let cw = super::super::compute_col_widths(&states, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval);
+        let cw = super::super::compute_col_widths(
+            &states,
+            args.is_window(),
+            &args.extra_stats,
+            &args.hidden_base_stats,
+            args.ipv6,
+            &args.column_vis,
+            args.interval,
+        );
         let fit = super::super::fit_row(&cw, 40, true, true, true, false);
         assert!(fit.cw.quality.is_none() && fit.cw.space_dropped.contains(&ExtraStat::Quality));
-        let mask = super::super::compute_space_hidden(&fit.cw, true, fit.circles_w, fit.stats_avail, 1, true, false);
+        let mask = super::super::compute_space_hidden(
+            &fit.cw,
+            true,
+            fit.circles_w,
+            fit.stats_avail,
+            1,
+            true,
+            false,
+        );
         assert!(mask & (1 << 23) != 0, "quality not flagged as space-hidden");
     }
 
@@ -2321,7 +3597,12 @@ mod target_key_tests {
     const HOSTS: [&str; 3] = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
 
     /// Renders the multi-target graph view with the given display order and returns its text lines.
-    fn render_graph(show_headers: bool, show_col_keys: bool, sort_order: &[usize], sort_arrows: &[Option<(Instant, bool)>]) -> Vec<String> {
+    fn render_graph(
+        show_headers: bool,
+        show_col_keys: bool,
+        sort_order: &[usize],
+        sort_arrows: &[Option<(Instant, bool)>],
+    ) -> Vec<String> {
         let mut argv = vec!["vlat"];
         argv.extend_from_slice(&HOSTS);
         let mut args = Args::parse_from(argv);
@@ -2329,28 +3610,57 @@ mod target_key_tests {
         let (stats, vis) = crate::cli::resolve_columns(&args.extra_stats).unwrap();
         args.extra_stats = stats;
         args.column_vis = vis;
-        let states: Vec<TargetState> = HOSTS.iter().enumerate().map(|(i, h)| {
-            let mut s = TargetState::new(h.to_string());
-            s.current_ip = h.parse().ok();
-            for seq in 0..60usize {
-                s.record_sent(seq);
-                s.record_result(seq, Ok(10.0 + i as f64 * 5.0), 3600, false);
-            }
-            s
-        }).collect();
-        let col_widths = super::super::compute_col_widths(&states, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval);
+        let states: Vec<TargetState> = HOSTS
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let mut s = TargetState::new(h.to_string());
+                s.current_ip = h.parse().ok();
+                for seq in 0..60usize {
+                    s.record_sent(seq);
+                    s.record_result(seq, Ok(10.0 + i as f64 * 5.0), 3600, false);
+                }
+                s
+            })
+            .collect();
+        let col_widths = super::super::compute_col_widths(
+            &states,
+            args.is_window(),
+            &args.extra_stats,
+            &args.hidden_base_stats,
+            args.ipv6,
+            &args.column_vis,
+            args.interval,
+        );
         let mode_labels = vec!["icmp".to_string(); HOSTS.len()];
         let dialog = super::super::DialogMode::None;
         let ctx = super::super::ViewCtx {
-            args: &args, mode_labels: &mode_labels, col_widths: &col_widths, shared_scale: 50.0,
-            log_fmt: "", tick: 0, dialog: &dialog, sort_order, sort_arrows,
-            sort_mode: &args.sort, sort_mode_changed: None, frozen: false, show_headers, show_col_keys,
+            args: &args,
+            mode_labels: &mode_labels,
+            col_widths: &col_widths,
+            shared_scale: 50.0,
+            log_fmt: "",
+            tick: 0,
+            dialog: &dialog,
+            sort_order,
+            sort_arrows,
+            sort_mode: &args.sort,
+            sort_mode_changed: None,
+            frozen: false,
+            show_headers,
+            show_col_keys,
         };
         let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
-        terminal.draw(|f| draw_fullscreen_multi_ui(f, &states, &ctx, None)).unwrap();
+        terminal
+            .draw(|f| draw_fullscreen_multi_ui(f, &states, &ctx, None))
+            .unwrap();
         let buf = terminal.backend().buffer().clone();
         (0..buf.area.height)
-            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
             .collect()
     }
 
@@ -2362,7 +3672,10 @@ mod target_key_tests {
         assert!(lines[1].starts_with("A 1.1.1.1"), "{:?}", lines[1]);
         assert!(lines[2].starts_with("B 8.8.8.8"), "{:?}", lines[2]);
         let last = lines.last().unwrap();
-        assert!(!last.contains("9.9.9.9") && !last.contains("1.1.1.1"), "no key row while target rows are shown: {lines:#?}");
+        assert!(
+            !last.contains("9.9.9.9") && !last.contains("1.1.1.1"),
+            "no key row while target rows are shown: {lines:#?}"
+        );
     }
 
     #[test]
@@ -2377,8 +3690,14 @@ mod target_key_tests {
     fn hidden_target_rows_take_the_key_row_and_column_keys_with_them() {
         let lines = render_graph(false, true, &[2, 0, 1], &[None, None, None]);
         let text = lines.join("\n");
-        assert!(!text.contains("9.9.9.9") && !text.contains("1.1.1.1"), "no key row while target rows are hidden: {lines:#?}");
-        assert!(!text.contains("addr") && !text.contains("rtt"), "no column keys while target rows are hidden: {lines:#?}");
+        assert!(
+            !text.contains("9.9.9.9") && !text.contains("1.1.1.1"),
+            "no key row while target rows are hidden: {lines:#?}"
+        );
+        assert!(
+            !text.contains("addr") && !text.contains("rtt"),
+            "no column keys while target rows are hidden: {lines:#?}"
+        );
     }
 
     #[test]
@@ -2388,4 +3707,3 @@ mod target_key_tests {
         assert!(lines[2].starts_with("A 1.1.1.1"), "{lines:#?}");
     }
 }
-

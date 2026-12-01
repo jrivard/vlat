@@ -34,36 +34,46 @@ use crate::time::Instant;
 #[derive(Debug, Default)]
 pub struct ScaleController {
     /// Scale on screen: the target of any in-flight animation. 0 = no frame yet.
-    drawn:          f64,
+    drawn: f64,
     /// Some target has replied, so the scale is no longer a placeholder.
-    has_data:       bool,
+    has_data: bool,
     /// The current view always auto-scales, ignoring a fixed scale.
-    auto_only:      bool,
+    auto_only: bool,
     /// Next update jumps straight to the data scale with no animation.
-    jump_next:      bool,
+    jump_next: bool,
     /// The user picked a new scale: the next transition skips the decrease hold.
-    user_changed:   bool,
+    user_changed: bool,
     /// When the data scale first dropped below the drawn scale (hold clock).
     decrease_since: Option<Instant>,
 }
 
 impl ScaleController {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// The drawn scale, or `fallback` before the first frame has settled one.
     pub fn current_or(&self, fallback: impl FnOnce() -> f64) -> f64 {
-        if self.drawn > 0.0 { self.drawn } else { fallback() }
+        if self.drawn > 0.0 {
+            self.drawn
+        } else {
+            fallback()
+        }
     }
 
     /// Make the next update jump to the data scale without animating (used when
     /// the stats window changes; callers clear every state's animation).
-    pub fn jump_next(&mut self) { self.jump_next = true; }
+    pub fn jump_next(&mut self) {
+        self.jump_next = true;
+    }
 
     /// Call on live frames once any target has replied, before `update`. The
     /// first call, if the scale is `auto`, makes that update jump to the data
     /// scale, ending any animation still running on the placeholder.
     pub fn data_arrived(&mut self, states: &mut [TargetState], auto: bool) {
-        if self.has_data { return; }
+        if self.has_data {
+            return;
+        }
         self.has_data = true;
         if auto {
             clear_anims(states);
@@ -84,14 +94,16 @@ impl ScaleController {
     /// Switch to `scale` right now, with no animation. Works while frozen too
     /// (callers `clear_anims` on every set of states that can be drawn).
     pub fn jump_to(&mut self, scale: f64) {
-        self.drawn          = scale;
-        self.user_changed   = false;
+        self.drawn = scale;
+        self.user_changed = false;
         self.decrease_since = None;
     }
 
     /// The user changed the configured scale: animate to it without the hold.
     /// Like any change it still waits for an in-flight animation to finish.
-    pub fn user_changed(&mut self) { self.user_changed = true; }
+    pub fn user_changed(&mut self) {
+        self.user_changed = true;
+    }
 
     /// Advance the schedule for one live frame and return the scale to draw.
     /// `data_scale` is what the current data needs; starting a transition arms
@@ -125,7 +137,7 @@ impl ScaleController {
             };
             if target != self.drawn {
                 start_anim(states, self.drawn, target, now);
-                self.drawn          = target;
+                self.drawn = target;
                 self.decrease_since = None;
             }
         }
@@ -137,15 +149,19 @@ impl ScaleController {
 /// Highest windowed p95 of the targets that have ever replied, or `f64::MIN`
 /// if none has. Failed probes alone don't count: they say nothing about scale.
 pub fn global_p95(states: &[TargetState]) -> f64 {
-    states.iter().filter(|s| s.lifetime_max != f64::MIN)
-        .map(|s| s.win_p95()).fold(f64::MIN, f64::max)
+    states
+        .iter()
+        .filter(|s| s.lifetime_max != f64::MIN)
+        .map(|s| s.win_p95())
+        .fold(f64::MIN, f64::max)
 }
 
 /// True while a scale animation is on screen: the scale lock.
 pub fn anim_running(states: &[TargetState], now: Instant) -> bool {
     let duration = Duration::from_secs_f64(GRAPH_ANIM_SECS);
     states.iter().any(|s| {
-        s.graph_anim_start.is_some_and(|t| now.saturating_duration_since(t) < duration)
+        s.graph_anim_start
+            .is_some_and(|t| now.saturating_duration_since(t) < duration)
     })
 }
 
@@ -158,9 +174,9 @@ pub fn start_anim(states: &mut [TargetState], from: f64, to: f64, now: Instant) 
     for s in states.iter_mut() {
         // Graph family (area graphs, sparklines, ekg): set on waiting targets too,
         // so their axes animate along with everyone else's.
-        s.scale_anim_old   = from;
-        s.scale_anim_new   = to;
-        s.scale_anim_up    = to > from;
+        s.scale_anim_old = from;
+        s.scale_anim_new = to;
+        s.scale_anim_up = to > from;
         s.graph_anim_start = Some(now);
 
         if !s.waiting {
@@ -172,9 +188,9 @@ pub fn start_anim(states: &mut [TargetState], from: f64, to: f64, now: Instant) 
                 }
                 _ => from,
             };
-            s.bar_anim_old   = bar_from;
-            s.bar_anim_up    = to > bar_from;
-            s.scale_anim     = Some(8);
+            s.bar_anim_old = bar_from;
+            s.bar_anim_up = to > bar_from;
+            s.scale_anim = Some(8);
             s.bar_anim_start = Some(now);
         }
     }
@@ -183,8 +199,8 @@ pub fn start_anim(states: &mut [TargetState], from: f64, to: f64, now: Instant) 
 /// Stop every scale animation, finished or not.
 pub fn clear_anims(states: &mut [TargetState]) {
     for s in states.iter_mut() {
-        s.scale_anim       = None;
-        s.bar_anim_start   = None;
+        s.scale_anim = None;
+        s.bar_anim_start = None;
         s.graph_anim_start = None;
     }
 }
@@ -193,7 +209,9 @@ pub fn clear_anims(states: &mut [TargetState]) {
 pub fn expire_graph_anims(states: &mut [TargetState], now: Instant) {
     let duration = Duration::from_secs_f64(GRAPH_ANIM_SECS);
     for s in states.iter_mut() {
-        if s.graph_anim_start.is_some_and(|t| now.saturating_duration_since(t) >= duration) {
+        if s.graph_anim_start
+            .is_some_and(|t| now.saturating_duration_since(t) >= duration)
+        {
             s.graph_anim_start = None;
         }
     }
@@ -209,7 +227,9 @@ mod tests {
         s
     }
 
-    fn secs(s: f64) -> Duration { Duration::from_secs_f64(s) }
+    fn secs(s: f64) -> Duration {
+        Duration::from_secs_f64(s)
+    }
 
     /// A controller that has already settled on `scale` (first frame drawn).
     fn settled(states: &mut [TargetState], scale: f64, now: Instant) -> ScaleController {
@@ -242,9 +262,16 @@ mod tests {
         start_anim(&mut states, 500.0, 200.0, t0 + secs(BAR_ANIM_SECS / 2.0));
         let s = &states[0];
         // Graph: a fresh A→B from exactly what was on screen (the old target).
-        assert_eq!((s.scale_anim_old, s.scale_anim_new, s.scale_anim_up), (500.0, 200.0, false));
+        assert_eq!(
+            (s.scale_anim_old, s.scale_anim_new, s.scale_anim_up),
+            (500.0, 200.0, false)
+        );
         // Bar: continues from where its sweep had reached (300), no jump.
-        assert!((s.bar_anim_old - 300.0).abs() < 1e-9, "bar_anim_old = {}", s.bar_anim_old);
+        assert!(
+            (s.bar_anim_old - 300.0).abs() < 1e-9,
+            "bar_anim_old = {}",
+            s.bar_anim_old
+        );
         assert!(!s.bar_anim_up);
     }
 
@@ -292,7 +319,11 @@ mod tests {
             c.data_arrived(&mut states, true);
             assert_eq!(c.update(&mut states, first, t0), first);
             let s = &states[0];
-            assert!(s.graph_anim_start.is_none() && s.bar_anim_start.is_none() && s.scale_anim.is_none());
+            assert!(
+                s.graph_anim_start.is_none()
+                    && s.bar_anim_start.is_none()
+                    && s.scale_anim.is_none()
+            );
             // Only the first reply jumps; later changes animate.
             c.data_arrived(&mut states, true);
             assert_eq!(c.update(&mut states, 500.0, t0), 500.0);
@@ -330,7 +361,10 @@ mod tests {
         let mut states = vec![target()];
         let mut c = settled(&mut states, 100.0, t0);
         assert_eq!(c.update(&mut states, 300.0, t0), 300.0);
-        assert_eq!((states[0].scale_anim_old, states[0].scale_anim_new), (100.0, 300.0));
+        assert_eq!(
+            (states[0].scale_anim_old, states[0].scale_anim_new),
+            (100.0, 300.0)
+        );
         assert_eq!(states[0].graph_anim_start, Some(t0));
     }
 
@@ -343,12 +377,22 @@ mod tests {
         // Mid-animation the data needs more: the scale stays locked at 300.
         let mid = t0 + secs(GRAPH_ANIM_SECS / 2.0);
         assert_eq!(c.update(&mut states, 500.0, mid), 300.0);
-        assert_eq!((states[0].scale_anim_old, states[0].scale_anim_new), (100.0, 300.0));
-        assert_eq!(states[0].graph_anim_start, Some(t0), "in-flight animation untouched");
+        assert_eq!(
+            (states[0].scale_anim_old, states[0].scale_anim_new),
+            (100.0, 300.0)
+        );
+        assert_eq!(
+            states[0].graph_anim_start,
+            Some(t0),
+            "in-flight animation untouched"
+        );
         // Once it ends, a fresh 300 → 500 animation starts.
         let done = t0 + secs(GRAPH_ANIM_SECS);
         assert_eq!(c.update(&mut states, 500.0, done), 500.0);
-        assert_eq!((states[0].scale_anim_old, states[0].scale_anim_new), (300.0, 500.0));
+        assert_eq!(
+            (states[0].scale_anim_old, states[0].scale_anim_new),
+            (300.0, 500.0)
+        );
         assert_eq!(states[0].graph_anim_start, Some(done));
     }
 
@@ -358,11 +402,24 @@ mod tests {
         let mut states = vec![target()];
         let mut c = settled(&mut states, 300.0, t0);
         assert_eq!(c.update(&mut states, 100.0, t0), 300.0);
-        assert_eq!(c.update(&mut states, 100.0, t0 + secs(SCALE_DECREASE_HOLD_SECS - 1.0)), 300.0);
-        assert!(states[0].graph_anim_start.is_none(), "nothing animates during the hold");
+        assert_eq!(
+            c.update(
+                &mut states,
+                100.0,
+                t0 + secs(SCALE_DECREASE_HOLD_SECS - 1.0)
+            ),
+            300.0
+        );
+        assert!(
+            states[0].graph_anim_start.is_none(),
+            "nothing animates during the hold"
+        );
         let done = t0 + secs(SCALE_DECREASE_HOLD_SECS);
         assert_eq!(c.update(&mut states, 100.0, done), 100.0);
-        assert_eq!((states[0].scale_anim_old, states[0].scale_anim_new), (300.0, 100.0));
+        assert_eq!(
+            (states[0].scale_anim_old, states[0].scale_anim_new),
+            (300.0, 100.0)
+        );
     }
 
     #[test]
@@ -374,8 +431,18 @@ mod tests {
         c.update(&mut states, 300.0, t0 + secs(20.0)); // back up: hold resets
         let t1 = t0 + secs(21.0);
         c.update(&mut states, 100.0, t1);
-        assert_eq!(c.update(&mut states, 100.0, t0 + secs(SCALE_DECREASE_HOLD_SECS + 1.0)), 300.0);
-        assert_eq!(c.update(&mut states, 100.0, t1 + secs(SCALE_DECREASE_HOLD_SECS)), 100.0);
+        assert_eq!(
+            c.update(
+                &mut states,
+                100.0,
+                t0 + secs(SCALE_DECREASE_HOLD_SECS + 1.0)
+            ),
+            300.0
+        );
+        assert_eq!(
+            c.update(&mut states, 100.0, t1 + secs(SCALE_DECREASE_HOLD_SECS)),
+            100.0
+        );
     }
 
     #[test]
@@ -386,10 +453,21 @@ mod tests {
         c.update(&mut states, 300.0, t0); // animation in flight
         c.user_changed();
         let mid = t0 + secs(GRAPH_ANIM_SECS / 2.0);
-        assert_eq!(c.update(&mut states, 50.0, mid), 300.0, "queued behind the animation");
+        assert_eq!(
+            c.update(&mut states, 50.0, mid),
+            300.0,
+            "queued behind the animation"
+        );
         let done = t0 + secs(GRAPH_ANIM_SECS);
-        assert_eq!(c.update(&mut states, 50.0, done), 50.0, "no 30 s hold for a user change");
-        assert_eq!((states[0].scale_anim_old, states[0].scale_anim_new), (300.0, 50.0));
+        assert_eq!(
+            c.update(&mut states, 50.0, done),
+            50.0,
+            "no 30 s hold for a user change"
+        );
+        assert_eq!(
+            (states[0].scale_anim_old, states[0].scale_anim_new),
+            (300.0, 50.0)
+        );
     }
 
     #[test]

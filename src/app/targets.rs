@@ -24,21 +24,21 @@ use crate::cli::PingMode;
 
 #[derive(Debug)]
 pub struct TargetConfig {
-    pub mode:             PingMode,
-    pub port:             u16,
+    pub mode: PingMode,
+    pub port: u16,
     /// Current address, shared with the probe task (updated on re-resolve).
-    pub ip:               Arc<Mutex<IpAddr>>,
+    pub ip: Arc<Mutex<IpAddr>>,
     /// Hostname for DNS re-resolution and logging; None for IP literals.
     /// Exec targets carry their host label here so VLAT_HOST is set.
-    pub hostname:         Option<String>,
-    pub interval:         u64,
-    pub timeout:          f64,
+    pub hostname: Option<String>,
+    pub interval: u64,
+    pub timeout: f64,
     /// Seconds between DNS re-resolutions; 0 = never.
     pub resolve_interval: u64,
     /// (prefer_v4, prefer_v6) from the ip= override or the global -4/-6.
-    pub ip_prefs:         (bool, bool),
-    pub http_path:        Arc<String>,
-    pub exec_cmd:         Arc<String>,
+    pub ip_prefs: (bool, bool),
+    pub http_path: Arc<String>,
+    pub exec_cmd: Arc<String>,
 }
 
 impl TargetConfig {
@@ -54,11 +54,16 @@ mod tests {
 
     fn cfg(mode: PingMode, hostname: Option<&str>) -> TargetConfig {
         TargetConfig {
-            mode, port: 0,
+            mode,
+            port: 0,
             ip: Arc::new(Mutex::new("0.0.0.0".parse().unwrap())),
             hostname: hostname.map(str::to_string),
-            interval: 1000, timeout: 1.0, resolve_interval: 0, ip_prefs: (false, false),
-            http_path: Arc::new(String::new()), exec_cmd: Arc::new(String::new()),
+            interval: 1000,
+            timeout: 1.0,
+            resolve_interval: 0,
+            ip_prefs: (false, false),
+            http_path: Arc::new(String::new()),
+            exec_cmd: Arc::new(String::new()),
         }
     }
 
@@ -66,6 +71,9 @@ mod tests {
     fn only_non_exec_hostnames_use_dns() {
         assert!(cfg(PingMode::Icmp, Some("example.com")).uses_dns());
         assert!(!cfg(PingMode::Icmp, None).uses_dns(), "IP literal");
-        assert!(!cfg(PingMode::Exec, Some("label")).uses_dns(), "exec host is just a label");
+        assert!(
+            !cfg(PingMode::Exec, Some("label")).uses_dns(),
+            "exec host is just a label"
+        );
     }
 }

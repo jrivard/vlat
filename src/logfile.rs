@@ -1,8 +1,8 @@
+use chrono::{DateTime, Utc};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use chrono::{DateTime, Utc};
 
 static LOG: OnceLock<Mutex<BufWriter<File>>> = OnceLock::new();
 

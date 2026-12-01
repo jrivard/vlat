@@ -43,8 +43,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::constants::{
-    GRADE_OUTAGE_MIN_DROPS, EVENTS_BEAT_SECS, EVENTS_EVENT_SECS, EVENTS_FLASH_SECS,
-    EVENTS_IP_EVENT_SECS, EVENTS_LIGHT_BEAT, EVENTS_MID_BEAT, EVENTS_PULSE_BEATS,
+    EVENTS_BEAT_SECS, EVENTS_EVENT_SECS, EVENTS_FLASH_SECS, EVENTS_IP_EVENT_SECS,
+    EVENTS_LIGHT_BEAT, EVENTS_MID_BEAT, EVENTS_PULSE_BEATS, GRADE_OUTAGE_MIN_DROPS,
 };
 // (EVENTS_IP_EVENT_SECS only bounds how long the ⇄ shows; its look fades like the rest.)
 use crate::state::{MtrTrend, TargetState};
@@ -59,7 +59,13 @@ pub const EVENTS_CELL_W: usize = 3;
 
 /// Column header: `Δ` ("change"; U+0394 is in WGL4, so virtually every
 /// console font has it), `ev` in ASCII mode.
-pub fn events_header(ascii: bool) -> &'static str { if ascii { "ev" } else { "\u{0394}" } }
+pub fn events_header(ascii: bool) -> &'static str {
+    if ascii {
+        "ev"
+    } else {
+        "\u{0394}"
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Part {
@@ -70,7 +76,10 @@ pub enum Part {
     Drop(Clock),
     Recovered(Clock),
     IpChanged(Clock),
-    Trend { trend: MtrTrend, clock: Clock },
+    Trend {
+        trend: MtrTrend,
+        clock: Clock,
+    },
     /// Nothing changing: no recent events, latency flat (or a long outage).
     Steady,
 }
@@ -85,7 +94,10 @@ pub struct Clock {
 
 impl Clock {
     /// A clock that never started: the group has looked this way from the start.
-    const SETTLED: Clock = Clock { age: f64::INFINITY, beats: u64::MAX };
+    const SETTLED: Clock = Clock {
+        age: f64::INFINITY,
+        beats: u64::MAX,
+    };
 
     fn since(t: Instant, now: Instant) -> Clock {
         Clock {
@@ -94,11 +106,19 @@ impl Clock {
         }
     }
 
-    fn flashing(self) -> bool { self.age < EVENTS_FLASH_SECS }
+    fn flashing(self) -> bool {
+        self.age < EVENTS_FLASH_SECS
+    }
 
     /// Glyph shape step: 0 full, 1 lighter, 2 lightest.
     fn shape(self) -> usize {
-        if self.beats < EVENTS_MID_BEAT { 0 } else if self.beats < EVENTS_LIGHT_BEAT { 1 } else { 2 }
+        if self.beats < EVENTS_MID_BEAT {
+            0
+        } else if self.beats < EVENTS_LIGHT_BEAT {
+            1
+        } else {
+            2
+        }
     }
 }
 
@@ -120,10 +140,17 @@ fn beat_index(t: Instant) -> u64 {
 /// runs at the fast tick meanwhile, so the blink gets a few crisp frames
 /// rather than whatever the 1 Hz tick happens to catch.
 pub fn flashing(s: &TargetState, now: Instant) -> bool {
-    s.events_cell_marks.borrow().iter().enumerate().any(|(g, (key, since))| {
-        g != G_TREND && *key != 0
-            && since.is_some_and(|t| now.saturating_duration_since(t).as_secs_f64() < EVENTS_FLASH_SECS)
-    })
+    s.events_cell_marks
+        .borrow()
+        .iter()
+        .enumerate()
+        .any(|(g, (key, since))| {
+            g != G_TREND
+                && *key != 0
+                && since.is_some_and(|t| {
+                    now.saturating_duration_since(t).as_secs_f64() < EVENTS_FLASH_SECS
+                })
+        })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -140,9 +167,12 @@ const G_TREND: usize = 3;
 
 fn trend_key(t: MtrTrend) -> u8 {
     match t {
-        MtrTrend::WarmingUp => 1, MtrTrend::Flat => 2,
-        MtrTrend::GentleUp => 3, MtrTrend::SteepUp => 4,
-        MtrTrend::GentleDown => 5, MtrTrend::SteepDown => 6,
+        MtrTrend::WarmingUp => 1,
+        MtrTrend::Flat => 2,
+        MtrTrend::GentleUp => 3,
+        MtrTrend::SteepUp => 4,
+        MtrTrend::GentleDown => 5,
+        MtrTrend::SteepDown => 6,
         MtrTrend::AllDrops => 7,
     }
 }
@@ -154,20 +184,29 @@ pub fn events_cell(s: &TargetState, now: Instant, trend: MtrTrend, ascii: bool) 
 
     // Warm-up matches the plot views: nothing to report until the first result.
     if s.history.iter().all(|x| x.is_pending()) {
-        return EventsCell { parts: vec![Part::Empty], ascii };
+        return EventsCell {
+            parts: vec![Part::Empty],
+            ascii,
+        };
     }
 
     let in_outage = s.cur_drop_streak >= GRADE_OUTAGE_MIN_DROPS;
     let recovered = !in_outage && within(s.recovered_at, EVENTS_EVENT_SECS);
-    let outage    = recovered || within(s.last_outage_at, EVENTS_EVENT_SECS);
+    let outage = recovered || within(s.last_outage_at, EVENTS_EVENT_SECS);
     // An outage older than the event span is the steady state, not news:
     // its ongoing drops don't count as events.
     let steady_outage = in_outage && !outage;
-    let severity: u8 = if outage { 3 }
-        else if steady_outage { 0 }
-        else if within(s.last_drop_events[1], EVENTS_EVENT_SECS) { 2 }
-        else if within(s.last_drop_at, EVENTS_EVENT_SECS) { 1 }
-        else { 0 };
+    let severity: u8 = if outage {
+        3
+    } else if steady_outage {
+        0
+    } else if within(s.last_drop_events[1], EVENTS_EVENT_SECS) {
+        2
+    } else if within(s.last_drop_at, EVENTS_EVENT_SECS) {
+        1
+    } else {
+        0
+    };
     let ip = within(s.ip_changed_at, EVENTS_IP_EVENT_SECS);
 
     // Note what each group shows now; restart its clock when that changed.
@@ -189,7 +228,8 @@ pub fn events_cell(s: &TargetState, now: Instant, trend: MtrTrend, ascii: bool) 
                     *k = *key;
                 }
             } else if *k != *key || since.is_none() {
-                *k = *key; *since = Some(now);
+                *k = *key;
+                *since = Some(now);
             }
             clocks[g] = since.map_or(Clock::SETTLED, |t| Clock::since(t, now));
         }
@@ -203,14 +243,22 @@ pub fn events_cell(s: &TargetState, now: Instant, trend: MtrTrend, ascii: bool) 
     } else {
         parts.extend(std::iter::repeat_n(drop, severity as usize));
     }
-    if ip && parts.len() < EVENTS_CELL_W { parts.push(Part::IpChanged(clocks[G_IP])); }
+    if ip && parts.len() < EVENTS_CELL_W {
+        parts.push(Part::IpChanged(clocks[G_IP]));
+    }
     if parts.is_empty() {
         // Steady unless the trend changed recently: an arrow is news, a
         // long-standing slope (or a trend still warming up) is not.
         let trend_news = clocks[G_TREND].age < EVENTS_EVENT_SECS;
         parts.push(match trend {
             MtrTrend::GentleUp | MtrTrend::SteepUp | MtrTrend::GentleDown | MtrTrend::SteepDown
-                if trend_news && !steady_outage => Part::Trend { trend, clock: clocks[G_TREND] },
+                if trend_news && !steady_outage =>
+            {
+                Part::Trend {
+                    trend,
+                    clock: clocks[G_TREND],
+                }
+            }
             _ => Part::Steady,
         });
     }
@@ -221,25 +269,25 @@ impl Part {
     fn glyph(self, ascii: bool) -> &'static str {
         match (self, ascii) {
             (Part::Empty, false) => "\u{25f7}", // ◷ clock face: "please wait"
-            (Part::Empty, true)  => ".",
+            (Part::Empty, true) => ".",
             (Part::Steady, false) => "\u{00b7}", // ·
-            (Part::Steady, true)  => ".",
+            (Part::Steady, true) => ".",
             // Each event glyph lightens in shape as it ages (see Clock::shape).
             (Part::Drop(c), false) => ["\u{2715}", "\u{00d7}", "\u{02e3}"][c.shape()], // ✕ × ˣ
-            (Part::Drop(c), true)  => ["X", "x", "x"][c.shape()],
+            (Part::Drop(c), true) => ["X", "x", "x"][c.shape()],
             (Part::Recovered(c), false) => ["\u{2934}", "\u{2191}", "\u{02c4}"][c.shape()], // ⤴ ↑ ˄
-            (Part::Recovered(_), true)  => "+",
+            (Part::Recovered(_), true) => "+",
             (Part::IpChanged(c), false) => ["\u{21c4}", "\u{2194}", "\u{2194}"][c.shape()], // ⇄ ↔ ↔
-            (Part::IpChanged(_), true)  => "*",
+            (Part::IpChanged(_), true) => "*",
             (Part::Trend { trend, .. }, _) => match (trend, ascii) {
-                (MtrTrend::SteepUp | MtrTrend::GentleUp, false)     => "\u{2198}",
+                (MtrTrend::SteepUp | MtrTrend::GentleUp, false) => "\u{2198}",
                 (MtrTrend::SteepDown | MtrTrend::GentleDown, false) => "\u{2197}",
-                (MtrTrend::AllDrops, false)                         => "\u{2715}",
-                (MtrTrend::SteepUp | MtrTrend::GentleUp, true)      => "v",
-                (MtrTrend::SteepDown | MtrTrend::GentleDown, true)  => "^",
-                (MtrTrend::AllDrops, true)                          => "x",
-                (MtrTrend::Flat | MtrTrend::WarmingUp, false)       => "\u{2192}",
-                (MtrTrend::Flat | MtrTrend::WarmingUp, true)        => "-",
+                (MtrTrend::AllDrops, false) => "\u{2715}",
+                (MtrTrend::SteepUp | MtrTrend::GentleUp, true) => "v",
+                (MtrTrend::SteepDown | MtrTrend::GentleDown, true) => "^",
+                (MtrTrend::AllDrops, true) => "x",
+                (MtrTrend::Flat | MtrTrend::WarmingUp, false) => "\u{2192}",
+                (MtrTrend::Flat | MtrTrend::WarmingUp, true) => "-",
             },
         }
     }
@@ -249,10 +297,18 @@ impl Part {
         // Since the glyph last changed: events blink inverse once, then every
         // glyph pulses bold/plain on the shared beat, holds plain, and dims.
         let fade = |c: Clock, color: Color, flash: bool| {
-            if flash && c.flashing() { Style::default().fg(Color::White).bg(color).add_modifier(Modifier::BOLD) }
-            else if c.beats < EVENTS_PULSE_BEATS && c.beats.is_multiple_of(2) { Style::default().fg(color).add_modifier(Modifier::BOLD) }
-            else if c.beats < EVENTS_LIGHT_BEAT { Style::default().fg(color) }
-            else { Style::default().fg(color).add_modifier(Modifier::DIM) }
+            if flash && c.flashing() {
+                Style::default()
+                    .fg(Color::White)
+                    .bg(color)
+                    .add_modifier(Modifier::BOLD)
+            } else if c.beats < EVENTS_PULSE_BEATS && c.beats.is_multiple_of(2) {
+                Style::default().fg(color).add_modifier(Modifier::BOLD)
+            } else if c.beats < EVENTS_LIGHT_BEAT {
+                Style::default().fg(color)
+            } else {
+                Style::default().fg(color).add_modifier(Modifier::DIM)
+            }
         };
         match self {
             Part::Empty | Part::Steady => dim,
@@ -261,7 +317,7 @@ impl Part {
             Part::IpChanged(c) => fade(c, theme.ip_change, true),
             Part::Trend { trend, clock } => match trend {
                 MtrTrend::WarmingUp | MtrTrend::Flat => dim,
-                MtrTrend::SteepUp | MtrTrend::GentleUp     => fade(clock, theme.rtt_warn, false),
+                MtrTrend::SteepUp | MtrTrend::GentleUp => fade(clock, theme.rtt_warn, false),
                 MtrTrend::SteepDown | MtrTrend::GentleDown => fade(clock, theme.rtt_good, false),
                 MtrTrend::AllDrops => fade(clock, theme.drop_color, false),
             },
@@ -276,12 +332,17 @@ impl EventsCell {
 
     /// One span per glyph, so each fades on its own clock.
     pub fn spans(&self, theme: &Theme) -> Vec<Span<'static>> {
-        self.parts.iter().map(|p| Span::styled(p.glyph(self.ascii), p.style(theme))).collect()
+        self.parts
+            .iter()
+            .map(|p| Span::styled(p.glyph(self.ascii), p.style(theme)))
+            .collect()
     }
 
     /// Style of the leading glyph, for single-style cells (cards view).
     pub fn lead_style(&self, theme: &Theme) -> Style {
-        self.parts.first().map_or_else(Style::default, |p| p.style(theme))
+        self.parts
+            .first()
+            .map_or_else(Style::default, |p| p.style(theme))
     }
 }
 
@@ -298,7 +359,13 @@ mod tests {
         for (i, c) in pattern.chars().enumerate() {
             let at = t0 + Duration::from_secs(i as u64);
             s.record_sent_at(at, i);
-            s.record_result_at(at, i, if c == '.' { Ok(10.0) } else { Err(()) }, 3_600, false);
+            s.record_result_at(
+                at,
+                i,
+                if c == '.' { Ok(10.0) } else { Err(()) },
+                3_600,
+                false,
+            );
         }
         (s, t0 + Duration::from_secs(pattern.len() as u64))
     }
@@ -311,10 +378,16 @@ mod tests {
     #[test]
     fn clock_only_until_the_first_result() {
         let s = TargetState::new("t".into());
-        assert_eq!(events_cell(&s, Instant::now(), MtrTrend::Flat, false).text(), "\u{25f7}");
+        assert_eq!(
+            events_cell(&s, Instant::now(), MtrTrend::Flat, false).text(),
+            "\u{25f7}"
+        );
         // Once results arrive, a trend still warming up is just steady.
         let (s, now) = run("....");
-        assert_eq!(events_cell(&s, now, MtrTrend::WarmingUp, false).text(), "\u{00b7}");
+        assert_eq!(
+            events_cell(&s, now, MtrTrend::WarmingUp, false).text(),
+            "\u{00b7}"
+        );
     }
 
     #[test]
@@ -383,7 +456,10 @@ mod tests {
         let (mut s, now) = run(".....x....");
         s.ip_changed_at = Some(now);
         assert_eq!(events_cell(&s, now, MtrTrend::Flat, true).text(), "X*");
-        assert_eq!(events_cell(&s, now + Duration::from_secs(45), MtrTrend::Flat, true).text(), "*");
+        assert_eq!(
+            events_cell(&s, now + Duration::from_secs(45), MtrTrend::Flat, true).text(),
+            "*"
+        );
     }
 
     fn style_at(s: &TargetState, now: Instant) -> Style {
@@ -398,7 +474,10 @@ mod tests {
         let (s2, now2) = run(&(".....xxx".to_string() + &"x".repeat(20)));
         *s2.events_cell_marks.borrow_mut() = *s.events_cell_marks.borrow();
         let st = style_at(&s2, now2);
-        assert!(st.bg.is_none() && st.add_modifier.contains(Modifier::DIM), "{st:?}");
+        assert!(
+            st.bg.is_none() && st.add_modifier.contains(Modifier::DIM),
+            "{st:?}"
+        );
     }
 
     #[test]
@@ -418,7 +497,13 @@ mod tests {
     fn never_wider_than_the_cell() {
         let (mut s, now) = run("..xxxx..");
         s.ip_changed_at = Some(now);
-        assert_eq!(events_cell(&s, now, MtrTrend::Flat, true).text().chars().count(), EVENTS_CELL_W);
+        assert_eq!(
+            events_cell(&s, now, MtrTrend::Flat, true)
+                .text()
+                .chars()
+                .count(),
+            EVENTS_CELL_W
+        );
     }
 
     fn cell_at(s: &TargetState, now: Instant, ascii: bool) -> EventsCell {
@@ -431,22 +516,40 @@ mod tests {
         let theme = Theme::default();
         let first = cell_at(&s, now, false);
         assert_eq!(first.text(), "\u{2715}");
-        assert!(first.spans(&theme)[0].style.bg.is_some(), "the change blinks");
+        assert!(
+            first.spans(&theme)[0].style.bg.is_some(),
+            "the change blinks"
+        );
         assert!(flashing(&s, now));
 
         // Past the blink: no background, and the app can drop back to the slow tick.
         let after = now + Duration::from_secs_f64(EVENTS_FLASH_SECS + 0.05);
-        assert!(cell_at(&s, after, false).spans(&theme)[0].style.bg.is_none());
+        assert!(cell_at(&s, after, false).spans(&theme)[0]
+            .style
+            .bg
+            .is_none());
         assert!(!flashing(&s, after));
 
         // The first frame at least `n` beat boundaries past the change.
         let at_beats = |n: u64| {
             let mut t = after;
-            while Clock::since(now, t).beats < n { t += Duration::from_secs_f64(EVENTS_BEAT_SECS / 8.0); }
+            while Clock::since(now, t).beats < n {
+                t += Duration::from_secs_f64(EVENTS_BEAT_SECS / 8.0);
+            }
             cell_at(&s, t, false)
         };
-        let bold = |c: &EventsCell| c.spans(&theme)[0].style.add_modifier.contains(Modifier::BOLD);
-        let dimmed = |c: &EventsCell| c.spans(&theme)[0].style.add_modifier.contains(Modifier::DIM);
+        let bold = |c: &EventsCell| {
+            c.spans(&theme)[0]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD)
+        };
+        let dimmed = |c: &EventsCell| {
+            c.spans(&theme)[0]
+                .style
+                .add_modifier
+                .contains(Modifier::DIM)
+        };
         // Pulse after the blink: (bold,) plain, bold, plain.
         assert!(!bold(&at_beats(1)));
         assert!(bold(&at_beats(2)));
@@ -485,7 +588,8 @@ mod tests {
         let (s, now) = run("..xxxx");
         cell_at(&s, now, false); // outage seen
         let mut s = s;
-        let later = now + Duration::from_secs_f64(EVENTS_BEAT_SECS * (EVENTS_LIGHT_BEAT + 1) as f64);
+        let later =
+            now + Duration::from_secs_f64(EVENTS_BEAT_SECS * (EVENTS_LIGHT_BEAT + 1) as f64);
         for i in 0..2 {
             s.record_sent_at(later, 100 + i);
             s.record_result_at(later, 100 + i, Ok(10.0), 3_600, false);

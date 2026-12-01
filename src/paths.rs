@@ -37,13 +37,21 @@ fn normalize(p: &Path) -> PathBuf {
 /// `$XDG_CONFIG_HOME` (if absolute), else `~/.config`, else `./.config` if
 /// the home directory can't be located.
 pub fn xdg_config_dir() -> PathBuf {
-    normalize(&xdg().map(|x| x.config_dir()).unwrap_or_else(|| PathBuf::from(".config")))
+    normalize(
+        &xdg()
+            .map(|x| x.config_dir())
+            .unwrap_or_else(|| PathBuf::from(".config")),
+    )
 }
 
 /// `$XDG_STATE_HOME` (if absolute), else `~/.local/state`, else
 /// `./.local/state` if the home directory can't be located.
 pub fn xdg_state_dir() -> PathBuf {
-    normalize(&xdg().and_then(|x| x.state_dir()).unwrap_or_else(|| PathBuf::from(".local/state")))
+    normalize(
+        &xdg()
+            .and_then(|x| x.state_dir())
+            .unwrap_or_else(|| PathBuf::from(".local/state")),
+    )
 }
 
 #[cfg(test)]
@@ -62,7 +70,13 @@ mod tests {
 
     #[test]
     fn normalize_keeps_unix_paths_intact() {
-        assert_eq!(normalize(Path::new("/home/x/.config/")), PathBuf::from("/home/x/.config"));
-        assert_eq!(normalize(Path::new(".local/state")), PathBuf::from(".local/state"));
+        assert_eq!(
+            normalize(Path::new("/home/x/.config/")),
+            PathBuf::from("/home/x/.config")
+        );
+        assert_eq!(
+            normalize(Path::new(".local/state")),
+            PathBuf::from(".local/state")
+        );
     }
 }

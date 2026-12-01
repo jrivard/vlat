@@ -28,8 +28,10 @@ fn main() {
     // since it, short hash, and whether the tree had uncommitted changes.
     // --long keeps the form uniform on a release commit ("v0.1.19-0-g...").
     // --always falls back to the bare hash when no tag is reachable (shallow clone).
-    let describe = git(&["describe", "--tags", "--match", "v*", "--long", "--dirty", "--always"])
-        .unwrap_or_else(|| "unknown".to_string());
+    let describe = git(&[
+        "describe", "--tags", "--match", "v*", "--long", "--dirty", "--always",
+    ])
+    .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=GIT_DESCRIBE={}", describe);
 
     println!("cargo:rerun-if-changed=build.rs");
@@ -38,9 +40,10 @@ fn main() {
     // changes on branch switch; a new commit updates the branch's ref file (or
     // packed-refs), and a new tag lands under refs/tags.  Worktrees keep HEAD
     // and index in their own git dir but share refs in the common dir.
-    if let (Some(git_dir), Some(common_dir)) =
-        (git(&["rev-parse", "--git-dir"]), git(&["rev-parse", "--git-common-dir"]))
-    {
+    if let (Some(git_dir), Some(common_dir)) = (
+        git(&["rev-parse", "--git-dir"]),
+        git(&["rev-parse", "--git-common-dir"]),
+    ) {
         let git_dir = PathBuf::from(git_dir);
         let common_dir = PathBuf::from(common_dir);
         watch(&git_dir.join("HEAD"));

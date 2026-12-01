@@ -18,7 +18,9 @@ const SEPARATORS: [char; 3] = ['-', '_', '.'];
 /// Greedy word-wrap of `s` to `width` columns. Always returns at least one
 /// (possibly empty) line.
 pub(crate) fn wrap_text(s: &str, width: usize) -> Vec<String> {
-    if width == 0 { return vec![s.to_string()]; }
+    if width == 0 {
+        return vec![s.to_string()];
+    }
     let mut lines = Vec::new();
     let mut cur = String::new();
     for word in s.split(' ') {
@@ -69,7 +71,9 @@ fn strip_common_affixes(labels: &[&str]) -> Vec<String> {
     let token = |li: usize, ti: usize| -> &str { &labels[li][spans[li][ti].0..spans[li][ti].1] };
 
     let mut prefix = 0;
-    while prefix < min_tokens - 1 && (1..labels.len()).all(|li| token(li, prefix) == token(0, prefix)) {
+    while prefix < min_tokens - 1
+        && (1..labels.len()).all(|li| token(li, prefix) == token(0, prefix))
+    {
         prefix += 1;
     }
     let remaining_after_prefix = min_tokens - prefix;
@@ -108,12 +112,20 @@ fn shortest_unique_prefixes(labels: &[String], min_len: usize) -> Vec<String> {
     let mut lens: Vec<usize> = chars.iter().map(|c| min_len.min(c.len())).collect();
     for i in 0..chars.len() {
         for j in (i + 1)..chars.len() {
-            let lcp = chars[i].iter().zip(&chars[j]).take_while(|(a, b)| a == b).count();
+            let lcp = chars[i]
+                .iter()
+                .zip(&chars[j])
+                .take_while(|(a, b)| a == b)
+                .count();
             lens[i] = lens[i].max((lcp + 1).min(chars[i].len()));
             lens[j] = lens[j].max((lcp + 1).min(chars[j].len()));
         }
     }
-    chars.iter().zip(lens).map(|(c, k)| c[..k].iter().collect()).collect()
+    chars
+        .iter()
+        .zip(lens)
+        .map(|(c, k)| c[..k].iter().collect())
+        .collect()
 }
 
 /// Condenses `labels` so the row fits within `budget` columns, trying the
@@ -121,7 +133,11 @@ fn shortest_unique_prefixes(labels: &[String], min_len: usize) -> Vec<String> {
 /// full labels -> common-affix-stripped -> shortest-unique-prefix.
 /// `per_label_overhead` is the width each label costs beyond its own text
 /// (bullet + separator).
-pub fn condense_for_width(labels: &[&str], budget: usize, per_label_overhead: usize) -> Vec<String> {
+pub fn condense_for_width(
+    labels: &[&str],
+    budget: usize,
+    per_label_overhead: usize,
+) -> Vec<String> {
     let width = |items: &[String]| -> usize {
         items.iter().map(|s| s.chars().count()).sum::<usize>() + per_label_overhead * items.len()
     };
@@ -147,7 +163,8 @@ pub fn display_label(label: &str) -> &str {
 /// Longest prefix of `label` made of whole word-tokens that fits `max_w`
 /// chars (`home-router` -> `home` at 8), or `None` if even the first doesn't.
 fn whole_token_prefix(label: &str, max_w: usize) -> Option<String> {
-    word_spans(label).iter()
+    word_spans(label)
+        .iter()
         .map(|&(_, end)| &label[..end])
         .take_while(|p| p.chars().count() <= max_w)
         .last()
@@ -161,15 +178,31 @@ fn whole_token_prefix(label: &str, max_w: usize) -> Option<String> {
 pub fn condense_each(labels: &[&str], max_w: usize) -> Vec<String> {
     let fits = |items: &[String]| items.iter().all(|s| s.chars().count() <= max_w);
     let full: Vec<String> = labels.iter().map(|s| s.to_string()).collect();
-    if fits(&full) { return full; }
+    if fits(&full) {
+        return full;
+    }
     let stripped = strip_common_affixes(labels);
-    if fits(&stripped) { return stripped; }
-    let by_word: Option<Vec<String>> = stripped.iter()
-        .map(|l| if l.chars().count() <= max_w { Some(l.clone()) } else { whole_token_prefix(l, max_w) })
+    if fits(&stripped) {
+        return stripped;
+    }
+    let by_word: Option<Vec<String>> = stripped
+        .iter()
+        .map(|l| {
+            if l.chars().count() <= max_w {
+                Some(l.clone())
+            } else {
+                whole_token_prefix(l, max_w)
+            }
+        })
         .collect();
     if let Some(words) = by_word {
-        let unique = words.iter().enumerate().all(|(i, a)| words.iter().skip(i + 1).all(|b| a != b));
-        if unique { return words; }
+        let unique = words
+            .iter()
+            .enumerate()
+            .all(|(i, a)| words.iter().skip(i + 1).all(|b| a != b));
+        if unique {
+            return words;
+        }
     }
     shortest_unique_prefixes(&stripped, max_w)
 }
@@ -181,16 +214,34 @@ mod tests {
     #[test]
     fn condense_each_caps_per_label() {
         assert_eq!(condense_each(&["gw", "1.1.1.1"], 8), vec!["gw", "1.1.1.1"]);
-        assert_eq!(condense_each(&["home-router", "office-router"], 8), vec!["home", "office"]);
-        assert_eq!(condense_each(&["alphabetical", "alphanumeric"], 8), vec!["alphabet", "alphanum"]);
+        assert_eq!(
+            condense_each(&["home-router", "office-router"], 8),
+            vec!["home", "office"]
+        );
+        assert_eq!(
+            condense_each(&["alphabetical", "alphanumeric"], 8),
+            vec!["alphabet", "alphanum"]
+        );
         // Cut at a word boundary when the shared word can't be stripped from every label.
-        assert_eq!(condense_each(&["home-router", "office-router", "1.1.1.1"], 8), vec!["home", "office", "1.1.1.1"]);
+        assert_eq!(
+            condense_each(&["home-router", "office-router", "1.1.1.1"], 8),
+            vec!["home", "office", "1.1.1.1"]
+        );
         // ...unless that would make two labels identical
         // (both would be "east"), so it falls back to unique prefixes.
-        assert_eq!(condense_each(&["east-zone-a", "east-zone-b", "gw"], 8), vec!["east-zone-a", "east-zone-b", "gw"]);
+        assert_eq!(
+            condense_each(&["east-zone-a", "east-zone-b", "gw"], 8),
+            vec!["east-zone-a", "east-zone-b", "gw"]
+        );
         // Kept past the cap only as far as uniqueness needs.
-        assert_eq!(condense_each(&["server-number-1", "server-number-2"], 4), vec!["1", "2"]);
-        assert_eq!(condense_each(&["abcdefgh1", "abcdefgh2"], 4), vec!["abcdefgh1", "abcdefgh2"]);
+        assert_eq!(
+            condense_each(&["server-number-1", "server-number-2"], 4),
+            vec!["1", "2"]
+        );
+        assert_eq!(
+            condense_each(&["abcdefgh1", "abcdefgh2"], 4),
+            vec!["abcdefgh1", "abcdefgh2"]
+        );
     }
 
     #[test]
@@ -240,9 +291,6 @@ mod tests {
         let got = shortest_unique_prefixes(&labels, 1);
         assert_eq!(got, vec!["home", "homew"]);
     }
-
-
-
 
     #[test]
     fn condense_for_width_prefers_full_labels_when_they_fit() {

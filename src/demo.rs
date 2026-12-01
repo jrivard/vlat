@@ -33,19 +33,19 @@ use crate::time::{SystemTime, UNIX_EPOCH};
 /// Per-target synthetic latency behavior - stands in for a real probe.
 #[derive(Clone, Copy, Debug)]
 pub struct Profile {
-    pub base:         f64, // baseline RTT, ms
-    pub jitter:       f64, // +/- ms of random noise
-    pub loss:         f64, // single-packet drop probability per probe, 0..1
+    pub base: f64,         // baseline RTT, ms
+    pub jitter: f64,       // +/- ms of random noise
+    pub loss: f64,         // single-packet drop probability per probe, 0..1
     pub spike_chance: f64, // probability of a latency spike
-    pub spike_mult:   f64, // spike multiplier on base RTT
+    pub spike_mult: f64,   // spike multiplier on base RTT
 
     // Sustained outages - separate from single-packet `loss` - so the UP/DOWN
     // status badge (vlat::ui::widgets::build_status_badge_spans) has something
     // to actually demonstrate instead of only ever showing brief single-probe
     // blips.
     pub outage_chance: f64, // probability per probe, while up, of an outage starting
-    pub outage_min:    u32, // shortest outage, in consecutive dropped probes
-    pub outage_max:    u32, // longest outage, in consecutive dropped probes
+    pub outage_min: u32,    // shortest outage, in consecutive dropped probes
+    pub outage_max: u32,    // longest outage, in consecutive dropped probes
 }
 
 /// Tiny xorshift64 PRNG - avoids pulling in `rand`/`getrandom` for synthetic
@@ -54,7 +54,9 @@ pub struct Rng(u64);
 
 impl Rng {
     /// Fixed seed, for reproducible runs (tests).
-    pub fn from_seed(seed: u64) -> Self { Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1) }
+    pub fn from_seed(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
 
     /// Seed from wall-clock time via the `crate::time` shim.
     pub fn seeded() -> Self {
@@ -95,11 +97,11 @@ impl Rng {
 /// protocol tag matching app::mode_label_str's form ("icmp"/"tcp"/"udp"/...),
 /// and the behavior profile driving its simulated probes.
 pub struct DemoTarget {
-    pub label:    String,
-    pub addr:     String,
+    pub label: String,
+    pub addr: String,
     pub mode_tag: &'static str,
-    pub profile:  Profile,
-    pub script:   Script,
+    pub profile: Profile,
+    pub script: Script,
 }
 
 /// A temporary change to a target's behavior, at full strength. Episodes
@@ -126,22 +128,35 @@ pub enum Effect {
 /// then ramps down over `ramp_secs`. A ramp of 0 switches it on and off.
 #[derive(Clone, Copy, Debug)]
 pub struct Episode {
-    pub effect:    Effect,
+    pub effect: Effect,
     pub ramp_secs: f64,
     pub hold_secs: f64,
 }
 
 impl Episode {
-    const fn new(effect: Effect, ramp_secs: f64, hold_secs: f64) -> Self { Self { effect, ramp_secs, hold_secs } }
-    pub fn len_secs(&self) -> f64 { self.ramp_secs * 2.0 + self.hold_secs }
+    const fn new(effect: Effect, ramp_secs: f64, hold_secs: f64) -> Self {
+        Self {
+            effect,
+            ramp_secs,
+            hold_secs,
+        }
+    }
+    pub fn len_secs(&self) -> f64 {
+        self.ramp_secs * 2.0 + self.hold_secs
+    }
 
     /// Strength (0..=1) `t` seconds into the episode.
     pub fn intensity(&self, t: f64) -> f64 {
         let (r, h) = (self.ramp_secs, self.hold_secs);
-        if t < 0.0 || t >= self.len_secs() { 0.0 }
-        else if r <= 0.0 || (t >= r && t < r + h) { 1.0 }
-        else if t < r { t / r }
-        else { (self.len_secs() - t) / r }
+        if t < 0.0 || t >= self.len_secs() {
+            0.0
+        } else if r <= 0.0 || (t >= r && t < r + h) {
+            1.0
+        } else if t < r {
+            t / r
+        } else {
+            (self.len_secs() - t) / r
+        }
     }
 }
 
@@ -150,15 +165,25 @@ pub fn apply(profile: Profile, effect: Effect, e: f64) -> Profile {
     let mut p = profile;
     match effect {
         Effect::Quiet => {}
-        Effect::Calm => { p.loss *= 1.0 - e; p.outage_chance *= 1.0 - e; }
+        Effect::Calm => {
+            p.loss *= 1.0 - e;
+            p.outage_chance *= 1.0 - e;
+        }
         Effect::Jitter(ms) => p.jitter += ms * e,
         Effect::Latency(mult) => p.base *= 1.0 + (mult - 1.0) * e,
         Effect::Loss(extra) => p.loss += extra * e,
         Effect::Spikes { chance, mult } => {
-            if e > 0.0 { p.spike_chance = p.spike_chance.max(chance * e); p.spike_mult = p.spike_mult.max(mult); }
+            if e > 0.0 {
+                p.spike_chance = p.spike_chance.max(chance * e);
+                p.spike_mult = p.spike_mult.max(mult);
+            }
         }
         Effect::Outages { chance, min, max } => {
-            if e > 0.0 { p.outage_chance += chance * e; p.outage_min = min; p.outage_max = max; }
+            if e > 0.0 {
+                p.outage_chance += chance * e;
+                p.outage_min = min;
+                p.outage_max = max;
+            }
         }
     }
     p
@@ -171,7 +196,10 @@ pub enum Script {
     Tour,
     /// Random episodes drawn from `mix`, with a quiet gap of `gap_secs`
     /// (min, max) between them.
-    Random { mix: &'static [Effect], gap_secs: (f64, f64) },
+    Random {
+        mix: &'static [Effect],
+        gap_secs: (f64, f64),
+    },
 }
 
 /// The single-target tour: each step is designed to reach particular status
@@ -194,7 +222,15 @@ pub const TOUR: &[Episode] = &[
     // ... -> recovering -> ok now, once the window clears
     Episode::new(Effect::Quiet, 0.0, 130.0),
     // flapping, with down between outages
-    Episode::new(Effect::Outages { chance: 0.03, min: 4, max: 8 }, 0.0, 120.0),
+    Episode::new(
+        Effect::Outages {
+            chance: 0.03,
+            min: 4,
+            max: 8,
+        },
+        0.0,
+        120.0,
+    ),
     // ... -> ok now
     Episode::new(Effect::Quiet, 0.0, 130.0),
 ];
@@ -206,17 +242,17 @@ pub const DEMO_WINDOW_SECS: u64 = 120;
 /// One target's running simulation: its profile and script, plus where it
 /// is in its current episode.
 pub struct DemoModel {
-    profile:        Profile,
-    script:         Script,
-    rng:            Rng,
-    interval_secs:  f64,
+    profile: Profile,
+    script: Script,
+    rng: Rng,
+    interval_secs: f64,
     down_remaining: u32,
-    episode:        Option<Episode>,
+    episode: Option<Episode>,
     /// Seconds into the current episode (or gap).
-    t:              f64,
+    t: f64,
     /// Random script: seconds of quiet left before the next episode.
-    gap_left:       f64,
-    tour_idx:       usize,
+    gap_left: f64,
+    tour_idx: usize,
 }
 
 impl DemoModel {
@@ -224,15 +260,29 @@ impl DemoModel {
         // Start part-way into a gap so several targets don't all start an
         // episode at the same moment.
         let gap_left = match script {
-            Script::Random { gap_secs: (lo, hi), .. } => rng.range(lo, hi) * rng.range(0.1, 0.6),
+            Script::Random {
+                gap_secs: (lo, hi), ..
+            } => rng.range(lo, hi) * rng.range(0.1, 0.6),
             Script::Tour => 0.0,
         };
         let episode = matches!(script, Script::Tour).then(|| TOUR[0]);
-        Self { profile, script, rng, interval_secs: interval_ms as f64 / 1000.0, down_remaining: 0, episode, t: 0.0, gap_left, tour_idx: 0 }
+        Self {
+            profile,
+            script,
+            rng,
+            interval_secs: interval_ms as f64 / 1000.0,
+            down_remaining: 0,
+            episode,
+            t: 0.0,
+            gap_left,
+            tour_idx: 0,
+        }
     }
 
     /// The effect active right now, if any (for tests and debugging).
-    pub fn current_effect(&self) -> Option<Effect> { self.episode.map(|e| e.effect) }
+    pub fn current_effect(&self) -> Option<Effect> {
+        self.episode.map(|e| e.effect)
+    }
 
     /// Outcome of the next probe, then advance one interval.
     pub fn next_outcome(&mut self) -> Result<f64, ()> {
@@ -256,7 +306,10 @@ impl DemoModel {
                     self.t = 0.0;
                 }
             }
-            Script::Random { mix, gap_secs: (lo, hi) } => match self.episode {
+            Script::Random {
+                mix,
+                gap_secs: (lo, hi),
+            } => match self.episode {
                 Some(ep) => {
                     self.t += dt;
                     if self.t >= ep.len_secs() {
@@ -283,38 +336,149 @@ impl DemoModel {
 /// every view - home router (near-instant, near-perfect) down to a flaky
 /// branch relay (slow, lossy, frequent outages). Order matters: slicing the
 /// first N keeps a sensible spread for any target count.
+#[expect(clippy::too_many_lines)]
 fn curated() -> [(&'static str, &'static str, &'static str, Profile, Script); 5] {
     [
-        ("home-router", "192.168.1.1", "icmp", Profile {
-            base: 1.2, jitter: 0.4, loss: 0.0005, spike_chance: 0.005, spike_mult: 4.0,
-            outage_chance: 0.0005, outage_min: 2, outage_max: 4,
-        }, Script::Random { gap_secs: (240.0, 600.0), mix: &[
-            Effect::Jitter(5.0), Effect::Spikes { chance: 0.05, mult: 25.0 }, Effect::Loss(0.02),
-        ] }),
-        ("dns-resolver", "10.0.0.53", "udp", Profile {
-            base: 3.0, jitter: 0.8, loss: 0.001, spike_chance: 0.01, spike_mult: 3.0,
-            outage_chance: 0.001, outage_min: 2, outage_max: 5,
-        }, Script::Random { gap_secs: (180.0, 480.0), mix: &[
-            Effect::Jitter(8.0), Effect::Latency(3.0), Effect::Loss(0.04), Effect::Spikes { chance: 0.04, mult: 12.0 },
-        ] }),
-        ("app-server", "172.16.8.20", "https", Profile {
-            base: 34.0, jitter: 6.0, loss: 0.01, spike_chance: 0.03, spike_mult: 2.5,
-            outage_chance: 0.004, outage_min: 3, outage_max: 8,
-        }, Script::Random { gap_secs: (120.0, 360.0), mix: &[
-            Effect::Latency(2.5), Effect::Loss(0.10), Effect::Outages { chance: 0.03, min: 3, max: 8 }, Effect::Jitter(30.0),
-        ] }),
-        ("office-vpn", "10.0.4.1", "tcp", Profile {
-            base: 118.0, jitter: 20.0, loss: 0.02, spike_chance: 0.05, spike_mult: 2.0,
-            outage_chance: 0.006, outage_min: 4, outage_max: 10,
-        }, Script::Random { gap_secs: (120.0, 300.0), mix: &[
-            Effect::Latency(2.5), Effect::Loss(0.12), Effect::Outages { chance: 0.03, min: 4, max: 10 }, Effect::Spikes { chance: 0.06, mult: 4.0 },
-        ] }),
-        ("branch-relay", "172.31.255.1", "udp", Profile {
-            base: 260.0, jitter: 45.0, loss: 0.12, spike_chance: 0.1, spike_mult: 1.8,
-            outage_chance: 0.01, outage_min: 5, outage_max: 12,
-        }, Script::Random { gap_secs: (90.0, 240.0), mix: &[
-            Effect::Calm, Effect::Calm, Effect::Loss(0.25), Effect::Outages { chance: 0.04, min: 5, max: 12 },
-        ] }),
+        (
+            "home-router",
+            "192.168.1.1",
+            "icmp",
+            Profile {
+                base: 1.2,
+                jitter: 0.4,
+                loss: 0.0005,
+                spike_chance: 0.005,
+                spike_mult: 4.0,
+                outage_chance: 0.0005,
+                outage_min: 2,
+                outage_max: 4,
+            },
+            Script::Random {
+                gap_secs: (240.0, 600.0),
+                mix: &[
+                    Effect::Jitter(5.0),
+                    Effect::Spikes {
+                        chance: 0.05,
+                        mult: 25.0,
+                    },
+                    Effect::Loss(0.02),
+                ],
+            },
+        ),
+        (
+            "dns-resolver",
+            "10.0.0.53",
+            "udp",
+            Profile {
+                base: 3.0,
+                jitter: 0.8,
+                loss: 0.001,
+                spike_chance: 0.01,
+                spike_mult: 3.0,
+                outage_chance: 0.001,
+                outage_min: 2,
+                outage_max: 5,
+            },
+            Script::Random {
+                gap_secs: (180.0, 480.0),
+                mix: &[
+                    Effect::Jitter(8.0),
+                    Effect::Latency(3.0),
+                    Effect::Loss(0.04),
+                    Effect::Spikes {
+                        chance: 0.04,
+                        mult: 12.0,
+                    },
+                ],
+            },
+        ),
+        (
+            "app-server",
+            "172.16.8.20",
+            "https",
+            Profile {
+                base: 34.0,
+                jitter: 6.0,
+                loss: 0.01,
+                spike_chance: 0.03,
+                spike_mult: 2.5,
+                outage_chance: 0.004,
+                outage_min: 3,
+                outage_max: 8,
+            },
+            Script::Random {
+                gap_secs: (120.0, 360.0),
+                mix: &[
+                    Effect::Latency(2.5),
+                    Effect::Loss(0.10),
+                    Effect::Outages {
+                        chance: 0.03,
+                        min: 3,
+                        max: 8,
+                    },
+                    Effect::Jitter(30.0),
+                ],
+            },
+        ),
+        (
+            "office-vpn",
+            "10.0.4.1",
+            "tcp",
+            Profile {
+                base: 118.0,
+                jitter: 20.0,
+                loss: 0.02,
+                spike_chance: 0.05,
+                spike_mult: 2.0,
+                outage_chance: 0.006,
+                outage_min: 4,
+                outage_max: 10,
+            },
+            Script::Random {
+                gap_secs: (120.0, 300.0),
+                mix: &[
+                    Effect::Latency(2.5),
+                    Effect::Loss(0.12),
+                    Effect::Outages {
+                        chance: 0.03,
+                        min: 4,
+                        max: 10,
+                    },
+                    Effect::Spikes {
+                        chance: 0.06,
+                        mult: 4.0,
+                    },
+                ],
+            },
+        ),
+        (
+            "branch-relay",
+            "172.31.255.1",
+            "udp",
+            Profile {
+                base: 260.0,
+                jitter: 45.0,
+                loss: 0.12,
+                spike_chance: 0.1,
+                spike_mult: 1.8,
+                outage_chance: 0.01,
+                outage_min: 5,
+                outage_max: 12,
+            },
+            Script::Random {
+                gap_secs: (90.0, 240.0),
+                mix: &[
+                    Effect::Calm,
+                    Effect::Calm,
+                    Effect::Loss(0.25),
+                    Effect::Outages {
+                        chance: 0.04,
+                        min: 5,
+                        max: 12,
+                    },
+                ],
+            },
+        ),
     ]
 }
 
@@ -340,10 +504,18 @@ fn bump_addr(addr: &str, bump: u8) -> String {
 pub fn demo_targets(n: usize) -> Vec<DemoTarget> {
     if n <= 1 {
         return vec![DemoTarget {
-            label: "web-api".to_string(), addr: "172.16.8.40".to_string(), mode_tag: "icmp",
+            label: "web-api".to_string(),
+            addr: "172.16.8.40".to_string(),
+            mode_tag: "icmp",
             profile: Profile {
-                base: 20.0, jitter: 1.5, loss: 0.0, spike_chance: 0.0, spike_mult: 1.0,
-                outage_chance: 0.0, outage_min: 0, outage_max: 0,
+                base: 20.0,
+                jitter: 1.5,
+                loss: 0.0,
+                spike_chance: 0.0,
+                spike_mult: 1.0,
+                outage_chance: 0.0,
+                outage_min: 0,
+                outage_max: 0,
             },
             script: Script::Tour,
         }];
@@ -353,9 +525,23 @@ pub fn demo_targets(n: usize) -> Vec<DemoTarget> {
         .map(|i| {
             let (label, addr, mode_tag, profile, script) = roster[i % roster.len()];
             let cycle = i / roster.len();
-            let label = if cycle == 0 { label.to_string() } else { format!("{label}-{}", cycle + 1) };
-            let addr  = if cycle == 0 { addr.to_string() } else { bump_addr(addr, cycle as u8) };
-            DemoTarget { label, addr, mode_tag, profile, script }
+            let label = if cycle == 0 {
+                label.to_string()
+            } else {
+                format!("{label}-{}", cycle + 1)
+            };
+            let addr = if cycle == 0 {
+                addr.to_string()
+            } else {
+                bump_addr(addr, cycle as u8)
+            };
+            DemoTarget {
+                label,
+                addr,
+                mode_tag,
+                profile,
+                script,
+            }
         })
         .collect()
 }
@@ -384,7 +570,7 @@ pub fn decide(profile: &Profile, rng: &mut Rng, down_remaining: &mut u32) -> Res
         Err(())
     } else {
         let spike = rng.f64() < profile.spike_chance;
-        let mult  = if spike { profile.spike_mult } else { 1.0 };
+        let mult = if spike { profile.spike_mult } else { 1.0 };
         let noise = rng.range(-profile.jitter, profile.jitter);
         Ok((profile.base * mult + noise).max(0.1))
     }
@@ -405,12 +591,14 @@ mod tests {
         let mut model = DemoModel::new(target.profile, target.script, 1_000, Rng::from_seed(seed));
         let mut s = TargetState::new(target.label.clone());
         let t0 = crate::time::Instant::now();
-        (0..secs).map(|i| {
-            let now = t0 + Duration::from_secs(i as u64);
-            s.record_sent_at(now, i);
-            s.record_result_at(now, i, model.next_outcome(), DEMO_WINDOW_SECS, false);
-            StatusSummary::from_state(&s, now, 1_000, true).parts()[0].clone()
-        }).collect()
+        (0..secs)
+            .map(|i| {
+                let now = t0 + Duration::from_secs(i as u64);
+                s.record_sent_at(now, i);
+                s.record_result_at(now, i, model.next_outcome(), DEMO_WINDOW_SECS, false);
+                StatusSummary::from_state(&s, now, 1_000, true).parts()[0].clone()
+            })
+            .collect()
     }
 
     #[test]
@@ -418,29 +606,67 @@ mod tests {
         let tour_secs: f64 = TOUR.iter().map(Episode::len_secs).sum();
         let target = &demo_targets(1)[0];
         let wanted = [
-            "ok", "ok, jittery", "ok, degraded, worsening", "ok, degraded, improving",
-            "recovering", "flaky", "lossy, worsening", "struggling", "lossy, improving",
-            "flapping", "down", "ok now",
+            "ok",
+            "ok, jittery",
+            "ok, degraded, worsening",
+            "ok, degraded, improving",
+            "recovering",
+            "flaky",
+            "lossy, worsening",
+            "struggling",
+            "lossy, improving",
+            "flapping",
+            "down",
+            "ok now",
         ];
         for seed in 1..=5 {
-            let seen: BTreeSet<String> = simulate(target, seed, tour_secs as usize + 30).into_iter().collect();
+            let seen: BTreeSet<String> = simulate(target, seed, tour_secs as usize + 30)
+                .into_iter()
+                .collect();
             // A trend word may be attached ("flapping, improving").
-            let shown = |w: &str| [w.to_string(), format!("{w}, improving"), format!("{w}, worsening")].iter().any(|v| seen.contains(v));
+            let shown = |w: &str| {
+                [
+                    w.to_string(),
+                    format!("{w}, improving"),
+                    format!("{w}, worsening"),
+                ]
+                .iter()
+                .any(|v| seen.contains(v))
+            };
             let missing: Vec<&str> = wanted.iter().copied().filter(|w| !shown(w)).collect();
-            assert!(missing.is_empty(), "seed {seed}: tour never showed {missing:?}; saw {seen:?}");
+            assert!(
+                missing.is_empty(),
+                "seed {seed}: tour never showed {missing:?}; saw {seen:?}"
+            );
         }
     }
 
     #[test]
     fn tour_shows_states_in_order() {
         // First appearance of each milestone, in tour order.
-        let order = ["ok, jittery", "ok, degraded, worsening", "flaky", "struggling", "flapping", "ok now"];
+        let order = [
+            "ok, jittery",
+            "ok, degraded, worsening",
+            "flaky",
+            "struggling",
+            "flapping",
+            "ok now",
+        ];
         let tour_secs: f64 = TOUR.iter().map(Episode::len_secs).sum();
         let seen = simulate(&demo_targets(1)[0], 7, tour_secs as usize);
-        let firsts: Vec<usize> = order.iter()
-            .map(|w| seen.iter().position(|v| v == w || v.starts_with(&format!("{w}, "))).unwrap_or_else(|| panic!("never saw {w:?}")))
+        let firsts: Vec<usize> = order
+            .iter()
+            .map(|w| {
+                seen.iter()
+                    .position(|v| v == w || v.starts_with(&format!("{w}, ")))
+                    .unwrap_or_else(|| panic!("never saw {w:?}"))
+            })
             .collect();
-        assert!(firsts.windows(2).all(|p| p[0] < p[1]), "out of order: {:?}", order.iter().zip(&firsts).collect::<Vec<_>>());
+        assert!(
+            firsts.windows(2).all(|p| p[0] < p[1]),
+            "out of order: {:?}",
+            order.iter().zip(&firsts).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -454,8 +680,15 @@ mod tests {
             assert!(seen.len() > 1, "{} never changed state: {seen:?}", t.label);
             kinds.push(seen);
         }
-        let bad = |set: &BTreeSet<String>| set.iter().filter(|v| v.starts_with("struggling") || v.starts_with("flapping")).count();
-        assert!(bad(&kinds[0]) <= bad(&kinds[4]), "home-router should be no worse than branch-relay");
+        let bad = |set: &BTreeSet<String>| {
+            set.iter()
+                .filter(|v| v.starts_with("struggling") || v.starts_with("flapping"))
+                .count()
+        };
+        assert!(
+            bad(&kinds[0]) <= bad(&kinds[4]),
+            "home-router should be no worse than branch-relay"
+        );
     }
 
     #[test]

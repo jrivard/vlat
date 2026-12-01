@@ -31,20 +31,32 @@ use std::sync::Mutex;
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Signal { Int, Term, Hup }
+pub enum Signal {
+    Int,
+    Term,
+    Hup,
+}
 
 impl Signal {
     pub fn name(self) -> &'static str {
-        match self { Signal::Int => "SIGINT", Signal::Term => "SIGTERM", Signal::Hup => "SIGHUP" }
+        match self {
+            Signal::Int => "SIGINT",
+            Signal::Term => "SIGTERM",
+            Signal::Hup => "SIGHUP",
+        }
     }
 
     /// Conventional shell exit status for a process ended by this signal.
     pub fn exit_code(self) -> i32 {
-        128 + match self { Signal::Int => 2, Signal::Term => 15, Signal::Hup => 1 }
+        128 + match self {
+            Signal::Int => 2,
+            Signal::Term => 15,
+            Signal::Hup => 1,
+        }
     }
 }
 
-static FORWARD:    Mutex<Option<mpsc::UnboundedSender<Signal>>> = Mutex::new(None);
+static FORWARD: Mutex<Option<mpsc::UnboundedSender<Signal>>> = Mutex::new(None);
 static ALT_SCREEN: AtomicBool = AtomicBool::new(false);
 
 /// Install the signal listener. Call once, early, from inside the tokio runtime.
@@ -56,7 +68,9 @@ pub fn install() {
             signal(SignalKind::interrupt()),
             signal(SignalKind::terminate()),
             signal(SignalKind::hangup()),
-        ) else { return };
+        ) else {
+            return;
+        };
         loop {
             let sig = tokio::select! {
                 _ = int.recv()  => Signal::Int,
@@ -64,8 +78,14 @@ pub fn install() {
                 _ = hup.recv()  => Signal::Hup,
             };
             // Forward at most once; `take` means any later signal force-exits.
-            let forwarded = FORWARD.lock().unwrap().take().is_some_and(|tx| tx.send(sig).is_ok());
-            if !forwarded { force_exit(sig); }
+            let forwarded = FORWARD
+                .lock()
+                .unwrap()
+                .take()
+                .is_some_and(|tx| tx.send(sig).is_ok());
+            if !forwarded {
+                force_exit(sig);
+            }
         }
     });
 }

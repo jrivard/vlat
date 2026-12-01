@@ -21,13 +21,13 @@
 //! hides them, a one-row strip at the bottom of the plot names the no-data
 //! targets instead: ` ✕ office-vpn   ✕ branch-relay   no data`.
 
+use crate::cli::Args;
+use crate::state::TargetState;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
 };
-use crate::cli::Args;
-use crate::state::TargetState;
 
 /// True when a target has nothing to plot: its window holds drops but no
 /// replies, or its name failed to resolve (so it is never probed). A target
@@ -55,7 +55,7 @@ fn pulse_t(tick: u64) -> f64 {
         0 | 7 => 0,
         1 | 6 => 1,
         2 | 5 => 2,
-        _     => 3,
+        _ => 3,
     };
     step as f64 / 3.0 * 0.75
 }
@@ -67,7 +67,11 @@ const SUFFIX: &str = "no data";
 /// display order, plus how many targets didn't fit. Names are shortened first
 /// (see `labels::condense_for_width`); targets that still don't fit are
 /// dropped from the end and counted in a trailing "+N more".
-fn fit_items(names: &[(usize, String)], budget: usize, condense: bool) -> (Vec<(usize, String)>, usize) {
+fn fit_items(
+    names: &[(usize, String)],
+    budget: usize,
+    condense: bool,
+) -> (Vec<(usize, String)>, usize) {
     let mark_w = 2; // "✕ "
     let raw: Vec<&str> = names.iter().map(|(_, n)| n.as_str()).collect();
     let shortened = if condense {
@@ -82,9 +86,19 @@ fn fit_items(names: &[(usize, String)], budget: usize, condense: bool) -> (Vec<(
     let mut out: Vec<(usize, String)> = Vec::new();
     for (k, ((slot, _), name)) in names.iter().zip(shortened).enumerate() {
         let left = names.len() - k - 1;
-        let more_w = if left > 0 { SEP.chars().count() + format!("+{left} more").chars().count() } else { 0 };
-        let w = if out.is_empty() { 0 } else { SEP.chars().count() } + item_w(&name);
-        if used + w + more_w > budget { break; }
+        let more_w = if left > 0 {
+            SEP.chars().count() + format!("+{left} more").chars().count()
+        } else {
+            0
+        };
+        let w = if out.is_empty() {
+            0
+        } else {
+            SEP.chars().count()
+        } + item_w(&name);
+        if used + w + more_w > budget {
+            break;
+        }
         used += w;
         out.push((*slot, name));
     }
@@ -97,33 +111,50 @@ fn fit_items(names: &[(usize, String)], budget: usize, condense: bool) -> (Vec<(
 /// "no data". `avoid` is a rect already used on that line (the window
 /// label); the strip takes the free side of the row next to it.
 pub fn render_no_data_row(
-    buf:        &mut Buffer,
-    row:        Rect,
-    states:     &[TargetState],
+    buf: &mut Buffer,
+    row: Rect,
+    states: &[TargetState],
     sort_order: &[usize],
-    args:       &Args,
-    tick:       u64,
-    avoid:      Option<Rect>,
+    args: &Args,
+    tick: u64,
+    avoid: Option<Rect>,
 ) {
-    if row.width == 0 || row.height == 0 { return; }
+    if row.width == 0 || row.height == 0 {
+        return;
+    }
     // Free span on this row, leaving a 2-column gap beside `avoid`.
     let (x0, x1) = match avoid.filter(|a| a.y == row.y && a.width > 0) {
         Some(a) if a.x >= row.x + row.width / 2 => (row.x, a.x.saturating_sub(2).max(row.x)),
-        Some(a) => ((a.x + a.width + 2).min(row.x + row.width), row.x + row.width),
-        None    => (row.x, row.x + row.width),
+        Some(a) => (
+            (a.x + a.width + 2).min(row.x + row.width),
+            row.x + row.width,
+        ),
+        None => (row.x, row.x + row.width),
     };
     let x0 = (x0 + 1).min(x1); // one column of margin from the edge/gap
     let budget = (x1 - x0) as usize;
 
-    let names: Vec<(usize, String)> = sort_order.iter().copied()
+    let names: Vec<(usize, String)> = sort_order
+        .iter()
+        .copied()
         .filter(|&slot| slot < states.len() && is_no_data(&states[slot]))
-        .map(|slot| (slot, super::labels::display_label(&states[slot].label).to_string()))
+        .map(|slot| {
+            (
+                slot,
+                super::labels::display_label(&states[slot].label).to_string(),
+            )
+        })
         .collect();
-    if names.is_empty() { return; }
+    if names.is_empty() {
+        return;
+    }
     let (items, hidden) = fit_items(&names, budget, !args.no_condense_labels);
 
     let theme = &args.theme;
-    let drop_rgb = match theme.drop_color { Color::Rgb(r, g, b) => (r, g, b), _ => (255, 60, 60) };
+    let drop_rgb = match theme.drop_color {
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ => (255, 60, 60),
+    };
     let t = pulse_t(tick);
     let dim = Style::default().fg(theme.c(theme.uptime));
     let mark = if args.ascii { "x" } else { "\u{2715}" };
@@ -131,7 +162,9 @@ pub fn render_no_data_row(
     let mut x = x0;
     let put = |buf: &mut Buffer, x: &mut u16, text: &str, style: Style| {
         for ch in text.chars() {
-            if *x >= x1 { return; }
+            if *x >= x1 {
+                return;
+            }
             let cell = &mut buf[(*x, row.y)];
             cell.set_symbol(&ch.to_string());
             cell.set_style(style);
@@ -139,16 +172,34 @@ pub fn render_no_data_row(
         }
     };
     for (k, (slot, name)) in items.iter().enumerate() {
-        if k > 0 { put(buf, &mut x, SEP, dim); }
+        if k > 0 {
+            put(buf, &mut x, SEP, dim);
+        }
         let (r, g, b) = theme.target_color(*slot);
         let (pr, pg, pb) = super::lerp_rgb(r, g, b, drop_rgb.0, drop_rgb.1, drop_rgb.2, t);
-        put(buf, &mut x, mark, Style::default().fg(Color::Rgb(pr, pg, pb)).add_modifier(Modifier::BOLD));
+        put(
+            buf,
+            &mut x,
+            mark,
+            Style::default()
+                .fg(Color::Rgb(pr, pg, pb))
+                .add_modifier(Modifier::BOLD),
+        );
         put(buf, &mut x, " ", dim);
-        put(buf, &mut x, name, Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD));
+        put(
+            buf,
+            &mut x,
+            name,
+            Style::default()
+                .fg(Color::Rgb(r, g, b))
+                .add_modifier(Modifier::BOLD),
+        );
     }
     if hidden > 0 {
         let more = format!("+{hidden} more");
-        if !items.is_empty() { put(buf, &mut x, SEP, dim); }
+        if !items.is_empty() {
+            put(buf, &mut x, SEP, dim);
+        }
         put(buf, &mut x, &more, dim);
     }
     let tail = format!("{SEP}{SUFFIX}");
@@ -162,7 +213,10 @@ mod tests {
     use super::*;
 
     fn names(v: &[&str]) -> Vec<(usize, String)> {
-        v.iter().enumerate().map(|(i, s)| (i, s.to_string())).collect()
+        v.iter()
+            .enumerate()
+            .map(|(i, s)| (i, s.to_string()))
+            .collect()
     }
 
     #[test]

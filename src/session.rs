@@ -41,7 +41,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{Args, ColumnVis, ExtraStat, BaseStat, TlsVersionArg};
+use crate::cli::{Args, BaseStat, ColumnVis, ExtraStat, TlsVersionArg};
 use crate::constants::SESSION_MAX_UNNAMED;
 use crate::output::{epoch_ms_to_iso, iso_timestamp, iso_to_epoch_ms};
 use crate::state::TargetState;
@@ -52,21 +52,21 @@ pub const SESSION_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SessionFile {
-    pub version:           u32,
-    pub name:              Option<String>,
+    pub version: u32,
+    pub name: Option<String>,
     /// ISO 8601 UTC, e.g. "2026-07-03T18:12:54.123Z".
-    pub started_at:        String,
+    pub started_at: String,
     /// ISO 8601 UTC, e.g. "2026-07-03T18:12:54.123Z".
-    pub saved_at:          String,
+    pub saved_at: String,
     /// Original target specs, exactly as given on the command line.
-    pub targets:           Vec<String>,
+    pub targets: Vec<String>,
     /// Settings as CLI token groups, e.g. [["--interval","1000ms"],["-4"]].
-    pub args:              Vec<Vec<String>>,
+    pub args: Vec<Vec<String>>,
     /// Runtime column state - not expressible as CLI tokens, applied post-parse.
-    pub extra_stats:       Vec<String>,
+    pub extra_stats: Vec<String>,
     pub hidden_base_stats: Vec<String>,
-    pub column_vis:        SavedColumnVis,
-    pub target_data:       Vec<TargetData>,
+    pub column_vis: SavedColumnVis,
+    pub target_data: Vec<TargetData>,
 }
 
 impl SessionFile {
@@ -83,10 +83,10 @@ impl SessionFile {
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
 pub struct SavedColumnVis {
-    pub mode:    Option<bool>,
-    pub name:    Option<bool>,
-    pub port:    Option<bool>,
-    pub addr:    Option<bool>,
+    pub mode: Option<bool>,
+    pub name: Option<bool>,
+    pub port: Option<bool>,
+    pub addr: Option<bool>,
     pub resolve: Option<bool>,
 }
 
@@ -94,45 +94,45 @@ pub struct SavedColumnVis {
 /// end-of-session summary table.  Raw sample history is not persisted.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct TargetData {
-    pub label:              String,
+    pub label: String,
     #[serde(default)]
-    pub custom_label:       bool,
+    pub custom_label: bool,
     /// Mode label as shown in the UI, e.g. "tcp" or "tcp:8443".
     #[serde(default)]
-    pub mode_label:         String,
+    pub mode_label: String,
     /// Exec command for exec targets (empty otherwise).
     #[serde(default)]
-    pub exec_cmd:           String,
+    pub exec_cmd: String,
     /// Last resolved IP address, if any.
     #[serde(default)]
-    pub addr:               Option<String>,
-    pub total_sent:         u64,
-    pub drops:              u32,
-    pub dups:               u32,
-    pub latency_sum:        f64,
-    pub latency_sq_sum:     f64,
-    pub jitter_sum:         f64,
-    pub jitter_count:       u64,
-    pub lifetime_min:       f64,
-    pub lifetime_max:       f64,
-    pub max_drop_streak:    u32,
-    pub ip_changes:         u32,
-    pub srtt:               f64,
+    pub addr: Option<String>,
+    pub total_sent: u64,
+    pub drops: u32,
+    pub dups: u32,
+    pub latency_sum: f64,
+    pub latency_sq_sum: f64,
+    pub jitter_sum: f64,
+    pub jitter_count: u64,
+    pub lifetime_min: f64,
+    pub lifetime_max: f64,
+    pub max_drop_streak: u32,
+    pub ip_changes: u32,
+    pub srtt: f64,
     /// Lifetime RTT / jitter histograms (percentiles, median, jitpct).
     /// Absent in sessions saved before they existed: those restore empty.
     #[serde(default, skip_serializing_if = "LogHistogram::is_empty")]
-    pub rtt_hist:           LogHistogram,
+    pub rtt_hist: LogHistogram,
     #[serde(default, skip_serializing_if = "LogHistogram::is_empty")]
-    pub jitter_hist:        LogHistogram,
+    pub jitter_hist: LogHistogram,
 }
 
 // ── runtime context ──────────────────────────────────────────────────────────
 
 /// Everything app::run needs to save the session.
 pub struct SessionCtx {
-    pub enabled:       bool,
-    pub name:          Option<String>,
-    pub path:          PathBuf,
+    pub enabled: bool,
+    pub name: Option<String>,
+    pub path: PathBuf,
     pub started_at_ms: u64,
 }
 
@@ -149,59 +149,94 @@ impl SessionCtx {
         let started_at_ms = epoch_ms();
         let path = match &name {
             Some(n) => named_session_path(n),
-            None    => sessions_dir().join(format!("auto-{}.json", filename_stamp(started_at_ms))),
+            None => sessions_dir().join(format!("auto-{}.json", filename_stamp(started_at_ms))),
         };
-        SessionCtx { enabled, name, path, started_at_ms }
+        SessionCtx {
+            enabled,
+            name,
+            path,
+            started_at_ms,
+        }
     }
 
     /// Context re-running a saved session. A restarted session keeps writing to
     /// its own file (same name, same slot in the rotation) unless the user
     /// renames it with --session-name.  Probing starts fresh, so `started_at`
     /// is now, not the saved session's start time.
-    pub fn restarted(enabled: bool, cli_name: Option<String>, path: PathBuf, saved_name: Option<String>) -> Self {
+    pub fn restarted(
+        enabled: bool,
+        cli_name: Option<String>,
+        path: PathBuf,
+        saved_name: Option<String>,
+    ) -> Self {
         let name = cli_name.or_else(|| saved_name.clone());
         let path = match (&name, &saved_name) {
             (Some(n), saved) if saved.as_ref() != Some(n) => named_session_path(n),
             _ => path,
         };
-        SessionCtx { enabled, name, path, started_at_ms: epoch_ms() }
+        SessionCtx {
+            enabled,
+            name,
+            path,
+            started_at_ms: epoch_ms(),
+        }
     }
 
     /// The command that prints this run's summary from its saved session -
     /// `vlat --summary`, with the name for a named session - or `None` when
     /// this run isn't being saved (`--no-session`, an unnamed `--demo`).
     pub fn summary_command(&self) -> Option<String> {
-        if !self.enabled { return None; }
+        if !self.enabled {
+            return None;
+        }
         Some(match &self.name {
             Some(n) => format!("vlat --summary {}", shell_quote(n)),
-            None    => "vlat --summary".to_string(),
+            None => "vlat --summary".to_string(),
         })
     }
 
     /// Snapshot the current run to disk (atomic write) and rotate old
     /// unnamed sessions.  Failures are logged, never fatal.  Returns whether
     /// the snapshot was written (`false` when disabled or the write failed).
-    pub fn save(&self, args: &Args, rt: &RuntimeSettings, states: &[TargetState], mode_labels: &[String]) -> bool {
-        if !self.enabled { return false; }
+    pub fn save(
+        &self,
+        args: &Args,
+        rt: &RuntimeSettings,
+        states: &[TargetState],
+        mode_labels: &[String],
+    ) -> bool {
+        if !self.enabled {
+            return false;
+        }
         let file = SessionFile {
-            version:           SESSION_VERSION,
-            name:              self.name.clone(),
-            started_at:        epoch_ms_to_iso(self.started_at_ms),
-            saved_at:          iso_timestamp(),
-            targets:           args.targets.clone(),
-            args:              settings_tokens(args, rt),
-            extra_stats:       args.extra_stats.iter().map(|s| stat_cli_name(s).to_string()).collect(),
-            hidden_base_stats: args.hidden_base_stats.iter().map(|s| base_stat_name(s).to_string()).collect(),
-            column_vis:        SavedColumnVis {
-                mode:    args.column_vis.mode,
-                name:    args.column_vis.name,
-                port:    args.column_vis.port,
-                addr:    args.column_vis.addr,
+            version: SESSION_VERSION,
+            name: self.name.clone(),
+            started_at: epoch_ms_to_iso(self.started_at_ms),
+            saved_at: iso_timestamp(),
+            targets: args.targets.clone(),
+            args: settings_tokens(args, rt),
+            extra_stats: args
+                .extra_stats
+                .iter()
+                .map(|s| stat_cli_name(s).to_string())
+                .collect(),
+            hidden_base_stats: args
+                .hidden_base_stats
+                .iter()
+                .map(|s| base_stat_name(s).to_string())
+                .collect(),
+            column_vis: SavedColumnVis {
+                mode: args.column_vis.mode,
+                name: args.column_vis.name,
+                port: args.column_vis.port,
+                addr: args.column_vis.addr,
                 resolve: args.column_vis.resolve,
             },
-            target_data:       states.iter().zip(mode_labels.iter())
-                                   .map(|(s, m)| target_data_from(s, m))
-                                   .collect(),
+            target_data: states
+                .iter()
+                .zip(mode_labels.iter())
+                .map(|(s, m)| target_data_from(s, m))
+                .collect(),
         };
         if let Err(e) = write_atomic(&self.path, &file) {
             crate::logfile::write(&format!("session: save failed: {}", e));
@@ -234,11 +269,23 @@ fn named_session_path(name: &str) -> PathBuf {
 fn slug(name: &str) -> String {
     let mut out: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
-    while out.contains("--") { out = out.replace("--", "-"); }
+    while out.contains("--") {
+        out = out.replace("--", "-");
+    }
     let out = out.trim_matches('-').to_string();
-    if out.is_empty() { "unnamed".to_string() } else { out }
+    if out.is_empty() {
+        "unnamed".to_string()
+    } else {
+        out
+    }
 }
 
 pub fn epoch_ms() -> u64 {
@@ -280,14 +327,24 @@ fn same_config(a: &SessionFile, b: &SessionFile) -> bool {
 /// each unique config appears at most once among the automatic saves.  Named
 /// sessions are never touched.
 fn dedupe_unnamed(current_path: &Path, current: &SessionFile) {
-    let Ok(entries) = std::fs::read_dir(sessions_dir()) else { return };
+    let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
+        return;
+    };
     for entry in entries.flatten() {
         let p = entry.path();
-        if p == current_path { continue; }
-        let is_auto = p.file_name().and_then(|f| f.to_str())
+        if p == current_path {
+            continue;
+        }
+        let is_auto = p
+            .file_name()
+            .and_then(|f| f.to_str())
             .is_some_and(|f| f.starts_with("auto-") && f.ends_with(".json"));
-        if !is_auto { continue; }
-        let Ok(other) = load_session(&p) else { continue };
+        if !is_auto {
+            continue;
+        }
+        let Ok(other) = load_session(&p) else {
+            continue;
+        };
         if same_config(&other, current) {
             let _ = std::fs::remove_file(&p);
         }
@@ -296,21 +353,31 @@ fn dedupe_unnamed(current_path: &Path, current: &SessionFile) {
 
 /// Keep the SESSION_MAX_UNNAMED newest auto-saved sessions; named ones are exempt.
 fn rotate_unnamed() {
-    let Ok(entries) = std::fs::read_dir(sessions_dir()) else { return };
+    let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
+        return;
+    };
     let mut unnamed: Vec<(u64, PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
             let p = e.path();
             let fname = p.file_name()?.to_str()?;
-            if !fname.starts_with("auto-") || !fname.ends_with(".json") { return None; }
-            let mtime = e.metadata().ok()?
-                .modified().ok()?
-                .duration_since(UNIX_EPOCH).ok()?
+            if !fname.starts_with("auto-") || !fname.ends_with(".json") {
+                return None;
+            }
+            let mtime = e
+                .metadata()
+                .ok()?
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
                 .as_millis() as u64;
             Some((mtime, p))
         })
         .collect();
-    if unnamed.len() <= SESSION_MAX_UNNAMED { return; }
+    if unnamed.len() <= SESSION_MAX_UNNAMED {
+        return;
+    }
     unnamed.sort_by_key(|e| std::cmp::Reverse(e.0)); // newest first
     for (_, p) in unnamed.drain(SESSION_MAX_UNNAMED..) {
         let _ = std::fs::remove_file(p);
@@ -319,25 +386,25 @@ fn rotate_unnamed() {
 
 fn target_data_from(s: &TargetState, mode_label: &str) -> TargetData {
     TargetData {
-        label:              s.label.clone(),
-        custom_label:       s.custom_label,
-        mode_label:         mode_label.to_string(),
-        exec_cmd:           s.exec_cmd.clone(),
-        addr:               s.current_ip.map(|ip| ip.to_string()),
-        total_sent:         s.total_sent,
-        drops:              s.drops,
-        dups:               s.dups,
-        latency_sum:        s.latency_sum,
-        latency_sq_sum:     s.latency_sq_sum,
-        jitter_sum:         s.jitter_sum,
-        jitter_count:       s.jitter_count,
-        lifetime_min:       s.lifetime_min,
-        lifetime_max:       s.lifetime_max,
-        max_drop_streak:    s.max_drop_streak,
-        ip_changes:         s.ip_changes,
-        srtt:               s.srtt,
-        rtt_hist:           s.life_rtt_hist.clone(),
-        jitter_hist:        s.life_jitter_hist.clone(),
+        label: s.label.clone(),
+        custom_label: s.custom_label,
+        mode_label: mode_label.to_string(),
+        exec_cmd: s.exec_cmd.clone(),
+        addr: s.current_ip.map(|ip| ip.to_string()),
+        total_sent: s.total_sent,
+        drops: s.drops,
+        dups: s.dups,
+        latency_sum: s.latency_sum,
+        latency_sq_sum: s.latency_sq_sum,
+        jitter_sum: s.jitter_sum,
+        jitter_count: s.jitter_count,
+        lifetime_min: s.lifetime_min,
+        lifetime_max: s.lifetime_max,
+        max_drop_streak: s.max_drop_streak,
+        ip_changes: s.ip_changes,
+        srtt: s.srtt,
+        rtt_hist: s.life_rtt_hist.clone(),
+        jitter_hist: s.life_jitter_hist.clone(),
     }
 }
 
@@ -348,35 +415,77 @@ fn target_data_from(s: &TargetState, mode_label: &str) -> TargetData {
 /// restarted/copied command line shows only what the user actually changed.
 /// --count is deliberately not saved: restored totals already meet the limit,
 /// so a restarted count-run would exit immediately.
+#[expect(clippy::too_many_lines)]
 fn settings_tokens(args: &Args, rt: &RuntimeSettings) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = Vec::new();
     macro_rules! flag {
-        ($name:literal, $on:expr) => { if $on { out.push(vec![$name.to_string()]) } };
+        ($name:literal, $on:expr) => {
+            if $on {
+                out.push(vec![$name.to_string()])
+            }
+        };
     }
     macro_rules! val {
-        ($name:literal, $v:expr) => { out.push(vec![$name.to_string(), $v]) };
+        ($name:literal, $v:expr) => {
+            out.push(vec![$name.to_string(), $v])
+        };
     }
     macro_rules! val_ne {
         ($name:literal, $cur:expr, $default:expr, $v:expr) => {
-            if $cur != $default { out.push(vec![$name.to_string(), $v]) }
+            if $cur != $default {
+                out.push(vec![$name.to_string(), $v])
+            }
         };
     }
     macro_rules! opt {
-        ($name:literal, $v:expr) => { if let Some(v) = $v { out.push(vec![$name.to_string(), v.to_string()]) } };
+        ($name:literal, $v:expr) => {
+            if let Some(v) = $v {
+                out.push(vec![$name.to_string(), v.to_string()])
+            }
+        };
     }
 
     val_ne!("--view", rt.view, "single", rt.view.to_string());
     // Theme::colorful() is named "colorful" internally but "default" on the CLI.
-    let theme = if args.theme.name == "colorful" { "default".to_string() } else { args.theme.name.to_string() };
+    let theme = if args.theme.name == "colorful" {
+        "default".to_string()
+    } else {
+        args.theme.name.to_string()
+    };
     val_ne!("--theme", theme, "default", theme.clone());
     val_ne!("--sort", rt.sort, "none", rt.sort.to_string());
     flag!("--reverse-sort", args.reverse_sort);
     val_ne!("--keys", rt.keys, true, rt.keys.to_string());
-    val_ne!("--interval", args.interval, 1000, format!("{}ms", args.interval));
-    val_ne!("--timeout", args.timeout, 10.0, format!("{}s", args.timeout));
-    val_ne!("--window", args.window, crate::constants::DEFAULT_WINDOW_SECS, format!("{}s", args.window));
-    val_ne!("--graph-interval", args.graph_interval, 1000, format!("{}ms", args.graph_interval));
-    val_ne!("--history-rows", args.history_rows, crate::constants::SINGLE_HISTORY_ROWS, args.history_rows.to_string());
+    val_ne!(
+        "--interval",
+        args.interval,
+        1000,
+        format!("{}ms", args.interval)
+    );
+    val_ne!(
+        "--timeout",
+        args.timeout,
+        10.0,
+        format!("{}s", args.timeout)
+    );
+    val_ne!(
+        "--window",
+        args.window,
+        crate::constants::DEFAULT_WINDOW_SECS,
+        format!("{}s", args.window)
+    );
+    val_ne!(
+        "--graph-interval",
+        args.graph_interval,
+        1000,
+        format!("{}ms", args.graph_interval)
+    );
+    val_ne!(
+        "--history-rows",
+        args.history_rows,
+        crate::constants::SINGLE_HISTORY_ROWS,
+        args.history_rows.to_string()
+    );
     opt!("--span", args.span.map(|s| format!("{}s", s)));
     opt!("--max-range", args.max_range);
     if let Some(m) = &args.mode {
@@ -387,13 +496,33 @@ fn settings_tokens(args: &Args, rt: &RuntimeSettings) -> Vec<Vec<String>> {
     flag!("-6", args.ipv6);
     flag!("--dual-stack", args.dual_stack);
     opt!("--bind", args.bind_addr.as_ref());
-    val_ne!("--resolve-interval", args.resolve_interval, 300, format!("{}s", args.resolve_interval));
+    val_ne!(
+        "--resolve-interval",
+        args.resolve_interval,
+        300,
+        format!("{}s", args.resolve_interval)
+    );
     opt!("--dns-server", args.dns_server.as_ref());
     flag!("--no-dns-refresh", args.no_dns_refresh);
-    val_ne!("--tcp-port", args.tcp_port, crate::constants::DEFAULT_TCP_PORT, args.tcp_port.to_string());
-    val_ne!("--udp-port", args.udp_port, crate::constants::DEFAULT_UDP_PORT, args.udp_port.to_string());
+    val_ne!(
+        "--tcp-port",
+        args.tcp_port,
+        crate::constants::DEFAULT_TCP_PORT,
+        args.tcp_port.to_string()
+    );
+    val_ne!(
+        "--udp-port",
+        args.udp_port,
+        crate::constants::DEFAULT_UDP_PORT,
+        args.udp_port.to_string()
+    );
     val_ne!("--http-path", args.http_path, "/", args.http_path.clone());
-    val_ne!("--dns-query", args.dns_query, crate::constants::DEFAULT_DNS_QUERY, args.dns_query.clone());
+    val_ne!(
+        "--dns-query",
+        args.dns_query,
+        crate::constants::DEFAULT_DNS_QUERY,
+        args.dns_query.clone()
+    );
     flag!("--tls-no-verify", args.tls_no_verify);
     opt!("--tls-cert", args.tls_cert.as_ref());
     match args.tls_version {
@@ -423,7 +552,8 @@ pub fn load_session(path: &Path) -> Result<SessionFile, String> {
     if file.version > SESSION_VERSION {
         return Err(format!(
             "'{}' was saved by a newer vlat (session version {})",
-            path.display(), file.version
+            path.display(),
+            file.version
         ));
     }
     Ok(file)
@@ -431,12 +561,16 @@ pub fn load_session(path: &Path) -> Result<SessionFile, String> {
 
 /// All readable sessions, newest first.  Unparseable files are skipped.
 pub fn list_sessions() -> Vec<(PathBuf, SessionFile)> {
-    let Ok(entries) = std::fs::read_dir(sessions_dir()) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
+        return Vec::new();
+    };
     let mut out: Vec<(PathBuf, SessionFile)> = entries
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("json") { return None; }
+            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                return None;
+            }
             let s = load_session(&p).ok()?;
             Some((p, s))
         })
@@ -448,20 +582,32 @@ pub fn list_sessions() -> Vec<(PathBuf, SessionFile)> {
 /// Find a saved session by its name (exact match, then slug match).
 pub fn find_by_name(name: &str) -> Option<(PathBuf, SessionFile)> {
     let sessions = list_sessions();
-    sessions.iter()
+    sessions
+        .iter()
         .find(|(_, s)| s.name.as_deref() == Some(name))
-        .or_else(|| sessions.iter().find(|(_, s)| s.name.as_deref().map(slug).as_deref() == Some(&slug(name))))
+        .or_else(|| {
+            sessions
+                .iter()
+                .find(|(_, s)| s.name.as_deref().map(slug).as_deref() == Some(&slug(name)))
+        })
         .cloned()
 }
 
 pub fn named_sessions() -> Vec<String> {
-    list_sessions().into_iter().filter_map(|(_, s)| s.name).collect()
+    list_sessions()
+        .into_iter()
+        .filter_map(|(_, s)| s.name)
+        .collect()
 }
 
 /// Build the argv tokens to splice in ahead of the user's own arguments:
 /// saved settings (minus any group whose flag the user passed explicitly)
 /// followed by the saved target specs.
-pub fn restart_argv(session: &SessionFile, cmd: &clap::Command, user_set: &HashSet<String>) -> Vec<String> {
+pub fn restart_argv(
+    session: &SessionFile,
+    cmd: &clap::Command,
+    user_set: &HashSet<String>,
+) -> Vec<String> {
     let mut out = Vec::new();
     for group in &session.args {
         let Some(first) = group.first() else { continue };
@@ -470,8 +616,15 @@ pub fn restart_argv(session: &SessionFile, cmd: &clap::Command, user_set: &HashS
             // Older versions saved values --max-range no longer accepts.
             Some(id) if id == "max_range" => {
                 use crate::ui::dialogs::{SCALE_CUSTOM_MAX, SCALE_CUSTOM_MIN};
-                if let Some(v) = group.get(1).and_then(|v| v.parse::<f64>().ok()).filter(|v| !v.is_nan()) {
-                    out.extend([first.clone(), v.clamp(SCALE_CUSTOM_MIN, SCALE_CUSTOM_MAX).to_string()]);
+                if let Some(v) = group
+                    .get(1)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| !v.is_nan())
+                {
+                    out.extend([
+                        first.clone(),
+                        v.clamp(SCALE_CUSTOM_MIN, SCALE_CUSTOM_MAX).to_string(),
+                    ]);
                 }
             }
             Some(_) => out.extend(group.iter().cloned()),
@@ -505,15 +658,25 @@ fn token_arg_id(cmd: &clap::Command, token: &str) -> Option<String> {
 /// Apply the saved column state after arg parsing.  Skipped entirely when the
 /// user passed --columns explicitly (their choice wins).
 pub fn apply_saved_columns(args: &mut Args, session: &SessionFile, user_set_columns: bool) {
-    if user_set_columns { return; }
-    args.extra_stats = session.extra_stats.iter().filter_map(|n| stat_from_name(n)).collect();
+    if user_set_columns {
+        return;
+    }
+    args.extra_stats = session
+        .extra_stats
+        .iter()
+        .filter_map(|n| stat_from_name(n))
+        .collect();
     crate::cli::sort_extra_stats(&mut args.extra_stats);
-    args.hidden_base_stats = session.hidden_base_stats.iter().filter_map(|n| base_stat_from_name(n)).collect();
+    args.hidden_base_stats = session
+        .hidden_base_stats
+        .iter()
+        .filter_map(|n| base_stat_from_name(n))
+        .collect();
     args.column_vis = ColumnVis {
-        mode:    session.column_vis.mode,
-        name:    session.column_vis.name,
-        port:    session.column_vis.port,
-        addr:    session.column_vis.addr,
+        mode: session.column_vis.mode,
+        name: session.column_vis.name,
+        port: session.column_vis.port,
+        addr: session.column_vis.addr,
         resolve: session.column_vis.resolve,
     };
 }
@@ -523,10 +686,15 @@ pub fn apply_saved_columns(args: &mut Args, session: &SessionFile, user_set_colu
 /// Compact age string: "3m ago", "5h ago", "2d ago".
 fn age_str(saved_at_ms: u64) -> String {
     let secs = epoch_ms().saturating_sub(saved_at_ms) / 1000;
-    if secs < 60          { format!("{}s ago", secs) }
-    else if secs < 3_600  { format!("{}m ago", secs / 60) }
-    else if secs < 86_400 { format!("{}h ago", secs / 3_600) }
-    else                  { format!("{}d ago", secs / 86_400) }
+    if secs < 60 {
+        format!("{}s ago", secs)
+    } else if secs < 3_600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3_600)
+    } else {
+        format!("{}d ago", secs / 86_400)
+    }
 }
 
 /// What the user picked a session for.
@@ -550,9 +718,15 @@ pub fn effective_command(args: &Args, rt: &RuntimeSettings) -> String {
 
 fn command_line(groups: &[Vec<String>], targets: &[String]) -> String {
     let mut tokens: Vec<String> = vec!["vlat".to_string()];
-    for group in groups { tokens.extend(group.iter().cloned()); }
+    for group in groups {
+        tokens.extend(group.iter().cloned());
+    }
     tokens.extend(targets.iter().cloned());
-    tokens.iter().map(|t| shell_quote(t)).collect::<Vec<_>>().join(" ")
+    tokens
+        .iter()
+        .map(|t| shell_quote(t))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Quote a token for a POSIX shell if it contains anything unsafe.
@@ -600,7 +774,11 @@ fn rename_session(entry: &mut (PathBuf, SessionFile), new_name: &str) -> Result<
 
 /// One row of the picker's session list: a section divider, a blank spacer,
 /// or a session at the given index into the picker's `sessions` vec.
-enum PickerRow { Header(&'static str), Blank, Item(usize) }
+enum PickerRow {
+    Header(&'static str),
+    Blank,
+    Item(usize),
+}
 
 /// Lay `sessions` out for display: named sessions first (in their existing
 /// recency order), then unnamed ones, with a labeled divider - and a blank
@@ -608,8 +786,12 @@ enum PickerRow { Header(&'static str), Blank, Item(usize) }
 /// When every session is the same kind, there's nothing to separate, so it's
 /// returned as a single flat list with no headers.
 fn picker_rows(sessions: &[(PathBuf, SessionFile)]) -> Vec<PickerRow> {
-    let named:   Vec<usize> = (0..sessions.len()).filter(|&i| sessions[i].1.name.is_some()).collect();
-    let unnamed: Vec<usize> = (0..sessions.len()).filter(|&i| sessions[i].1.name.is_none()).collect();
+    let named: Vec<usize> = (0..sessions.len())
+        .filter(|&i| sessions[i].1.name.is_some())
+        .collect();
+    let unnamed: Vec<usize> = (0..sessions.len())
+        .filter(|&i| sessions[i].1.name.is_none())
+        .collect();
     let mut rows = Vec::with_capacity(sessions.len() + 3);
     if !named.is_empty() && !unnamed.is_empty() {
         rows.push(PickerRow::Header("named sessions"));
@@ -635,7 +817,11 @@ fn picker_rows(sessions: &[(PathBuf, SessionFile)]) -> Vec<PickerRow> {
 /// details dialog. `r`/`d` each open their own small confirm dialog rather
 /// than editing inline.
 #[expect(clippy::too_many_lines)]
-pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathBuf, SessionFile, PickerAction)>> {
+pub fn run_picker(
+    theme_name: crate::cli::ThemeName,
+) -> io::Result<Option<(PathBuf, SessionFile, PickerAction)>> {
+    use crate::cli::ThemeName;
+    use crate::ui::dialogs::centered_rect;
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use crossterm::terminal;
     use ratatui::backend::CrosstermBackend;
@@ -645,8 +831,6 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
     use ratatui::widgets::{Block, Borders, Clear, Paragraph};
     use ratatui::{Terminal, TerminalOptions, Viewport};
     use std::time::Instant;
-    use crate::cli::ThemeName;
-    use crate::ui::dialogs::centered_rect;
 
     // Live theme state - Shift+T cycles it while the picker is open, purely
     // for how the picker itself renders (the eventual monitor run resolves
@@ -660,7 +844,9 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
     const UNNAMED: &str = "(unnamed)";
 
     let mut sessions = list_sessions();
-    if sessions.is_empty() { return Ok(None); }
+    if sessions.is_empty() {
+        return Ok(None);
+    }
 
     const MAX_ROWS: usize = 10;
     const FLASH_SECS: u64 = 3;
@@ -673,9 +859,12 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
 
     terminal::enable_raw_mode()?;
     let backend = CrosstermBackend::new(io::stdout());
-    let mut term = Terminal::with_options(backend, TerminalOptions {
-        viewport: Viewport::Inline(viewport_h),
-    })?;
+    let mut term = Terminal::with_options(
+        backend,
+        TerminalOptions {
+            viewport: Viewport::Inline(viewport_h),
+        },
+    )?;
 
     // Grow the inline viewport to fit `needed` rows. Never shrinks back -
     // same convention as `ensure_dialog_space!` in app.rs.
@@ -693,35 +882,43 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                     out.flush()?;
                 }
                 let backend = CrosstermBackend::new(io::stdout());
-                term = Terminal::with_options(backend, TerminalOptions {
-                    viewport: Viewport::Inline(needed),
-                })?;
+                term = Terminal::with_options(
+                    backend,
+                    TerminalOptions {
+                        viewport: Viewport::Inline(needed),
+                    },
+                )?;
             }
-        }
+        };
     }
 
     // Default to the most recent named session, if one exists - `sessions` is
     // already newest-first, so that's just the first named entry. Falls back
     // to the most recent session overall (index 0) when there are no named
     // sessions at all.
-    let mut selected: usize = sessions.iter().position(|(_, s)| s.name.is_some()).unwrap_or(0);
-    let mut scroll:   usize = 0;
-    let mut chosen:   Option<(PathBuf, SessionFile, PickerAction)> = None;
+    let mut selected: usize = sessions
+        .iter()
+        .position(|(_, s)| s.name.is_some())
+        .unwrap_or(0);
+    let mut scroll: usize = 0;
+    let mut chosen: Option<(PathBuf, SessionFile, PickerAction)> = None;
     // Details dialog open for `selected` (CLI summary + stats + action menu).
-    let mut detail:   bool = false;
+    let mut detail: bool = false;
     // Index of the highlighted row in the details dialog's action menu.
     let mut detail_sel: usize = 0;
     // Some(buffer) while the dedicated rename dialog is open.
-    let mut rename:   Option<String> = None;
+    let mut rename: Option<String> = None;
     // True while the dedicated delete-confirm dialog is open.
     let mut confirm_delete: bool = false;
     // True while the '?' help overlay is open.
     let mut help: bool = false;
     // Transient status line: (message, is_error, shown_at).
-    let mut flash:    Option<(String, bool, Instant)> = None;
+    let mut flash: Option<(String, bool, Instant)> = None;
 
     loop {
-        if sessions.is_empty() { break; }
+        if sessions.is_empty() {
+            break;
+        }
         selected = selected.min(sessions.len() - 1);
         // `scroll`/`rows` index into the display list (`prows`), not directly
         // into `sessions` - section headers occupy rows too. Recomputed every
@@ -730,18 +927,35 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
         let prows = picker_rows(&sessions);
         let rows = prows.len().min(MAX_ROWS);
         ensure_space!((rows as u16) + 6);
-        let sel_row = prows.iter().position(|r| matches!(r, PickerRow::Item(i) if *i == selected)).unwrap_or(0);
-        if sel_row < scroll { scroll = sel_row; }
-        if sel_row >= scroll + rows { scroll = sel_row + 1 - rows; }
+        let sel_row = prows
+            .iter()
+            .position(|r| matches!(r, PickerRow::Item(i) if *i == selected))
+            .unwrap_or(0);
+        if sel_row < scroll {
+            scroll = sel_row;
+        }
+        if sel_row >= scroll + rows {
+            scroll = sel_row + 1 - rows;
+        }
         if let Some((_, _, at)) = &flash {
-            if at.elapsed().as_secs() >= FLASH_SECS { flash = None; }
+            if at.elapsed().as_secs() >= FLASH_SECS {
+                flash = None;
+            }
         }
 
         // Precompute the details dialog body so its height is known before
         // drawing - the viewport must be grown (if needed) before term.draw.
         let detail_body: Option<Vec<Line<'static>>> = if detail {
-            Some(build_detail_lines(&sessions[selected].1, dialog_w as usize, flash.as_ref(), detail_sel, &theme))
-        } else { None };
+            Some(build_detail_lines(
+                &sessions[selected].1,
+                dialog_w as usize,
+                flash.as_ref(),
+                detail_sel,
+                &theme,
+            ))
+        } else {
+            None
+        };
 
         // +2 extra to leave room for the outer list block's own border, since
         // overlays are centered within its `inner` rect, not the full frame.
@@ -757,51 +971,85 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
 
         term.draw(|f| {
             let area = f.area();
-            let key = |s: &str| Span::styled(s.to_string(), Style::default().fg(theme.dlg_help_key));
-            let lbl = |s: &str| Span::styled(s.to_string(), Style::default().fg(theme.c(theme.dlg_help_label)));
+            let key =
+                |s: &str| Span::styled(s.to_string(), Style::default().fg(theme.dlg_help_key));
+            let lbl = |s: &str| {
+                Span::styled(
+                    s.to_string(),
+                    Style::default().fg(theme.c(theme.dlg_help_label)),
+                )
+            };
             let footer = vec![
-                key(" ↑↓"),         lbl(" select  "),
-                key("Enter/Space"), lbl(" details  "),
-                key("s"),           lbl(" summary  "),
-                key("c"),           lbl(" copy cmd  "),
-                key("r"),           lbl(" rename  "),
-                key("d"),           lbl(" delete  "),
-                key("?"),           lbl(" help  "),
-                key("q"),           lbl(" quit "),
+                key(" ↑↓"),
+                lbl(" select  "),
+                key("Enter/Space"),
+                lbl(" details  "),
+                key("s"),
+                lbl(" summary  "),
+                key("c"),
+                lbl(" copy cmd  "),
+                key("r"),
+                lbl(" rename  "),
+                key("d"),
+                lbl(" delete  "),
+                key("?"),
+                lbl(" help  "),
+                key("q"),
+                lbl(" quit "),
             ];
             let block = Block::default()
                 .borders(Borders::ALL)
-                .title(Span::styled(" vlat - saved sessions ",
-                    Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::BOLD)))
+                .title(Span::styled(
+                    " vlat - saved sessions ",
+                    Style::default()
+                        .fg(theme.dlg_help_title)
+                        .add_modifier(Modifier::BOLD),
+                ))
                 .title_bottom(Line::from(footer));
             let inner = block.inner(area);
             f.render_widget(block, area);
 
             let any_named = sessions.iter().any(|(_, s)| s.name.is_some());
             let name_w = if any_named {
-                sessions.iter()
-                    .map(|(_, s)| s.name.as_ref().map(|n| n.chars().count()).unwrap_or(UNNAMED.chars().count()))
+                sessions
+                    .iter()
+                    .map(|(_, s)| {
+                        s.name
+                            .as_ref()
+                            .map(|n| n.chars().count())
+                            .unwrap_or(UNNAMED.chars().count())
+                    })
                     .max()
                     .unwrap_or(0)
                     .min(20)
-            } else { 0 };
+            } else {
+                0
+            };
 
             // Selected-row bar: same black-on-accent convention as the
             // theme/sort pickers elsewhere in the app.
-            let sel_fg = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
-            let dim    = Style::default().fg(theme.c(theme.dlg_help_label));
-            let faint  = dim.add_modifier(Modifier::DIM);
+            let sel_fg = Style::default()
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD);
+            let dim = Style::default().fg(theme.c(theme.dlg_help_label));
+            let faint = dim.add_modifier(Modifier::DIM);
 
             // Column header - the row format below otherwise has to be
             // learned by inference.
             let mut header_spans = vec![Span::raw("  ")];
             if name_w > 0 {
-                header_spans.push(Span::styled(format!("{:<w$}", "name", w = name_w + 2), faint));
+                header_spans.push(Span::styled(
+                    format!("{:<w$}", "name", w = name_w + 2),
+                    faint,
+                ));
             }
             header_spans.push(Span::styled(format!("{:<18}", "date"), faint));
             header_spans.push(Span::styled(format!("{:<11}", "age"), faint));
             header_spans.push(Span::styled("targets", faint));
-            f.render_widget(Paragraph::new(Line::from(header_spans)), Rect::new(inner.x, inner.y, inner.width, 1));
+            f.render_widget(
+                Paragraph::new(Line::from(header_spans)),
+                Rect::new(inner.x, inner.y, inner.width, 1),
+            );
 
             // Scroll hints - reserved lines above/below the visible window
             // rather than squeezed onto the header/footer, so the list
@@ -810,12 +1058,25 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
             let more_above = scroll;
             let more_below = prows.len().saturating_sub(scroll + rows);
             let scroll_up_line = if more_above > 0 {
-                Line::from(Span::styled(format!("  ↑ {} more above", more_above), faint))
-            } else { Line::raw("") };
+                Line::from(Span::styled(
+                    format!("  ↑ {} more above", more_above),
+                    faint,
+                ))
+            } else {
+                Line::raw("")
+            };
             let scroll_down_line = if more_below > 0 {
-                Line::from(Span::styled(format!("  ↓ {} more below", more_below), faint))
-            } else { Line::raw("") };
-            f.render_widget(Paragraph::new(scroll_up_line), Rect::new(inner.x, inner.y + 1, inner.width, 1));
+                Line::from(Span::styled(
+                    format!("  ↓ {} more below", more_below),
+                    faint,
+                ))
+            } else {
+                Line::raw("")
+            };
+            f.render_widget(
+                Paragraph::new(scroll_up_line),
+                Rect::new(inner.x, inner.y + 1, inner.width, 1),
+            );
 
             let rows_y = inner.y + 2;
             for (row, prow) in (scroll..(scroll + rows).min(prows.len())).enumerate() {
@@ -829,14 +1090,19 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                         // groups read as clearly separate blocks, not just a
                         // labeled line among the rows.
                         let style = if *label == "named sessions" {
-                            Style::default().fg(theme.dlg_help_title).add_modifier(Modifier::BOLD)
+                            Style::default()
+                                .fg(theme.dlg_help_title)
+                                .add_modifier(Modifier::BOLD)
                         } else {
                             dim
                         };
                         let prefix = format!("  \u{2500}\u{2500} {} ", label);
                         let fill = (inner.width as usize).saturating_sub(prefix.chars().count());
                         let text = format!("{}{}", prefix, "\u{2500}".repeat(fill));
-                        f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), line_area);
+                        f.render_widget(
+                            Paragraph::new(Line::from(Span::styled(text, style))),
+                            line_area,
+                        );
                         continue;
                     }
                     PickerRow::Item(idx) => *idx,
@@ -848,27 +1114,58 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                 let date = crate::logfile::format_epoch_secs(saved_at_ms / 1000);
                 let date = date.trim_end_matches('Z');
                 let date = &date[..date.len().saturating_sub(3)]; // drop :SS
-                let mut spans = vec![
-                    Span::styled(marker.to_string(),
-                        if is_sel { sel_fg } else { Style::default().fg(Color::Reset) }),
-                ];
+                let mut spans = vec![Span::styled(
+                    marker.to_string(),
+                    if is_sel {
+                        sel_fg
+                    } else {
+                        Style::default().fg(Color::Reset)
+                    },
+                )];
                 if name_w > 0 {
                     let (name_disp, name_style) = match &s.name {
-                        Some(n) => (n.clone(), if is_sel { sel_fg } else { Style::default().fg(theme.dlg_help_title) }),
-                        None    => (UNNAMED.to_string(), if is_sel { sel_fg } else { dim }),
+                        Some(n) => (
+                            n.clone(),
+                            if is_sel {
+                                sel_fg
+                            } else {
+                                Style::default().fg(theme.dlg_help_title)
+                            },
+                        ),
+                        None => (UNNAMED.to_string(), if is_sel { sel_fg } else { dim }),
                     };
-                    spans.push(Span::styled(format!("{:<w$}  ", name_disp, w = name_w), name_style));
+                    spans.push(Span::styled(
+                        format!("{:<w$}  ", name_disp, w = name_w),
+                        name_style,
+                    ));
                 }
-                spans.push(Span::styled(format!("{}  ", date), if is_sel { sel_fg } else { dim }));
-                spans.push(Span::styled(format!("{:>9}  ", age_str(saved_at_ms)), if is_sel { sel_fg } else { dim }));
+                spans.push(Span::styled(
+                    format!("{}  ", date),
+                    if is_sel { sel_fg } else { dim },
+                ));
+                spans.push(Span::styled(
+                    format!("{:>9}  ", age_str(saved_at_ms)),
+                    if is_sel { sel_fg } else { dim },
+                ));
                 let used: usize = spans.iter().map(|sp| sp.content.chars().count()).sum();
                 let avail = (inner.width as usize).saturating_sub(used);
                 let mut targets = s.targets.join("  ");
                 if targets.chars().count() > avail {
-                    targets = targets.chars().take(avail.saturating_sub(1)).collect::<String>() + "…";
+                    targets = targets
+                        .chars()
+                        .take(avail.saturating_sub(1))
+                        .collect::<String>()
+                        + "…";
                 }
                 let targets_w = targets.chars().count();
-                spans.push(Span::styled(targets, if is_sel { sel_fg } else { Style::default().fg(Color::Gray) }));
+                spans.push(Span::styled(
+                    targets,
+                    if is_sel {
+                        sel_fg
+                    } else {
+                        Style::default().fg(Color::Gray)
+                    },
+                ));
 
                 let line = if is_sel {
                     // Pad to the full row width so the bar's background covers
@@ -881,23 +1178,31 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                 };
                 f.render_widget(Paragraph::new(line), line_area);
             }
-            f.render_widget(Paragraph::new(scroll_down_line), Rect::new(inner.x, rows_y + rows as u16, inner.width, 1));
+            f.render_widget(
+                Paragraph::new(scroll_down_line),
+                Rect::new(inner.x, rows_y + rows as u16, inner.width, 1),
+            );
 
             // Bottom line: transient status, or the selected session's full CLI command.
             let bottom = Rect::new(inner.x, rows_y + rows as u16 + 1, inner.width, 1);
             let line = if let Some((msg, is_err, _)) = &flash {
-                Span::styled(format!(" {}", msg),
-                    Style::default().fg(if *is_err { Color::Red } else { Color::Green })).into()
+                Span::styled(
+                    format!(" {}", msg),
+                    Style::default().fg(if *is_err { Color::Red } else { Color::Green }),
+                )
+                .into()
             } else {
                 let cmd = restart_command(&sessions[selected].1);
                 let avail = (inner.width as usize).saturating_sub(3);
                 let cmd = if cmd.chars().count() > avail {
-                    cmd.chars().take(avail.saturating_sub(1)).collect::<String>() + "…"
-                } else { cmd };
-                Line::from(vec![
-                    Span::styled(" $ ", dim),
-                    Span::styled(cmd, dim),
-                ])
+                    cmd.chars()
+                        .take(avail.saturating_sub(1))
+                        .collect::<String>()
+                        + "…"
+                } else {
+                    cmd
+                };
+                Line::from(vec![Span::styled(" $ ", dim), Span::styled(cmd, dim)])
             };
             f.render_widget(Paragraph::new(line), bottom);
 
@@ -909,12 +1214,18 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                 let dialog_area = centered_rect(54.min(dialog_w), HELP_DIALOG_H, inner);
                 f.render_widget(Clear, dialog_area);
                 f.render_widget(
-                    Paragraph::new(build_help_lines(&theme))
-                        .block(Block::default()
+                    Paragraph::new(build_help_lines(&theme)).block(
+                        Block::default()
                             .borders(Borders::ALL)
                             .border_style(Style::default().fg(theme.dlg_help_title))
-                            .title(Span::styled(" help ",
-                                Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD)))),
+                            .title(Span::styled(
+                                " help ",
+                                Style::default()
+                                    .fg(Color::Black)
+                                    .bg(theme.dlg_help_title)
+                                    .add_modifier(Modifier::BOLD),
+                            )),
+                    ),
                     dialog_area,
                 );
             } else if let Some(buf) = &rename {
@@ -933,12 +1244,18 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                 let dialog_area = centered_rect(54.min(dialog_w), RENAME_DIALOG_H, inner);
                 f.render_widget(Clear, dialog_area);
                 f.render_widget(
-                    Paragraph::new(body)
-                        .block(Block::default()
+                    Paragraph::new(body).block(
+                        Block::default()
                             .borders(Borders::ALL)
                             .border_style(Style::default().fg(theme.dlg_help_title))
-                            .title(Span::styled(" rename session ",
-                                Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD)))),
+                            .title(Span::styled(
+                                " rename session ",
+                                Style::default()
+                                    .fg(Color::Black)
+                                    .bg(theme.dlg_help_title)
+                                    .add_modifier(Modifier::BOLD),
+                            )),
+                    ),
                     dialog_area,
                 );
             } else if confirm_delete {
@@ -949,7 +1266,12 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                     Line::raw(""),
                     Line::from(vec![
                         Span::styled("  delete '", Style::default().fg(theme.dlg_warning)),
-                        Span::styled(trunc_label(&label, 40), Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            trunc_label(&label, 40),
+                            Style::default()
+                                .fg(theme.dlg_help_key)
+                                .add_modifier(Modifier::BOLD),
+                        ),
                         Span::styled("'?", Style::default().fg(theme.dlg_warning)),
                     ]),
                     Line::raw(""),
@@ -959,26 +1281,42 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                 let dialog_area = centered_rect(54.min(dialog_w), DELETE_DIALOG_H, inner);
                 f.render_widget(Clear, dialog_area);
                 f.render_widget(
-                    Paragraph::new(body)
-                        .block(Block::default()
+                    Paragraph::new(body).block(
+                        Block::default()
                             .borders(Borders::ALL)
                             .border_style(Style::default().fg(theme.dlg_warning))
-                            .title(Span::styled(" delete session ",
-                                Style::default().fg(Color::Black).bg(theme.dlg_warning).add_modifier(Modifier::BOLD)))),
+                            .title(Span::styled(
+                                " delete session ",
+                                Style::default()
+                                    .fg(Color::Black)
+                                    .bg(theme.dlg_warning)
+                                    .add_modifier(Modifier::BOLD),
+                            )),
+                    ),
                     dialog_area,
                 );
             } else if let Some(body) = &detail_body {
-                let title_txt = sessions[selected].1.name.clone()
+                let title_txt = sessions[selected]
+                    .1
+                    .name
+                    .clone()
                     .unwrap_or_else(|| sessions[selected].1.targets.join(", "));
                 let dialog_area = centered_rect(dialog_w, body.len() as u16 + 2, inner);
                 f.render_widget(Clear, dialog_area);
                 f.render_widget(
                     Paragraph::new(body.clone())
-                        .block(Block::default()
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(theme.dlg_help_title))
-                            .title(Span::styled(format!(" {} ", trunc_label(&title_txt, 40)),
-                                Style::default().fg(Color::Black).bg(theme.dlg_help_title).add_modifier(Modifier::BOLD))))
+                        .block(
+                            Block::default()
+                                .borders(Borders::ALL)
+                                .border_style(Style::default().fg(theme.dlg_help_title))
+                                .title(Span::styled(
+                                    format!(" {} ", trunc_label(&title_txt, 40)),
+                                    Style::default()
+                                        .fg(Color::Black)
+                                        .bg(theme.dlg_help_title)
+                                        .add_modifier(Modifier::BOLD),
+                                )),
+                        )
                         .alignment(Alignment::Left),
                     dialog_area,
                 );
@@ -986,7 +1324,9 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
         })?;
 
         // Poll so a transient status message expires without a keypress.
-        if !event::poll(std::time::Duration::from_millis(250))? { continue; }
+        if !event::poll(std::time::Duration::from_millis(250))? {
+            continue;
+        }
         match event::read()? {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 if let Some(buf) = &mut rename {
@@ -995,16 +1335,28 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                             let new_name = buf.trim().to_string();
                             rename = None;
                             if !new_name.is_empty() {
-                                flash = Some(match rename_session(&mut sessions[selected], &new_name) {
-                                    Ok(())   => (format!("renamed to '{}'", new_name), false, Instant::now()),
-                                    Err(msg) => (msg, true, Instant::now()),
-                                });
+                                flash = Some(
+                                    match rename_session(&mut sessions[selected], &new_name) {
+                                        Ok(()) => (
+                                            format!("renamed to '{}'", new_name),
+                                            false,
+                                            Instant::now(),
+                                        ),
+                                        Err(msg) => (msg, true, Instant::now()),
+                                    },
+                                );
                             }
                         }
                         KeyCode::Esc => rename = None,
-                        KeyCode::Backspace => { buf.pop(); }
-                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => rename = None,
-                        KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => buf.push(c),
+                        KeyCode::Backspace => {
+                            buf.pop();
+                        }
+                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                            rename = None
+                        }
+                        KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                            buf.push(c)
+                        }
                         _ => {}
                     }
                     continue;
@@ -1020,7 +1372,9 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                 if help {
                     match k.code {
                         KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Esc => help = false,
-                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => help = false,
+                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                            help = false
+                        }
                         _ => {}
                     }
                     continue;
@@ -1034,8 +1388,12 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                             confirm_delete = false;
                             detail = false;
                         }
-                        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => confirm_delete = false,
-                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => confirm_delete = false,
+                        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                            confirm_delete = false
+                        }
+                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                            confirm_delete = false
+                        }
                         _ => {}
                     }
                     continue;
@@ -1057,28 +1415,44 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                     k.code
                 };
                 match code {
-                    KeyCode::Up   | KeyCode::Char('k') if detail => { detail_sel = detail_sel.saturating_sub(1); }
+                    KeyCode::Up | KeyCode::Char('k') if detail => {
+                        detail_sel = detail_sel.saturating_sub(1);
+                    }
                     KeyCode::Down | KeyCode::Char('j') if detail => {
-                        if detail_sel + 1 < DETAIL_MENU.len() { detail_sel += 1; }
+                        if detail_sel + 1 < DETAIL_MENU.len() {
+                            detail_sel += 1;
+                        }
                     }
                     // Step to the previous/next session in display order,
                     // skipping over section headers (they're not selectable).
-                    KeyCode::Up   | KeyCode::Char('k') if !detail => {
+                    KeyCode::Up | KeyCode::Char('k') if !detail => {
                         if sel_row > 0 {
-                            if let Some(PickerRow::Item(i)) = prows[..sel_row].iter().rev()
-                                .find(|r| matches!(r, PickerRow::Item(_))) { selected = *i; }
+                            if let Some(PickerRow::Item(i)) = prows[..sel_row]
+                                .iter()
+                                .rev()
+                                .find(|r| matches!(r, PickerRow::Item(_)))
+                            {
+                                selected = *i;
+                            }
                         }
                     }
                     KeyCode::Down | KeyCode::Char('j') if !detail => {
-                        if let Some(PickerRow::Item(i)) = prows[sel_row + 1..].iter()
-                            .find(|r| matches!(r, PickerRow::Item(_))) { selected = *i; }
+                        if let Some(PickerRow::Item(i)) = prows[sel_row + 1..]
+                            .iter()
+                            .find(|r| matches!(r, PickerRow::Item(_)))
+                        {
+                            selected = *i;
+                        }
                     }
                     KeyCode::Enter if detail => {
                         let (path, sess) = sessions[selected].clone();
                         chosen = Some((path, sess, PickerAction::Restart));
                         break;
                     }
-                    KeyCode::Enter | KeyCode::Char(' ') if !detail => { detail = true; detail_sel = 0; }
+                    KeyCode::Enter | KeyCode::Char(' ') if !detail => {
+                        detail = true;
+                        detail_sel = 0;
+                    }
                     KeyCode::Char('s') => {
                         let (path, sess) = sessions[selected].clone();
                         chosen = Some((path, sess, PickerAction::Summary));
@@ -1091,14 +1465,24 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
                     KeyCode::Char('c') => {
                         let ok = copy_to_clipboard(&restart_command(&sessions[selected].1)).is_ok();
                         flash = Some(if ok {
-                            ("command copied to clipboard (OSC 52)".to_string(), false, Instant::now())
+                            (
+                                "command copied to clipboard (OSC 52)".to_string(),
+                                false,
+                                Instant::now(),
+                            )
                         } else {
                             ("clipboard copy failed".to_string(), true, Instant::now())
                         });
                     }
-                    KeyCode::Char('d') | KeyCode::Delete => { confirm_delete = true; }
-                    KeyCode::Char('?') => { help = true; }
-                    KeyCode::Char('q') | KeyCode::Esc if detail => { detail = false; }
+                    KeyCode::Char('d') | KeyCode::Delete => {
+                        confirm_delete = true;
+                    }
+                    KeyCode::Char('?') => {
+                        help = true;
+                    }
+                    KeyCode::Char('q') | KeyCode::Esc if detail => {
+                        detail = false;
+                    }
                     KeyCode::Char('q') | KeyCode::Esc => break,
                     _ => {}
                 }
@@ -1125,17 +1509,39 @@ pub fn run_picker(theme_name: crate::cli::ThemeName) -> io::Result<Option<(PathB
 
 /// Truncate `s` to at most `w` chars, appending an ellipsis when cut.
 fn trunc_label(s: &str, w: usize) -> String {
-    if s.chars().count() <= w { s.to_string() } else { s.chars().take(w.saturating_sub(1)).collect::<String>() + "…" }
+    if s.chars().count() <= w {
+        s.to_string()
+    } else {
+        s.chars().take(w.saturating_sub(1)).collect::<String>() + "…"
+    }
 }
 
 /// One condensed stats line for a saved target: avg RTT, loss %, avg jitter, samples sent.
 fn condensed_stat_line(d: &TargetData) -> String {
     let replies = d.total_sent.saturating_sub(d.drops as u64);
-    let avg    = if replies > 0 { d.latency_sum / replies as f64 } else { 0.0 };
-    let loss   = if d.total_sent > 0 { d.drops as f64 / d.total_sent as f64 * 100.0 } else { 0.0 };
-    let jitter = if d.jitter_count > 0 { d.jitter_sum / d.jitter_count as f64 } else { 0.0 };
-    format!("{:<16} avg {:>7.1}ms  loss {:>5.1}%  jitter {:>6.2}ms  n {}",
-        trunc_label(&d.label, 16), avg, loss, jitter, d.total_sent)
+    let avg = if replies > 0 {
+        d.latency_sum / replies as f64
+    } else {
+        0.0
+    };
+    let loss = if d.total_sent > 0 {
+        d.drops as f64 / d.total_sent as f64 * 100.0
+    } else {
+        0.0
+    };
+    let jitter = if d.jitter_count > 0 {
+        d.jitter_sum / d.jitter_count as f64
+    } else {
+        0.0
+    };
+    format!(
+        "{:<16} avg {:>7.1}ms  loss {:>5.1}%  jitter {:>6.2}ms  n {}",
+        trunc_label(&d.label, 16),
+        avg,
+        loss,
+        jitter,
+        d.total_sent
+    )
 }
 
 /// Builds the full-key-reference body for the '?' help overlay.
@@ -1143,19 +1549,21 @@ fn build_help_lines(theme: &crate::ui::Theme) -> Vec<ratatui::text::Line<'static
     use ratatui::style::{Modifier, Style};
     use ratatui::text::{Line, Span};
 
-    let key   = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
     let label = Style::default().fg(theme.c(theme.dlg_help_label));
 
     let entries: &[(&str, &str)] = &[
-        ("↑/↓, j/k",    "move selection"),
-        ("Enter/Space",  "open session details"),
-        ("s",            "print summary & exit"),
-        ("c",            "copy restart command to clipboard"),
-        ("r",            "rename session"),
-        ("d, Delete",    "delete session (confirmation required)"),
-        ("Shift+T",      "cycle theme"),
-        ("q, Esc",       "quit / close dialog"),
-        ("Ctrl+C",       "quit immediately"),
+        ("↑/↓, j/k", "move selection"),
+        ("Enter/Space", "open session details"),
+        ("s", "print summary & exit"),
+        ("c", "copy restart command to clipboard"),
+        ("r", "rename session"),
+        ("d, Delete", "delete session (confirmation required)"),
+        ("Shift+T", "cycle theme"),
+        ("q, Esc", "quit / close dialog"),
+        ("Ctrl+C", "quit immediately"),
     ];
     let mut body: Vec<Line<'static>> = vec![Line::raw("")];
     for (k, desc) in entries {
@@ -1174,25 +1582,35 @@ fn build_help_lines(theme: &crate::ui::Theme) -> Vec<ratatui::text::Line<'static
 /// `run_picker`.
 const DETAIL_MENU: &[(&str, &str)] = &[
     ("Enter", "restart"),
-    ("s",     "summary & exit"),
-    ("c",     "copy cmd"),
-    ("r",     "rename"),
-    ("d",     "delete"),
-    ("Esc",   "back"),
+    ("s", "summary & exit"),
+    ("c", "copy cmd"),
+    ("r", "rename"),
+    ("d", "delete"),
+    ("Esc", "back"),
 ];
 
 /// Builds the details dialog body: CLI summary, condensed per-target stats,
 /// and the selectable action menu (styled after the main app's help dialog).
 /// `sel` is the currently highlighted menu row.
-fn build_detail_lines(sess: &SessionFile, dialog_w: usize, flash: Option<&(String, bool, std::time::Instant)>, sel: usize, theme: &crate::ui::Theme) -> Vec<ratatui::text::Line<'static>> {
+fn build_detail_lines(
+    sess: &SessionFile,
+    dialog_w: usize,
+    flash: Option<&(String, bool, std::time::Instant)>,
+    sel: usize,
+    theme: &crate::ui::Theme,
+) -> Vec<ratatui::text::Line<'static>> {
     use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::{Line, Span};
 
     const MAX_STAT_ROWS: usize = 8;
 
-    let key   = Style::default().fg(theme.dlg_help_key).add_modifier(Modifier::BOLD);
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
     let label = Style::default().fg(theme.c(theme.dlg_help_label));
-    let hint  = Style::default().fg(theme.c(theme.dlg_help_label)).add_modifier(Modifier::DIM);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
 
     // Section divider - same "── label ──" convention the sort/theme pickers
     // use elsewhere in the app (see ui/dialogs.rs SORT_GROUPS), so the dense
@@ -1218,11 +1636,19 @@ fn build_detail_lines(sess: &SessionFile, dialog_w: usize, flash: Option<&(Strin
         body.push(Line::from(Span::styled("  no recorded probe data", hint)));
     } else {
         for d in sess.target_data.iter().take(MAX_STAT_ROWS) {
-            body.push(Line::from(Span::styled(format!("  {}", condensed_stat_line(d)), label)));
+            body.push(Line::from(Span::styled(
+                format!("  {}", condensed_stat_line(d)),
+                label,
+            )));
         }
         if sess.target_data.len() > MAX_STAT_ROWS {
             body.push(Line::from(Span::styled(
-                format!("  ... +{} more (full table: 's')", sess.target_data.len() - MAX_STAT_ROWS), hint)));
+                format!(
+                    "  ... +{} more (full table: 's')",
+                    sess.target_data.len() - MAX_STAT_ROWS
+                ),
+                hint,
+            )));
         }
     }
     body.push(Line::raw(""));
@@ -1232,17 +1658,19 @@ fn build_detail_lines(sess: &SessionFile, dialog_w: usize, flash: Option<&(Strin
     // ui/dialogs.rs), extended so the bar covers the whole row like the main
     // session list above rather than stopping at the text.
     body.push(Line::from(Span::styled(sep("actions"), hint)));
-    let sel_fg = Style::default().fg(Color::Black).add_modifier(Modifier::BOLD);
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
     let sel_bg = Style::default().bg(theme.dlg_help_title);
     let content_w = dialog_w.saturating_sub(2); // account for the dialog's own border
     for (i, (k, desc)) in DETAIL_MENU.iter().enumerate() {
         if i == sel {
             let text = format!("▸ {:<6}{}", k, desc);
             let pad = content_w.saturating_sub(text.chars().count());
-            body.push(Line::from(vec![
-                Span::styled(text, sel_fg),
-                Span::raw(" ".repeat(pad)),
-            ]).style(sel_bg));
+            body.push(
+                Line::from(vec![Span::styled(text, sel_fg), Span::raw(" ".repeat(pad))])
+                    .style(sel_bg),
+            );
         } else {
             body.push(Line::from(vec![
                 Span::raw("  "),
@@ -1254,8 +1682,10 @@ fn build_detail_lines(sess: &SessionFile, dialog_w: usize, flash: Option<&(Strin
 
     if let Some((msg, is_err, _)) = flash {
         body.push(Line::raw(""));
-        body.push(Line::from(Span::styled(format!(" {}", msg),
-            Style::default().fg(if *is_err { Color::Red } else { Color::Green }))));
+        body.push(Line::from(Span::styled(
+            format!(" {}", msg),
+            Style::default().fg(if *is_err { Color::Red } else { Color::Green }),
+        )));
     }
 
     body
@@ -1265,49 +1695,67 @@ fn build_detail_lines(sess: &SessionFile, dialog_w: usize, flash: Option<&(Strin
 
 fn stat_cli_name(stat: &ExtraStat) -> &'static str {
     match stat {
-        ExtraStat::Mtr    => "mtr",    ExtraStat::Std    => "std",
-        ExtraStat::P01    => "p01",    ExtraStat::P10    => "p10",
-        ExtraStat::P50    => "p50",    ExtraStat::P95    => "p95",
-        ExtraStat::P99    => "p99",    ExtraStat::Cv     => "cv",
-        ExtraStat::Srtt   => "srtt",   ExtraStat::Seen => "seen",
-        ExtraStat::Lost   => "lost",
-        ExtraStat::Recent => "recent", ExtraStat::Bar    => "bar",
-        ExtraStat::Status => "status", ExtraStat::Quality => "quality",
-        ExtraStat::Jitpct => "jitpct", ExtraStat::Loss => "loss", ExtraStat::Events => "events",
+        ExtraStat::Mtr => "mtr",
+        ExtraStat::Std => "std",
+        ExtraStat::P01 => "p01",
+        ExtraStat::P10 => "p10",
+        ExtraStat::P50 => "p50",
+        ExtraStat::P95 => "p95",
+        ExtraStat::P99 => "p99",
+        ExtraStat::Cv => "cv",
+        ExtraStat::Srtt => "srtt",
+        ExtraStat::Seen => "seen",
+        ExtraStat::Lost => "lost",
+        ExtraStat::Recent => "recent",
+        ExtraStat::Bar => "bar",
+        ExtraStat::Status => "status",
+        ExtraStat::Quality => "quality",
+        ExtraStat::Jitpct => "jitpct",
+        ExtraStat::Loss => "loss",
+        ExtraStat::Events => "events",
         _ => "?",
     }
 }
 
 fn stat_from_name(name: &str) -> Option<ExtraStat> {
     Some(match name {
-        "mtr" => ExtraStat::Mtr,       "std" => ExtraStat::Std,
-        "p01" => ExtraStat::P01,       "p10" => ExtraStat::P10,
-        "p50" => ExtraStat::P50,       "p95" => ExtraStat::P95,
-        "p99" => ExtraStat::P99,       "cv"  => ExtraStat::Cv,
-        "srtt" => ExtraStat::Srtt,     "seen" => ExtraStat::Seen,
+        "mtr" => ExtraStat::Mtr,
+        "std" => ExtraStat::Std,
+        "p01" => ExtraStat::P01,
+        "p10" => ExtraStat::P10,
+        "p50" => ExtraStat::P50,
+        "p95" => ExtraStat::P95,
+        "p99" => ExtraStat::P99,
+        "cv" => ExtraStat::Cv,
+        "srtt" => ExtraStat::Srtt,
+        "seen" => ExtraStat::Seen,
         "lost" => ExtraStat::Lost,
-        "recent" => ExtraStat::Recent, "bar" => ExtraStat::Bar,
-        "status" => ExtraStat::Status, "quality" => ExtraStat::Quality,
-        "jitpct" => ExtraStat::Jitpct, "loss" => ExtraStat::Loss, "events" => ExtraStat::Events,
+        "recent" => ExtraStat::Recent,
+        "bar" => ExtraStat::Bar,
+        "status" => ExtraStat::Status,
+        "quality" => ExtraStat::Quality,
+        "jitpct" => ExtraStat::Jitpct,
+        "loss" => ExtraStat::Loss,
+        "events" => ExtraStat::Events,
         _ => return None,
     })
 }
 
 fn base_stat_name(stat: &BaseStat) -> &'static str {
     match stat {
-        BaseStat::Avg    => "avg",
-        BaseStat::Range  => "range",
+        BaseStat::Avg => "avg",
+        BaseStat::Range => "range",
         BaseStat::Jitter => "jitter",
-        BaseStat::Drops  => "drops",
+        BaseStat::Drops => "drops",
     }
 }
 
 fn base_stat_from_name(name: &str) -> Option<BaseStat> {
     Some(match name {
-        "avg"    => BaseStat::Avg,
-        "range"  => BaseStat::Range,
+        "avg" => BaseStat::Avg,
+        "range" => BaseStat::Range,
         "jitter" => BaseStat::Jitter,
-        "drops"  => BaseStat::Drops,
+        "drops" => BaseStat::Drops,
         _ => return None,
     })
 }
@@ -1329,17 +1777,34 @@ mod tests {
     /// deviations from clap's defaults belong in a restarted/copied command.
     #[test]
     fn effective_command_lists_changed_settings_then_targets() {
-        let mut args = <Args as clap::Parser>::parse_from(["vlat", "--interval", "500ms", "1.1.1.1", "my host"]);
+        let mut args = <Args as clap::Parser>::parse_from([
+            "vlat",
+            "--interval",
+            "500ms",
+            "1.1.1.1",
+            "my host",
+        ]);
         args.targets = vec!["1.1.1.1".to_string(), "my host".to_string()];
-        let rt = RuntimeSettings { view: "list", sort: "none", keys: true };
-        assert_eq!(effective_command(&args, &rt), "vlat --view list --interval 500ms 1.1.1.1 'my host'");
+        let rt = RuntimeSettings {
+            view: "list",
+            sort: "none",
+            keys: true,
+        };
+        assert_eq!(
+            effective_command(&args, &rt),
+            "vlat --view list --interval 500ms 1.1.1.1 'my host'"
+        );
     }
 
     #[test]
     fn settings_tokens_omits_defaults() {
         use clap::Parser;
         let args = Args::parse_from(["vlat", "example.net"]);
-        let rt = RuntimeSettings { view: "single", sort: "none", keys: true };
+        let rt = RuntimeSettings {
+            view: "single",
+            sort: "none",
+            keys: true,
+        };
         assert!(settings_tokens(&args, &rt).is_empty());
     }
 
@@ -1348,7 +1813,11 @@ mod tests {
     fn settings_tokens_includes_only_changed_values() {
         use clap::Parser;
         let args = Args::parse_from(["vlat", "--tcp-port", "8080", "example.net"]);
-        let rt = RuntimeSettings { view: "graph", sort: "none", keys: true };
+        let rt = RuntimeSettings {
+            view: "graph",
+            sort: "none",
+            keys: true,
+        };
         let tokens = settings_tokens(&args, &rt);
         assert!(tokens.contains(&vec!["--view".to_string(), "graph".to_string()]));
         assert!(tokens.contains(&vec!["--tcp-port".to_string(), "8080".to_string()]));
@@ -1370,27 +1839,51 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("vlat-test-dedupe-{}", epoch_ms()));
         std::fs::create_dir_all(&dir).unwrap();
-        unsafe { std::env::set_var("VLAT_SESSION_DIR", &dir); }
+        unsafe {
+            std::env::set_var("VLAT_SESSION_DIR", &dir);
+        }
 
         let args = Args::parse_from(["vlat", "example.net"]);
-        let rt = RuntimeSettings { view: "list", sort: "none", keys: false };
+        let rt = RuntimeSettings {
+            view: "list",
+            sort: "none",
+            keys: false,
+        };
 
         let ctx1 = SessionCtx::new(true, None);
         ctx1.save(&args, &rt, &[], &[]);
 
         std::thread::sleep(std::time::Duration::from_millis(5));
         let ctx2 = SessionCtx::new(true, None);
-        assert_ne!(ctx1.path, ctx2.path, "test setup must produce two distinct auto-save paths");
+        assert_ne!(
+            ctx1.path, ctx2.path,
+            "test setup must produce two distinct auto-save paths"
+        );
         ctx2.save(&args, &rt, &[], &[]);
 
-        let autos: Vec<_> = std::fs::read_dir(&dir).unwrap()
+        let autos: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
             .flatten()
-            .filter(|e| e.file_name().to_str().is_some_and(|f| f.starts_with("auto-")))
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|f| f.starts_with("auto-"))
+            })
             .collect();
-        assert_eq!(autos.len(), 1, "identical config should collapse to a single auto-save");
-        assert_eq!(autos[0].path(), ctx2.path, "the surviving file should be the most recent save");
+        assert_eq!(
+            autos.len(),
+            1,
+            "identical config should collapse to a single auto-save"
+        );
+        assert_eq!(
+            autos[0].path(),
+            ctx2.path,
+            "the surviving file should be the most recent save"
+        );
 
-        unsafe { std::env::remove_var("VLAT_SESSION_DIR"); }
+        unsafe {
+            std::env::remove_var("VLAT_SESSION_DIR");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1401,16 +1894,16 @@ mod tests {
     fn restart_argv_lets_cli_targets_replace_saved_ones() {
         use clap::CommandFactory;
         let sess = SessionFile {
-            version:           SESSION_VERSION,
-            name:              None,
-            started_at:        epoch_ms_to_iso(1_000),
-            saved_at:          epoch_ms_to_iso(2_000),
-            targets:           vec!["old-host.example".to_string()],
-            args:              vec![],
-            extra_stats:       vec![],
+            version: SESSION_VERSION,
+            name: None,
+            started_at: epoch_ms_to_iso(1_000),
+            saved_at: epoch_ms_to_iso(2_000),
+            targets: vec!["old-host.example".to_string()],
+            args: vec![],
+            extra_stats: vec![],
             hidden_base_stats: vec![],
-            column_vis:        SavedColumnVis::default(),
-            target_data:       vec![],
+            column_vis: SavedColumnVis::default(),
+            target_data: vec![],
         };
         let cmd = Args::command();
 
@@ -1423,12 +1916,22 @@ mod tests {
         let mut user_set = HashSet::new();
         user_set.insert("targets".to_string());
         let argv = restart_argv(&sess, &cmd, &user_set);
-        assert!(argv.is_empty(), "saved targets must not be re-added when the CLI supplies its own");
+        assert!(
+            argv.is_empty(),
+            "saved targets must not be re-added when the CLI supplies its own"
+        );
 
         // An out-of-range --max-range from an older version is brought into range.
         for (saved, restored) in [("100000", "60000"), ("0.5", "1"), ("250", "250")] {
-            let old = SessionFile { args: vec![vec!["--max-range".to_string(), saved.to_string()]], targets: vec![], ..sess.clone() };
-            assert_eq!(restart_argv(&old, &cmd, &HashSet::new()), ["--max-range", restored]);
+            let old = SessionFile {
+                args: vec![vec!["--max-range".to_string(), saved.to_string()]],
+                targets: vec![],
+                ..sess.clone()
+            };
+            assert_eq!(
+                restart_argv(&old, &cmd, &HashSet::new()),
+                ["--max-range", restored]
+            );
         }
     }
 
@@ -1460,7 +1963,10 @@ mod tests {
             started_at: epoch_ms_to_iso(1_000),
             saved_at: epoch_ms_to_iso(2_000),
             targets: vec!["example.net:tcp:443".to_string()],
-            args: vec![vec!["--interval".to_string(), "500ms".to_string()], vec!["-4".to_string()]],
+            args: vec![
+                vec!["--interval".to_string(), "500ms".to_string()],
+                vec!["-4".to_string()],
+            ],
             extra_stats: vec!["recent".to_string(), "bar".to_string()],
             hidden_base_stats: vec![],
             column_vis: SavedColumnVis::default(),
@@ -1507,8 +2013,14 @@ mod tests {
             name: None,
             started_at: epoch_ms_to_iso(0),
             saved_at: epoch_ms_to_iso(0),
-            targets: vec!["example.net:tcp:443".to_string(), "svc,exec=./a b.sh".to_string()],
-            args: vec![vec!["--interval".to_string(), "500ms".to_string()], vec!["-4".to_string()]],
+            targets: vec![
+                "example.net:tcp:443".to_string(),
+                "svc,exec=./a b.sh".to_string(),
+            ],
+            args: vec![
+                vec!["--interval".to_string(), "500ms".to_string()],
+                vec!["-4".to_string()],
+            ],
             extra_stats: vec![],
             hidden_base_stats: vec![],
             column_vis: SavedColumnVis::default(),
@@ -1523,11 +2035,29 @@ mod tests {
     #[test]
     fn summary_command_names_the_session_to_look_at() {
         let path = || PathBuf::from("/tmp/x.json");
-        let ctx = |enabled: bool, name: Option<&str>| SessionCtx { enabled, name: name.map(String::from), path: path(), started_at_ms: 0 };
-        assert_eq!(ctx(true, None).summary_command().as_deref(), Some("vlat --summary"));
-        assert_eq!(ctx(true, Some("home")).summary_command().as_deref(), Some("vlat --summary home"));
-        assert_eq!(ctx(true, Some("my home")).summary_command().as_deref(), Some("vlat --summary 'my home'"));
-        assert_eq!(ctx(false, Some("home")).summary_command(), None, "not saved: nothing to point to");
+        let ctx = |enabled: bool, name: Option<&str>| SessionCtx {
+            enabled,
+            name: name.map(String::from),
+            path: path(),
+            started_at_ms: 0,
+        };
+        assert_eq!(
+            ctx(true, None).summary_command().as_deref(),
+            Some("vlat --summary")
+        );
+        assert_eq!(
+            ctx(true, Some("home")).summary_command().as_deref(),
+            Some("vlat --summary home")
+        );
+        assert_eq!(
+            ctx(true, Some("my home")).summary_command().as_deref(),
+            Some("vlat --summary 'my home'")
+        );
+        assert_eq!(
+            ctx(false, Some("home")).summary_command(),
+            None,
+            "not saved: nothing to point to"
+        );
     }
 
     #[test]

@@ -46,9 +46,48 @@ const SCALE: f64 = 100.0;
 /// Deterministic RTT pattern per target: a fast steady one, a mid-range
 /// jittery one with a drop, and a slow one with two drops.
 const TARGETS: [(&str, &str, &[Option<f64>]); 3] = [
-    ("10.0.0.1", "icmp", &[Some(12.0), Some(13.5), Some(12.2), Some(14.1), Some(12.8), Some(13.0), Some(12.4), Some(13.9)]),
-    ("10.0.0.2", "tcp",  &[Some(35.0), Some(48.0), None,       Some(41.0), Some(57.0), Some(39.0), Some(44.0), Some(52.0)]),
-    ("10.0.0.3", "udp",  &[Some(80.0), None,       Some(86.0), Some(91.0), None,       Some(78.0), Some(84.0), Some(95.0)]),
+    (
+        "10.0.0.1",
+        "icmp",
+        &[
+            Some(12.0),
+            Some(13.5),
+            Some(12.2),
+            Some(14.1),
+            Some(12.8),
+            Some(13.0),
+            Some(12.4),
+            Some(13.9),
+        ],
+    ),
+    (
+        "10.0.0.2",
+        "tcp",
+        &[
+            Some(35.0),
+            Some(48.0),
+            None,
+            Some(41.0),
+            Some(57.0),
+            Some(39.0),
+            Some(44.0),
+            Some(52.0),
+        ],
+    ),
+    (
+        "10.0.0.3",
+        "udp",
+        &[
+            Some(80.0),
+            None,
+            Some(86.0),
+            Some(91.0),
+            None,
+            Some(78.0),
+            Some(84.0),
+            Some(95.0),
+        ],
+    ),
 ];
 
 fn args(view: &str) -> Args {
@@ -56,38 +95,66 @@ fn args(view: &str) -> Args {
     args.theme = args.theme_name.to_theme();
     let (stats, vis) = crate::cli::resolve_columns(&args.extra_stats).unwrap();
     args.extra_stats = stats;
-    args.column_vis  = vis;
+    args.column_vis = vis;
     args
 }
 
 fn states(n: usize) -> Vec<TargetState> {
-    TARGETS[..n].iter().map(|(addr, _, rtts)| {
-        let mut s = TargetState::new(addr.to_string());
-        s.current_ip = addr.parse().ok();
-        for (seq, rtt) in rtts.iter().enumerate() {
-            s.record_sent(seq);
-            s.record_result(seq, rtt.ok_or(()), 0, false);
-            s.flush_to_graph(512);
-        }
-        s
-    }).collect()
+    TARGETS[..n]
+        .iter()
+        .map(|(addr, _, rtts)| {
+            let mut s = TargetState::new(addr.to_string());
+            s.current_ip = addr.parse().ok();
+            for (seq, rtt) in rtts.iter().enumerate() {
+                s.record_sent(seq);
+                s.record_result(seq, rtt.ok_or(()), 0, false);
+                s.flush_to_graph(512);
+            }
+            s
+        })
+        .collect()
 }
 
 /// Render `draw` into a `w`x`h` test terminal, with `states` and a ViewCtx
 /// built the way the main loop builds it.
-fn render(view: &str, states: &[TargetState], (w, h): (u16, u16), draw: impl FnOnce(&mut Frame, &ViewCtx)) -> Buffer {
-    let args        = args(view);
-    let mode_labels: Vec<String> = TARGETS[..states.len()].iter().map(|(_, m, _)| m.to_string()).collect();
-    let col_widths  = compute_col_widths(states, args.is_window(), &args.extra_stats, &args.hidden_base_stats,
-                                         args.ipv6, &args.column_vis, args.interval);
+fn render(
+    view: &str,
+    states: &[TargetState],
+    (w, h): (u16, u16),
+    draw: impl FnOnce(&mut Frame, &ViewCtx),
+) -> Buffer {
+    let args = args(view);
+    let mode_labels: Vec<String> = TARGETS[..states.len()]
+        .iter()
+        .map(|(_, m, _)| m.to_string())
+        .collect();
+    let col_widths = compute_col_widths(
+        states,
+        args.is_window(),
+        &args.extra_stats,
+        &args.hidden_base_stats,
+        args.ipv6,
+        &args.column_vis,
+        args.interval,
+    );
     let sort_order: Vec<usize> = (0..states.len()).collect();
     let sort_arrows: Vec<Option<(Instant, bool)>> = vec![None; states.len()];
     let dialog = DialogMode::None;
     let ctx = ViewCtx {
-        args: &args, mode_labels: &mode_labels, col_widths: &col_widths, shared_scale: SCALE,
-        log_fmt: "", tick: 0, dialog: &dialog, sort_order: &sort_order, sort_arrows: &sort_arrows,
-        sort_mode: &args.sort, sort_mode_changed: None, frozen: false,
-        show_headers: true, show_col_keys: args.keys,
+        args: &args,
+        mode_labels: &mode_labels,
+        col_widths: &col_widths,
+        shared_scale: SCALE,
+        log_fmt: "",
+        tick: 0,
+        dialog: &dialog,
+        sort_order: &sort_order,
+        sort_arrows: &sort_arrows,
+        sort_mode: &args.sort,
+        sort_mode_changed: None,
+        frozen: false,
+        show_headers: true,
+        show_col_keys: args.keys,
     };
     let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
     term.draw(|f| draw(f, &ctx)).unwrap();
@@ -111,7 +178,7 @@ fn snapshot_path(name: &str, (w, h): (u16, u16)) -> PathBuf {
 }
 
 fn assert_snapshot(name: &str, size: (u16, u16), buf: &Buffer) {
-    let path   = snapshot_path(name, size);
+    let path = snapshot_path(name, size);
     let actual = text(buf);
     if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -119,16 +186,23 @@ fn assert_snapshot(name: &str, size: (u16, u16), buf: &Buffer) {
         return;
     }
     // Ignore CRs: git on Windows may check the file out with CRLF line endings.
-    let expected = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
     assert!(expected == actual,
         "view snapshot {} differs; rerun with UPDATE_SNAPSHOTS=1 and review `git diff`\n--- expected\n{expected}--- actual\n{actual}",
         path.display());
 }
 
 /// Snapshot `name` at every size, with `n` targets.
-fn check(name: &str, view: &str, n: usize, mut draw: impl FnMut(&mut Frame, &[TargetState], &ViewCtx, (u16, u16))) {
+fn check(
+    name: &str,
+    view: &str,
+    n: usize,
+    mut draw: impl FnMut(&mut Frame, &[TargetState], &ViewCtx, (u16, u16)),
+) {
     for size in SIZES {
-        let st  = states(n);
+        let st = states(n);
         let buf = render(view, &st, size, |f, ctx| draw(f, &st, ctx, size));
         assert_snapshot(name, size, &buf);
     }
@@ -143,23 +217,34 @@ fn list_view() {
 
 #[test]
 fn single_view() {
-    check("single", "single", 1, |f, st, ctx, _| draw_single_ui(f, st, ctx));
+    check("single", "single", 1, |f, st, ctx, _| {
+        draw_single_ui(f, st, ctx)
+    });
 }
 
 #[test]
 fn graph_view_one_target() {
-    check("graph_single", "graph", 1, |f, st, ctx, _| draw_fullscreen_ui(f, &st[0], "icmp", ctx));
+    check("graph_single", "graph", 1, |f, st, ctx, _| {
+        draw_fullscreen_ui(f, &st[0], "icmp", ctx)
+    });
 }
 
 #[test]
 fn graph_view_all_targets() {
-    check("graph_multi", "graph", 3, |f, st, ctx, _| draw_fullscreen_multi_ui(f, st, ctx, None));
+    check("graph_multi", "graph", 3, |f, st, ctx, _| {
+        draw_fullscreen_multi_ui(f, st, ctx, None)
+    });
 }
 
 #[test]
 fn radar_view() {
     check("radar", "radar", 3, |f, st, ctx, _| {
-        draw_radar(f, st, &RadarState::with_metric(st.len(), AxisMetric::ALL[0]), ctx);
+        draw_radar(
+            f,
+            st,
+            &RadarState::with_metric(st.len(), AxisMetric::ALL[0]),
+            ctx,
+        );
     });
 }
 
@@ -167,25 +252,36 @@ fn radar_view() {
 fn ekg_view() {
     check("ekg", "ekg", 3, |f, st, ctx, (w, _)| {
         let mut ekg = EkgState::new(st.len());
-        for _ in 0..20 { ekg.push(st, w as usize * 2); }
+        for _ in 0..20 {
+            ekg.push(st, w as usize * 2);
+        }
         draw_ekg(f, st, &mut ekg, ctx);
     });
 }
 
 #[test]
 fn bars_view() {
-    check("bars", "bars", 3, |f, st, ctx, _| draw_bars(f, st, &mut BarsState::new(st.len()), ctx));
+    check("bars", "bars", 3, |f, st, ctx, _| {
+        draw_bars(f, st, &mut BarsState::new(st.len()), ctx)
+    });
 }
 
 #[test]
 fn cards_view() {
-    check("cards", "cards", 3, |f, st, ctx, _| draw_cards(f, st, &mut CardsState::new(st.len()), ctx));
+    check("cards", "cards", 3, |f, st, ctx, _| {
+        draw_cards(f, st, &mut CardsState::new(st.len()), ctx)
+    });
 }
 
 #[test]
 fn pong_view() {
     check("pong", "pong", 3, |f, st, ctx, (w, _)| {
-        draw_pong(f, st, &mut PongState::new(st.len(), w, pong_left_margin(st)), ctx);
+        draw_pong(
+            f,
+            st,
+            &mut PongState::new(st.len(), w, pong_left_margin(st)),
+            ctx,
+        );
     });
 }
 
@@ -204,7 +300,10 @@ fn scatter_view() {
 fn assert_shows_targets(view: &str, buf: &Buffer, n: usize) {
     let screen = text(buf);
     for (addr, _, _) in &TARGETS[..n] {
-        assert!(screen.contains(addr), "{view}: {addr} not on screen\n{screen}");
+        assert!(
+            screen.contains(addr),
+            "{view}: {addr} not on screen\n{screen}"
+        );
     }
 }
 
@@ -214,7 +313,9 @@ fn worm_view_renders_every_target() {
         let st = states(3);
         let buf = render("worm", &st, (w, h), |f, ctx| {
             let mut worm = WormState::with_metric(st.len(), w, h, AxisMetric::ALL[0]);
-            for _ in 0..30 { worm.step(&st, SCALE, w, h); }
+            for _ in 0..30 {
+                worm.step(&st, SCALE, w, h);
+            }
             draw_worm(f, &st, &worm, ctx);
         });
         assert_shows_targets("worm", &buf, 3);
@@ -227,7 +328,9 @@ fn bubble_view_renders_every_target() {
         let st = states(3);
         let buf = render("bubble", &st, (w, h), |f, ctx| {
             let mut bb = BubbleState::new(st.len(), w, h);
-            for _ in 0..30 { bb.step(&st, 10.0, w, h, &ctx.args.sort, false); }
+            for _ in 0..30 {
+                bb.step(&st, 10.0, w, h, &ctx.args.sort, false);
+            }
             draw_bubble(f, &st, &bb, ctx);
         });
         assert_shows_targets("bubble", &buf, 3);
