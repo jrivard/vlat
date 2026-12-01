@@ -20,7 +20,7 @@
 //! `ui/dialogs.rs`) while it's rough around the edges. The view itself is
 //! fully implemented and still reachable directly via `--view pong` (kept
 //! out of `--help` via `#[value(hide = true)]` in `cli.rs`) - do not delete
-//! this module or its wiring in `app/mod.rs`; re-add it to the picker/hotkey
+//! this module or its wiring in `app/views.rs`; re-add it to the picker/hotkey
 //! order arrays once it's polished.
 //!
 //! All targets share one field - no lane subdivision.  Each ball bounces

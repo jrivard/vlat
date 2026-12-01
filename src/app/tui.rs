@@ -252,13 +252,14 @@ impl Tui {
 
 #[cfg(test)]
 impl Tui {
-    /// A `Tui` with no terminal.  Anything that needs one panics.
+    /// A `Tui` with no terminal, as if on the alternate screen, where dialogs
+    /// don't need room made for them.  Anything that does need one panics.
     pub fn detached() -> Self {
         Self {
             terminal: None,
             viewport_h: 0,
             min_dialog_h: 0,
-            in_alt_screen: false,
+            in_alt_screen: true,
             last_w: 80,
         }
     }
