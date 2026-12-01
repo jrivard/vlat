@@ -19,7 +19,6 @@ use crossterm::{
     execute, terminal,
 };
 use futures::StreamExt;
-use ratatui::{backend::CrosstermBackend, Terminal, TerminalOptions, Viewport};
 use std::{
     collections::{HashMap, VecDeque},
     io, process,
@@ -30,23 +29,6 @@ use tokio::{
     sync::{mpsc, watch},
     time,
 };
-
-/// Discard any keystrokes still queued in the console's input buffer (e.g. the
-/// Enter that launched vlat) before the raw-mode event loop starts reading -
-/// otherwise they surface as the app's first "keypress" immediately on start.
-#[cfg(target_os = "windows")]
-fn flush_console_input() {
-    use windows_sys::Win32::System::Console::{
-        FlushConsoleInputBuffer, GetStdHandle, STD_INPUT_HANDLE,
-    };
-    unsafe {
-        let h = GetStdHandle(STD_INPUT_HANDLE);
-        let _ = FlushConsoleInputBuffer(h);
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn flush_console_input() {}
 
 use crate::{
     cli::{Args, OutputFormat, PingMode, SortMode, ThemeName, ViewMode},
@@ -81,6 +63,7 @@ mod screensaver;
 mod sorting;
 mod summary;
 mod targets;
+mod tui;
 
 pub use summary::print_saved_summary;
 
@@ -89,10 +72,7 @@ use screensaver::Screensaver;
 use sorting::{sort_idx, sort_mode_at_idx, SortController};
 use summary::{buffer_content_rows, dump_buffer_ansi, print_summary, summary_width, SummaryOpts};
 use targets::TargetConfig;
-
-fn term_size() -> (u16, u16) {
-    terminal::size().unwrap_or((80, 24))
-}
+use tui::{inline_height, term_size, Tui};
 
 /// CLI name of the current view, for session saving.
 fn view_cli_name(view: FullscreenView) -> &'static str {
@@ -984,21 +964,9 @@ pub async fn run(
         }
     }
 
-    // Set up Ratatui terminal - starts at minimum height (content only).
-    // On first dialog open we physically scroll the terminal up by printing
-    // blank lines, then recreate the terminal claiming that new space.
-    // This is done at most once per session so there are no blank lines
-    // during normal operation.
-    let n_targets = target_count as u16;
-    let content_rows = n_targets * 4;
-    let dialog_rows = DIALOG_ROWS;
-
-    terminal::enable_raw_mode()?;
-    flush_console_input();
-    let (term_w, term_h) = term_size();
     // The active screensaver view (worm, radar, ...), if any - see `screensaver`.
     let mut saver: Option<Screensaver> = Screensaver::view_from_args(&args)
-        .and_then(|v| Screensaver::new(v, &states, &args, (term_w, term_h)));
+        .and_then(|v| Screensaver::new(v, &states, &args, term_size()));
     if args.view == ViewMode::List {
         args.list = true;
     }
@@ -1011,104 +979,18 @@ pub async fn run(
         }
     }
 
-    // All fullscreen modes use the alternate screen so the main buffer (and user's
-    // cursor position) is preserved and restored when returning to list.
-    if args.fullscreen
-        || args.worm
-        || args.radar
-        || args.ekg
-        || args.bars
-        || args.cards
-        || args.pong
-        || args.bubble
-        || args.scatter
-    {
-        execute!(io::stdout(), terminal::EnterAlternateScreen)?;
-        crate::signals::set_alt_screen(true);
-    }
-    // include_hist is only true for single mode - list no longer shows scrolling history rows.
-    let list_viewport_h =
-        |n_targets: usize, col_keys: bool, hist_rows: u16, include_hist: bool| -> u16 {
-            let hist: u16 = if include_hist && n_targets == 1 {
-                hist_rows
-            } else {
-                0
-            };
-            n_targets as u16 + if col_keys { 2 } else { 0 } + hist
-        };
-    let backend = CrosstermBackend::new(io::stdout());
-    let mut terminal = Terminal::with_options(
-        backend,
-        TerminalOptions {
-            viewport: if args.fullscreen
-                || args.worm
-                || args.radar
-                || args.ekg
-                || args.bars
-                || args.cards
-                || args.pong
-                || args.bubble
-                || args.scatter
-            {
-                Viewport::Fullscreen
-            } else if args.list || args.single {
-                Viewport::Inline(list_viewport_h(
-                    target_count,
-                    args.keys,
-                    args.history_rows,
-                    args.single,
-                ))
-            } else {
-                Viewport::Inline(content_rows)
-            },
-        },
-    )?;
-    if args.fullscreen
-        || args.worm
-        || args.radar
-        || args.ekg
-        || args.bars
-        || args.cards
-        || args.pong
-        || args.bubble
-        || args.scatter
-    {
-        terminal.clear()?;
-    }
-    let mut viewport_h = if args.list || args.single {
-        list_viewport_h(target_count, args.keys, args.history_rows, args.single)
+    // The inline viewport starts at content height and grows when a dialog
+    // first needs the room, so there are no blank lines in normal operation.
+    let content_rows = target_count as u16 * 4;
+    let start_h = if args.list || args.single {
+        let history_rows = if args.single { args.history_rows } else { 0 };
+        inline_height(target_count, args.keys, history_rows)
     } else {
         content_rows
     };
+    let start_fullscreen = args.fullscreen || saver.is_some();
+    let mut tui = Tui::start(start_fullscreen, start_h, content_rows)?;
 
-    // Expand the inline viewport to at least `needed` rows.
-    // Only recreates the terminal when the current viewport is too small.
-    macro_rules! ensure_dialog_space {
-        ($needed:expr) => {
-            let needed: u16 = ($needed as u16).max(content_rows);
-            if needed > viewport_h {
-                let current_h = viewport_h;
-                viewport_h = needed;
-                drop(terminal);
-                if current_h > 0 {
-                    use std::io::Write;
-                    let mut out = io::stdout();
-                    write!(out, "\x1b[{}A\x1b[J", current_h)?;
-                    out.flush()?;
-                }
-                let backend = CrosstermBackend::new(io::stdout());
-                terminal = Terminal::with_options(
-                    backend,
-                    TerminalOptions {
-                        viewport: Viewport::Inline(needed),
-                    },
-                )?;
-                terminal.clear()?;
-            }
-        };
-    }
-
-    let mut last_term_w: u16 = term_w; // tracked across resizes to compute wrap factor
     let mut frozen = false;
     let mut keep_display = false;
     let mut show_headers = true;
@@ -1142,18 +1024,6 @@ pub async fn run(
     let mut fullscreen_target: Option<usize> = None;
     // All-targets fullscreen (set at startup when --fullscreen + multi, or via 'f' key).
     let mut fullscreen_all: bool = args.fullscreen && target_count > 1;
-    // True when the terminal is using the alternate screen buffer (entered at startup
-    // via --fullscreen, or at runtime via 'f').
-    let mut in_alternate_screen = args.fullscreen
-        || args.worm
-        || args.radar
-        || args.ekg
-        || args.bars
-        || args.cards
-        || args.pong
-        || args.bubble
-        || args.scatter;
-
     // Sorting state - only active in multi-target fullscreen, cycled by 's'.
     let mut sorting = SortController::new(
         args.sort.clone(),
@@ -1178,27 +1048,6 @@ pub async fn run(
         };
     }
 
-    // Swap the inline viewport for a fullscreen one on the alternate screen,
-    // so the previous inline view is restored on exit.
-    macro_rules! enter_alt_screen {
-        () => {
-            let top = terminal.get_frame().area().y;
-            let _ = execute!(io::stdout(), cursor::MoveTo(0, top));
-            drop(terminal);
-            execute!(io::stdout(), terminal::EnterAlternateScreen)?;
-            in_alternate_screen = true;
-            crate::signals::set_alt_screen(true);
-            let backend = CrosstermBackend::new(io::stdout());
-            terminal = Terminal::with_options(
-                backend,
-                TerminalOptions {
-                    viewport: Viewport::Fullscreen,
-                },
-            )?;
-            terminal.clear()?;
-        };
-    }
-
     // Switch the terminal to fullscreen for a specific target slot.
     macro_rules! enter_fullscreen {
         ($slot:expr) => {
@@ -1206,7 +1055,7 @@ pub async fn run(
             used_other_view = true;
             fullscreen_target = Some($slot);
             close_all_views!();
-            enter_alt_screen!();
+            tui.enter_alt_screen()?;
         };
     }
 
@@ -1220,15 +1069,15 @@ pub async fn run(
             fullscreen_view = new_view;
             used_other_view = true;
             let from_other_screensaver =
-                in_alternate_screen && saver.as_ref().is_some_and(|s| s.view() != new_view);
+                tui.in_alt_screen() && saver.as_ref().is_some_and(|s| s.view() != new_view);
             fullscreen_target = None;
             fullscreen_all = false;
             args.fullscreen = false;
             close_all_views!();
-            if !in_alternate_screen {
-                enter_alt_screen!();
+            if !tui.in_alt_screen() {
+                tui.enter_alt_screen()?;
             } else if !from_other_screensaver {
-                terminal.clear()?;
+                tui.clear()?;
             }
             saver = Screensaver::new(new_view, &states, &args, term_size());
             Screensaver::sync_flags(saver.as_ref(), &mut args);
@@ -1284,7 +1133,7 @@ pub async fn run(
             used_other_view = true;
             fullscreen_all = true;
             close_all_views!();
-            enter_alt_screen!();
+            tui.enter_alt_screen()?;
         };
     }
 
@@ -1293,44 +1142,12 @@ pub async fn run(
         () => {
             fullscreen_view = FullscreenView::List;
             used_other_view = true;
-            let was_alt = in_alternate_screen;
-            // Capture the inline viewport's top row before dropping the terminal.
-            let viewport_top = terminal.get_frame().area().y;
-            if was_alt {
-                let _ = execute!(io::stdout(), terminal::LeaveAlternateScreen);
-                in_alternate_screen = false;
-                crate::signals::set_alt_screen(false);
-            }
             fullscreen_target = None;
             fullscreen_all = false;
             args.fullscreen = false;
             close_all_views!();
             args.list = true;
-            viewport_h = list_viewport_h(target_count, show_col_keys, args.history_rows, false);
-            drop(terminal);
-            if was_alt {
-                // LeaveAlternateScreen restores the cursor to the position saved when
-                // EnterAlternateScreen was called (the viewport top) - clear from there down.
-                let _ = execute!(
-                    io::stdout(),
-                    terminal::Clear(terminal::ClearType::FromCursorDown)
-                );
-            } else {
-                // Inline → inline: jump to the viewport top and clear downward.
-                let _ = execute!(
-                    io::stdout(),
-                    cursor::MoveTo(0, viewport_top),
-                    terminal::Clear(terminal::ClearType::FromCursorDown)
-                );
-            }
-            let backend = CrosstermBackend::new(io::stdout());
-            terminal = Terminal::with_options(
-                backend,
-                TerminalOptions {
-                    viewport: Viewport::Inline(viewport_h),
-                },
-            )?;
-            terminal.clear()?;
+            tui.show_inline(inline_height(target_count, show_col_keys, 0))?;
         };
     }
 
@@ -1340,44 +1157,16 @@ pub async fn run(
     macro_rules! enter_single {
         () => {
             fullscreen_view = FullscreenView::Single;
-            let was_alt = in_alternate_screen;
-            // Capture the inline viewport's top row before dropping the terminal.
-            let viewport_top = terminal.get_frame().area().y;
-            if was_alt {
-                let _ = execute!(io::stdout(), terminal::LeaveAlternateScreen);
-                in_alternate_screen = false;
-                crate::signals::set_alt_screen(false);
-            }
             fullscreen_target = None;
             fullscreen_all = false;
             args.fullscreen = false;
             close_all_views!();
             args.single = true;
-            viewport_h = list_viewport_h(target_count, show_col_keys, args.history_rows, true);
-            drop(terminal);
-            if was_alt {
-                // LeaveAlternateScreen restores the cursor to the position saved when
-                // EnterAlternateScreen was called (the viewport top) - clear from there down.
-                let _ = execute!(
-                    io::stdout(),
-                    terminal::Clear(terminal::ClearType::FromCursorDown)
-                );
-            } else {
-                // Inline → inline: jump to the viewport top and clear downward.
-                let _ = execute!(
-                    io::stdout(),
-                    cursor::MoveTo(0, viewport_top),
-                    terminal::Clear(terminal::ClearType::FromCursorDown)
-                );
-            }
-            let backend = CrosstermBackend::new(io::stdout());
-            terminal = Terminal::with_options(
-                backend,
-                TerminalOptions {
-                    viewport: Viewport::Inline(viewport_h),
-                },
-            )?;
-            terminal.clear()?;
+            tui.show_inline(inline_height(
+                target_count,
+                show_col_keys,
+                args.history_rows,
+            ))?;
         };
     }
 
@@ -1446,7 +1235,7 @@ pub async fn run(
     };
     // If we're showing a startup dialog, ensure the viewport is tall enough now.
     if !matches!(dialog, DialogMode::None) {
-        ensure_dialog_space!(3);
+        tui.ensure_dialog_space(3)?;
     }
     let mut fullscreen_logo = LogoAnim::new_cycling(3, 10 * 60, 30 * 60);
     let mut ui_ticker = time::interval(Duration::from_millis(UI_TICK_MS));
@@ -1597,9 +1386,7 @@ pub async fn run(
     macro_rules! open_scale_picker {
         () => {{
             let auto_now = crate::ui::auto_scale(scale::global_p95(&states));
-            if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                ensure_dialog_space!(crate::ui::dialogs::SCALE_PICKER_H);
-            }
+            tui.ensure_dialog_space(crate::ui::dialogs::SCALE_PICKER_H)?;
             dialog = DialogMode::ScalePicker(crate::ui::dialogs::ScalePicker::new(
                 args.max_range,
                 auto_now,
@@ -1610,9 +1397,7 @@ pub async fn run(
     // Open the 'x' time-axis picker (views with a time axis only).
     macro_rules! open_span_picker {
         () => {{
-            if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                ensure_dialog_space!(crate::ui::dialogs::SPAN_PICKER_H);
-            }
+            tui.ensure_dialog_space(crate::ui::dialogs::SPAN_PICKER_H)?;
             dialog = DialogMode::SpanPicker(crate::ui::dialogs::SpanPicker::new(
                 args.span,
                 crate::ui::dialogs::AutoSpan::new(
@@ -1629,9 +1414,7 @@ pub async fn run(
     // Open the 'w' stats-window picker.
     macro_rules! open_window_picker {
         () => {{
-            if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                ensure_dialog_space!(crate::ui::dialogs::WINDOW_PICKER_H);
-            }
+            tui.ensure_dialog_space(crate::ui::dialogs::WINDOW_PICKER_H)?;
             dialog = DialogMode::WindowPicker(crate::ui::dialogs::WindowPicker::new(
                 args.window,
                 args.span,
@@ -1732,13 +1515,13 @@ pub async fn run(
             let __completed = if let Some(sv) =
                 screensaver::for_display(&mut saver, &mut saver_snapshot, frozen)
             {
-                terminal.draw(|f| {
+                tui.draw(|f| {
                     if sv.draw(f, disp, &ctx) {
                         render_ambient_logo(f, disp.len(), show_headers, &fullscreen_logo, &args);
                     }
                 })?
             } else {
-                terminal.draw(|f| {
+                tui.draw(|f| {
                     if fullscreen_all || (args.fullscreen && disp.len() > 1) {
                         draw_fullscreen_multi_ui(f, disp, &ctx, Some(&fullscreen_logo));
                     } else {
@@ -1819,34 +1602,7 @@ pub async fn run(
                 let Some(Ok(event)) = key_event else { continue };
                 // On terminal resize, clear old content and redraw immediately.
                 if let Event::Resize(new_w, _) = event {
-                    if in_alternate_screen || saver.is_some() {
-                        let _ = terminal.clear();
-                    } else {
-                        // In inline mode, when the terminal gets narrower the old rendered
-                        // lines wrap in the terminal emulator, leaving orphaned duplicate
-                        // lines above ratatui's next draw position.  Compute how many
-                        // visual rows the old content could have wrapped into
-                        // (ceil(old_width / new_width) × viewport rows), move the cursor
-                        // back that far, and erase to end of screen before recreating the
-                        // terminal so ratatui draws fresh from a clean position.
-                        let (_, cur_row) = cursor::position().unwrap_or((0, viewport_h));
-                        let w_old = last_term_w.max(1) as u32;
-                        let w_new = new_w.max(1) as u32;
-                        let wrap_factor = w_old.div_ceil(w_new).max(1);
-                        let rows_back = ((viewport_h as u32 * wrap_factor).min(cur_row as u32)) as u16;
-                        if rows_back > 0 {
-                            use std::io::Write;
-                            let mut out = io::stdout();
-                            write!(out, "\x1b[{}A\x1b[J", rows_back)?;
-                            out.flush()?;
-                        }
-                        drop(terminal);
-                        let backend = CrosstermBackend::new(io::stdout());
-                        terminal = Terminal::with_options(backend, TerminalOptions {
-                            viewport: Viewport::Inline(viewport_h),
-                        })?;
-                    }
-                    last_term_w = new_w;
+                    tui.handle_resize(new_w)?;
                     // Repaint immediately - the resize arm continues past the
                     // scheduler at the loop bottom, so invoke the renderer here.
                     draw_frame!();
@@ -2029,9 +1785,7 @@ pub async fn run(
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 } else {
                                                     let fmt = if *sc == 1 { OutputFormat::Json } else { OutputFormat::Csv };
-                                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                                        ensure_dialog_space!(dialog_rows);
-                                                    }
+                                                    tui.ensure_dialog_space(DIALOG_ROWS)?;
                                                     dialog = DialogMode::FilenameInput { format: fmt, input: String::new() };
                                                 }
                                             }
@@ -2110,19 +1864,14 @@ pub async fn run(
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 }
                                                 HelpItem::ToggleExtraStats => {
-                                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                                        ensure_dialog_space!(crate::ui::dialogs::STAT_TOGGLE_DIALOG_H + if args.single { 2 } else { 0 });
-                                                    }
+                                                    tui.ensure_dialog_space(crate::ui::dialogs::STAT_TOGGLE_DIALOG_H + if args.single { 2 } else { 0 })?;
                                                     dialog = DialogMode::StatColumnToggle {
                                                         cursor: 0,
                                                         identity: identity_column_states(&args, &states, &mode_labels, &targets),
                                                     };
                                                 }
                                                 HelpItem::Explain => {
-                                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                                        let term_h = term_size().1;
-                                                        ensure_dialog_space!(term_h);
-                                                    }
+                                                    tui.ensure_dialog_space(term_size().1)?;
                                                     dialog = DialogMode::Explain { scroll: 0 };
                                                 }
                                                 HelpItem::ViewMenu => {
@@ -2131,14 +1880,14 @@ pub async fn run(
                                                 HelpItem::AxisMenu => {
                                                     if let Some(metric) = saver.as_ref().and_then(Screensaver::metric) {
                                                         let cursor = AxisMetric::ALL.iter().position(|&m| m == metric).unwrap_or(0);
-                                                        if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 6); }
+                                                        tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 6)?;
                                                         dialog = DialogMode::MetricPicker { cursor };
                                                     } else {
                                                         let axis_cursor = match &saver {
                                                             Some(Screensaver::Scatter(sc)) => AxisMetric::ALL.iter().position(|&m| m == sc.x_axis),
                                                             _ => None,
                                                         }.unwrap_or(0);
-                                                        if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 9); }
+                                                        tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 9)?;
                                                         dialog = DialogMode::AxisPicker { cursor: axis_cursor, field: AxisField::X };
                                                     }
                                                 }
@@ -2182,9 +1931,7 @@ pub async fn run(
                                                         FullscreenView::Pong    => Some("pong"),
                                                     };
                                                     let sort_cli: &'static str = sorting.mode().as_str();
-                                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                                        ensure_dialog_space!(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H);
-                                                    }
+                                                    tui.ensure_dialog_space(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H)?;
                                                     dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
                                                 }
                                                 HelpItem::ReResolve => {
@@ -2220,9 +1967,7 @@ pub async fn run(
                                             FullscreenView::Pong    => Some("pong"),
                                         };
                                         let sort_cli: &'static str = sorting.mode().as_str();
-                                        if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                            ensure_dialog_space!(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H);
-                                        }
+                                        tui.ensure_dialog_space(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H)?;
                                         dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
                                     }
                                     _ => {
@@ -2254,7 +1999,7 @@ pub async fn run(
                                                 // Open sort sub-menu within help (feature 1)
                                                 *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(sorting.mode()) });
                                             }
-                                            KeyCode::Char('i') if in_alternate_screen || saver.is_some() => {
+                                            KeyCode::Char('i') if tui.in_alt_screen() || saver.is_some() => {
                                                 show_headers = !show_headers;
                                             }
                                             KeyCode::Char('k') => { show_col_keys = !show_col_keys; }
@@ -2265,9 +2010,7 @@ pub async fn run(
                                                     crate::logfile::write(&format!("output: {} logging stopped", output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
                                                     output_file = None;
                                                 } else {
-                                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                                        ensure_dialog_space!(dialog_rows);
-                                                    }
+                                                    tui.ensure_dialog_space(DIALOG_ROWS)?;
                                                     dialog = DialogMode::FilenameInput { format: OutputFormat::Csv, input: String::new() };
                                                 }
                                             }
@@ -2283,7 +2026,7 @@ pub async fn run(
                             }
                         }
                         DialogMode::Explain { scroll } => {
-                            let max = explain_max_scroll(args.ascii, viewport_h);
+                            let max = explain_max_scroll(args.ascii, tui.viewport_h());
                             match code {
                                 KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('q') => {
                                     dialog = DialogMode::None;
@@ -2442,7 +2185,7 @@ pub async fn run(
                                     let id = VIEW_PICKER_ORDER.get($picker_cursor).copied().unwrap_or(0);
                                     enter_view_id!(id);
                                     // The picker stays open over the list/single view; make room for it.
-                                    if id == 10 || id == 9 { ensure_dialog_space!((HELP_VIEWS.len() as u16) + 9); }
+                                    if id == 10 || id == 9 { tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?; }
                                 }
                             }
                             match code {
@@ -2463,7 +2206,7 @@ pub async fn run(
                                     let id = 10;
                                     *cursor = VIEW_PICKER_ORDER.iter().position(|&i| i == id).unwrap_or(0);
                                     enter_view_id!(id);
-                                    if id == 10 || id == 9 { ensure_dialog_space!((HELP_VIEWS.len() as u16) + 9); }
+                                    if id == 10 || id == 9 { tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?; }
                                     dialog = DialogMode::None;
                                 }
                                 KeyCode::Char(ch @ '1'..='9') => {
@@ -2473,7 +2216,7 @@ pub async fn run(
                                     let id = VIEW_DISPLAY_ORDER.get(display_c).copied().unwrap_or(0);
                                     *cursor = VIEW_PICKER_ORDER.iter().position(|&i| i == id).unwrap_or(0);
                                     enter_view_id!(id);
-                                    if id == 10 || id == 9 { ensure_dialog_space!((HELP_VIEWS.len() as u16) + 9); }
+                                    if id == 10 || id == 9 { tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?; }
                                     dialog = DialogMode::None;
                                 }
                                 _ => {}
@@ -2611,7 +2354,7 @@ pub async fn run(
                                 KeyCode::Char('q') | KeyCode::Esc => break,
                                 KeyCode::Char(' ') => {
                                     frozen = !frozen;
-                                    if !in_alternate_screen { ensure_dialog_space!(3); }
+                                    tui.ensure_dialog_space(3)?;
                                     if frozen {
                                         states_snapshot = states.clone();
                                         saver_snapshot  = saver.clone();
@@ -2623,7 +2366,7 @@ pub async fn run(
                                 }
                                 KeyCode::Char('v') if !states.is_empty() => {
                                     let cursor = view_idx(fullscreen_view);
-                                    if !in_alternate_screen { ensure_dialog_space!((HELP_VIEWS.len() as u16) + 9); }
+                                    tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?;
                                     dialog = DialogMode::ViewPicker { cursor };
                                 }
                                 KeyCode::Char('V') if !states.is_empty() => {
@@ -2638,20 +2381,17 @@ pub async fn run(
                                     };
                                 }
                                 KeyCode::Char('h') | KeyCode::Enter => {
-                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
+                                    if !tui.in_alt_screen() {
                                         let sn = match sorting.mode() { SortMode::None => "n/a", _ => "name" };
                                         let vn = fullscreen_view.notice_label().0;
                                         let ideal_h = help_dialog_ideal_height(vn, sn);
                                         let term_h  = term_size().1;
-                                        ensure_dialog_space!(ideal_h.min(term_h));
+                                        tui.ensure_dialog_space(ideal_h.min(term_h))?;
                                     }
                                     dialog = DialogMode::Help { page: 0, scroll: 0, dismiss_at: std::time::Instant::now() + Duration::from_secs(HELP_DISMISS_SECS), logo: LogoAnim::new(), cursor: 0, sub_menu: None, collapsed: [false; 3] };
                                 }
                                 KeyCode::Char('e') => {
-                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                        let term_h = term_size().1;
-                                        ensure_dialog_space!(term_h);
-                                    }
+                                    tui.ensure_dialog_space(term_size().1)?;
                                     dialog = DialogMode::Explain { scroll: 0 };
                                 }
                                 // Undocumented: about screen (logo, build version, effective command line).
@@ -2662,17 +2402,17 @@ pub async fn run(
                                         keys: show_col_keys,
                                     };
                                     let command = crate::session::effective_command(&args, &rt);
-                                    if !in_alternate_screen {
+                                    if !tui.in_alt_screen() {
                                         let (term_w, term_h) = term_size();
                                         let need = about_dialog_height(&command, &args.input_files, term_w, args.ascii, &args.theme) + LogoAnim::HEIGHT + 1;
-                                        ensure_dialog_space!(need.min(term_h));
+                                        tui.ensure_dialog_space(need.min(term_h))?;
                                     }
                                     dialog = DialogMode::About { logo: LogoAnim::new(), command };
                                 }
 
                                 KeyCode::Char('s') if states.len() > 1 => {
                                     let cursor = sort_idx(sorting.mode());
-                                    if !in_alternate_screen { ensure_dialog_space!((HELP_SORTS.len() as u16) + 5); }
+                                    tui.ensure_dialog_space((HELP_SORTS.len() as u16) + 5)?;
                                     dialog = DialogMode::SortPicker { cursor };
                                 }
                                 KeyCode::Char('S') if states.len() > 1 => {
@@ -2686,7 +2426,7 @@ pub async fn run(
                                 }
                                 KeyCode::Char('t') => {
                                     let cursor = HELP_THEMES.iter().position(|&n| n == args.theme.name).unwrap_or(0);
-                                    if !in_alternate_screen { ensure_dialog_space!((HELP_THEMES.len() as u16) + 5); }
+                                    tui.ensure_dialog_space((HELP_THEMES.len() as u16) + 5)?;
                                     dialog = DialogMode::ThemePicker { cursor };
                                 }
                                 // Shift-T is handled globally above (before dialog routing).
@@ -2699,21 +2439,19 @@ pub async fn run(
                                 KeyCode::Char('a') if saver.as_ref().is_some_and(|s| s.metric().is_some() || matches!(s, Screensaver::Scatter(_))) => {
                                     if let Some(metric) = saver.as_ref().and_then(Screensaver::metric) {
                                         let cursor = AxisMetric::ALL.iter().position(|&m| m == metric).unwrap_or(0);
-                                        if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 6); }
+                                        tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 6)?;
                                         dialog = DialogMode::MetricPicker { cursor };
                                     } else if let Some(Screensaver::Scatter(sc)) = saver.as_ref() {
                                         let cursor = AxisMetric::ALL.iter().position(|&m| m == sc.x_axis).unwrap_or(0);
-                                        if !in_alternate_screen { ensure_dialog_space!((AxisMetric::ALL.len() as u16) + 9); }
+                                        tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 9)?;
                                         dialog = DialogMode::AxisPicker { cursor, field: AxisField::X };
                                     }
                                 }
-                                KeyCode::Char('i') if in_alternate_screen || saver.is_some() => {
+                                KeyCode::Char('i') if tui.in_alt_screen() || saver.is_some() => {
                                     show_headers = !show_headers;
                                 }
                                 KeyCode::Char('c') => {
-                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                        ensure_dialog_space!(crate::ui::dialogs::STAT_TOGGLE_DIALOG_H + if args.single { 2 } else { 0 });
-                                    }
+                                    tui.ensure_dialog_space(crate::ui::dialogs::STAT_TOGGLE_DIALOG_H + if args.single { 2 } else { 0 })?;
                                     dialog = DialogMode::StatColumnToggle {
                                         cursor: 0,
                                         identity: identity_column_states(&args, &states, &mode_labels, &targets),
@@ -2753,42 +2491,16 @@ pub async fn run(
                                     };
                                     // The inline viewport must be resized to make room for
                                     // (or reclaim) the scrolling history rows.
-                                    if args.single && !in_alternate_screen {
-                                        let needed = list_viewport_h(target_count, show_col_keys, args.history_rows, true);
-                                        if needed != viewport_h {
-                                            let viewport_top = terminal.get_frame().area().y;
-                                            viewport_h = needed;
-                                            drop(terminal);
-                                            let _ = execute!(io::stdout(),
-                                                cursor::MoveTo(0, viewport_top),
-                                                terminal::Clear(terminal::ClearType::FromCursorDown));
-                                            let backend = CrosstermBackend::new(io::stdout());
-                                            terminal = Terminal::with_options(backend, TerminalOptions {
-                                                viewport: Viewport::Inline(viewport_h),
-                                            })?;
-                                            terminal.clear()?;
-                                        }
+                                    if args.single {
+                                        tui.resize_inline(inline_height(target_count, show_col_keys, args.history_rows))?;
                                     }
                                 }
                                 KeyCode::Char('k') => {
                                     show_col_keys = !show_col_keys;
                                     // In list/single mode the inline viewport must be resized to make room
                                     // for (or reclaim) the 2-row col-key header.
-                                    if (args.list || args.single) && !in_alternate_screen {
-                                        let needed = target_count as u16 + if show_col_keys { 2 } else { 0 };
-                                        if needed != viewport_h {
-                                            let viewport_top = terminal.get_frame().area().y;
-                                            viewport_h = needed;
-                                            drop(terminal);
-                                            let _ = execute!(io::stdout(),
-                                                cursor::MoveTo(0, viewport_top),
-                                                terminal::Clear(terminal::ClearType::FromCursorDown));
-                                            let backend = CrosstermBackend::new(io::stdout());
-                                            terminal = Terminal::with_options(backend, TerminalOptions {
-                                                viewport: Viewport::Inline(viewport_h),
-                                            })?;
-                                            terminal.clear()?;
-                                        }
+                                    if args.list || args.single {
+                                        tui.resize_inline(inline_height(target_count, show_col_keys, 0))?;
                                     }
                                 }
                                 KeyCode::Char('w') => { open_window_picker!(); }
@@ -2810,9 +2522,7 @@ pub async fn run(
                                         FullscreenView::Pong    => Some("pong"),
                                     };
                                     let sort_cli: &'static str = sorting.mode().as_str();
-                                    if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                        ensure_dialog_space!(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H);
-                                    }
+                                    tui.ensure_dialog_space(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H)?;
                                     dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
                                 }
                                 KeyCode::Char('l') => {
@@ -2820,9 +2530,7 @@ pub async fn run(
                                         crate::logfile::write(&format!("output: {} logging stopped", output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
                                         output_file = None;
                                     } else {
-                                        if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                            ensure_dialog_space!(dialog_rows);
-                                        }
+                                        tui.ensure_dialog_space(DIALOG_ROWS)?;
                                         dialog = DialogMode::FilenameInput {
                                             format: OutputFormat::Csv,
                                             input: String::new(),
@@ -3137,7 +2845,7 @@ pub async fn run(
 
     // SIGHUP: the terminal is usually gone - restore what we can, print nothing.
     if let Some(sig @ crate::signals::Signal::Hup) = exit_signal {
-        drop(terminal);
+        tui.close();
         crate::signals::restore_terminal();
         crate::logfile::write("vlat stopped (terminal hung up)");
         process::exit(sig.exit_code());
@@ -3174,22 +2882,22 @@ pub async fn run(
     // The buffer's own area carries the viewport's absolute y-offset, which the
     // single-view-only exit path needs too (to anchor its one-line summary right
     // after the command invocation, not just when keep_display is set).
-    let inline_viewport_top = if !in_alternate_screen && (keep_display || single_only_session) {
+    let inline_viewport_top = if !tui.in_alt_screen() && (keep_display || single_only_session) {
         saved_buf.as_ref().map(|b| b.area.y).unwrap_or(0)
     } else {
         0
     };
     // How many rows the rendered frame actually fills, measured from the buffer rather
     // than from `viewport_h`.  The inline viewport gets permanently expanded by
-    // `ensure_dialog_space!` the first time any dialog opens and is never shrunk back, so
+    // `ensure_dialog_space` the first time any dialog opens and is never shrunk back, so
     // `viewport_h` overstates the visible content height.  Using it to position the summary
     // left a block of blank lines between the list and the summary ("lots of linefeeds").
-    let inline_content_rows = if !in_alternate_screen && keep_display {
+    let inline_content_rows = if !tui.in_alt_screen() && keep_display {
         saved_buf.as_ref().map(buffer_content_rows).unwrap_or(0)
     } else {
         0
     };
-    drop(terminal);
+    tui.close();
     terminal::disable_raw_mode()?;
     // Clear the TUI content so the summary prints on a clean console.
     {
@@ -3203,7 +2911,7 @@ pub async fn run(
             // command invocation - and clear only from there down. An absolute move (not
             // "N rows up" from wherever the cursor happens to be) so this can never eat
             // into the invocation line or whatever was on screen before it, even if
-            // ensure_dialog_space! inflated viewport_h at some point this run. If the
+            // ensure_dialog_space inflated viewport_h at some point this run. If the
             // terminal has already scrolled that row off screen, this is best-effort -
             // there's no ANSI escape that un-scrolls a terminal.
             //
@@ -3214,7 +2922,7 @@ pub async fn run(
                 let rows = if inline_content_rows > 0 {
                     inline_content_rows
                 } else {
-                    viewport_h
+                    tui.viewport_h()
                 };
                 inline_viewport_top + rows
             } else {
@@ -3227,7 +2935,7 @@ pub async fn run(
             );
             // The summary (below) is the last thing printed before the shell prompt
             // returns, in place of the view.
-        } else if in_alternate_screen {
+        } else if tui.in_alt_screen() {
             // Leave alternate screen - restores the main buffer and the cursor to
             // the position saved when EnterAlternateScreen was called.
             let _ = execute!(out, terminal::LeaveAlternateScreen);
@@ -3251,7 +2959,7 @@ pub async fn run(
             }
             // Startup --fullscreen: LeaveAlternateScreen already restored the original
             // terminal content; just fall through and print the summary there.
-        } else if viewport_h > 0 {
+        } else if tui.viewport_h() > 0 {
             if keep_display {
                 // Leave the inline TUI visible; jump to the row just below the rendered
                 // content (not the full, possibly dialog-expanded viewport - see
@@ -3260,12 +2968,12 @@ pub async fn run(
                 let rows = if inline_content_rows > 0 {
                     inline_content_rows
                 } else {
-                    viewport_h
+                    tui.viewport_h()
                 };
                 let _ = execute!(out, cursor::MoveTo(0, inline_viewport_top + rows));
             } else {
                 // Inline mode: erase the viewport rows.
-                write!(out, "\x1b[{}A\x1b[J", viewport_h).ok();
+                write!(out, "\x1b[{}A\x1b[J", tui.viewport_h()).ok();
             }
         }
         out.flush().ok();

@@ -867,7 +867,7 @@ pub fn run_picker(
     )?;
 
     // Grow the inline viewport to fit `needed` rows. Never shrinks back -
-    // same convention as `ensure_dialog_space!` in app/mod.rs.
+    // same convention as `Tui::ensure_dialog_space`.
     macro_rules! ensure_space {
         ($needed:expr) => {
             let needed: u16 = $needed;

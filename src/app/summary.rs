@@ -26,7 +26,7 @@ use crate::state::TargetState;
 /// Return the number of rows from the top of `buf` up to and including the last row
 /// that contains a non-blank cell.  On exit this lets us place the summary directly
 /// below the visible content instead of below an over-tall viewport (the inline list
-/// viewport is permanently expanded by ensure_dialog_space! the first time a dialog
+/// viewport is permanently expanded by ensure_dialog_space the first time a dialog
 /// opens and never shrinks back).  Returns 0 for a completely blank buffer.
 pub(super) fn buffer_content_rows(buf: &ratatui::buffer::Buffer) -> u16 {
     let area = buf.area;
