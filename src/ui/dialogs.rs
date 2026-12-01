@@ -105,7 +105,7 @@ pub fn nav_skip(items: &[HelpItem], idx: usize, collapsed: &[bool; 3]) -> bool {
 /// "list" and "single" share the '0' jump-key and a single picker slot - only
 /// one of them is ever shown/reachable at a time, chosen by target count (see
 /// the compact-section handling in the picker draw functions and the `_` arm
-/// of `enter_view_id!` in app.rs).
+/// of `enter_view_id!` in app/mod.rs).
 pub const HELP_VIEWS: &[(&str, &str, &str)] = &[
     ("0", "list",   "one line per target, no graph"),
     ("1", "graph",  "fullscreen area chart"),
@@ -130,7 +130,7 @@ pub const HELP_VIEWS: &[(&str, &str, &str)] = &[
 /// VIEW_PICKER_ORDER minus its leading list/single slot, so the digit keys
 /// count straight down the picker: the useful views first, ambient
 /// screensavers last. list/single use '0' instead (handled separately - see
-/// enter_view_id! in app.rs), and pong (index 9) is deliberately hidden (see
+/// enter_view_id! in app/mod.rs), and pong (index 9) is deliberately hidden (see
 /// the comment above HELP_VIEWS).
 /// Hotkey order: graph, ekg, bars, cards, scatter, radar, worm, bubble
 pub const VIEW_DISPLAY_ORDER: &[usize] = &[1, 4, 5, 6, 8, 3, 2, 7];
@@ -353,7 +353,7 @@ pub enum DialogMode {
     },
     /// Scatter-view axis picker ('a'). `cursor` indexes AxisMetric::ALL within
     /// whichever axis `field` currently has focus; selection is applied live
-    /// to the active ScatterState as the cursor moves (see app.rs), so this
+    /// to the active ScatterState as the cursor moves (see app/mod.rs), so this
     /// variant only needs to track navigation position.
     AxisPicker {
         cursor: usize,
@@ -362,7 +362,7 @@ pub enum DialogMode {
     /// Single-metric picker ('a') shared by the worm and radar views. Single-
     /// column counterpart to `AxisPicker` - `cursor` indexes `AxisMetric::ALL`;
     /// the metric it lands on is applied live to whichever screensaver is
-    /// active (WormState or RadarState) as the cursor moves (see app.rs), so
+    /// active (WormState or RadarState) as the cursor moves (see app/mod.rs), so
     /// this variant only needs to track navigation position.
     MetricPicker {
         cursor: usize,
@@ -1120,7 +1120,7 @@ pub fn draw_view_picker_dialog(
 
 /// Scatter-view axis picker: two side-by-side columns of metrics (X, Y) plus
 /// a log-scale toggle for the X axis. Selection applies live as the cursor
-/// moves - see the `DialogMode::AxisPicker` handler in app.rs.
+/// moves - see the `DialogMode::AxisPicker` handler in app/mod.rs.
 #[allow(clippy::too_many_arguments)]
 #[expect(clippy::too_many_lines)]
 pub fn draw_axis_picker_dialog(
@@ -1266,7 +1266,7 @@ pub fn draw_axis_picker_dialog(
 /// of metrics - whichever one the cursor lands on drives that view's
 /// screensaver behavior (worm speed/length, or radar blip distance).
 /// Selection applies live as the cursor moves - see the
-/// `DialogMode::MetricPicker` handler in app.rs. `view_label` names the
+/// `DialogMode::MetricPicker` handler in app/mod.rs. `view_label` names the
 /// active view in the dialog title (e.g. "worm", "radar").
 pub fn draw_metric_picker_dialog(
     f: &mut Frame,
@@ -4018,7 +4018,7 @@ impl ScaleMode {
 
 /// State of the chart-scale dialog. The chosen maximum is applied live as the
 /// wheel turns or the mode changes (see the `DialogMode::ScalePicker` handler
-/// in app.rs); a typed custom value applies on Enter. Esc restores `prev`.
+/// in app/mod.rs); a typed custom value applies on Enter. Esc restores `prev`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScalePicker {
     pub mode: ScaleMode,
