@@ -78,6 +78,7 @@ use crate::{
 mod defaults;
 mod scale;
 mod screensaver;
+mod sorting;
 mod summary;
 mod targets;
 
@@ -85,6 +86,7 @@ pub use summary::print_saved_summary;
 
 use defaults::{make_save_defaults_dialog, write_defaults_file};
 use screensaver::Screensaver;
+use sorting::{sort_idx, sort_mode_at_idx, SortController};
 use summary::{buffer_content_rows, dump_buffer_ansi, print_summary, summary_width, SummaryOpts};
 use targets::TargetConfig;
 
@@ -129,50 +131,6 @@ fn view_idx(view: FullscreenView) -> usize {
         .iter()
         .position(|&i| i == help_idx)
         .unwrap_or(0)
-}
-
-fn sort_idx(mode: &SortMode) -> usize {
-    match mode {
-        SortMode::None => 0,
-        SortMode::Name => 1,
-        SortMode::Avg => 2,
-        SortMode::Loss => 3,
-        SortMode::Jitter => 4,
-        SortMode::Mtr => 5,
-        SortMode::Std => 6,
-        SortMode::P01 => 7,
-        SortMode::P10 => 8,
-        SortMode::P50 => 9,
-        SortMode::P95 => 10,
-        SortMode::P99 => 11,
-        SortMode::Cv => 12,
-        SortMode::Jitpct => 13,
-        SortMode::Srtt => 14,
-        SortMode::Seen => 15,
-        SortMode::Lost => 16,
-    }
-}
-
-fn sort_mode_at_idx(idx: usize) -> SortMode {
-    match idx {
-        0 => SortMode::None,
-        1 => SortMode::Name,
-        2 => SortMode::Avg,
-        3 => SortMode::Loss,
-        4 => SortMode::Jitter,
-        5 => SortMode::Mtr,
-        6 => SortMode::Std,
-        7 => SortMode::P01,
-        8 => SortMode::P10,
-        9 => SortMode::P50,
-        10 => SortMode::P95,
-        11 => SortMode::P99,
-        12 => SortMode::Cv,
-        13 => SortMode::Jitpct,
-        14 => SortMode::Srtt,
-        15 => SortMode::Seen,
-        _ => SortMode::Lost,
-    }
 }
 
 #[cfg(unix)]
@@ -1197,17 +1155,13 @@ pub async fn run(
         || args.scatter;
 
     // Sorting state - only active in multi-target fullscreen, cycled by 's'.
-    let mut sort_mode: SortMode = args.sort.clone();
-    let mut sort_order: Vec<usize> = (0..states.len()).collect();
-    let mut sort_arrows: Vec<Option<(Instant, bool)>> = vec![None; states.len()];
-    let mut last_sort: Instant = Instant::now();
-    let mut sort_mode_changed: Option<Instant> = None;
-    // Sort interval: every 5 probe intervals, at most 20x per window (prevents
-    // thrashing on noisy nets with short windows), clamped to [2 s, 30 s] - so a
-    // long window (1h -> 3 min, 24h -> 72 min) can't make sorting sluggish.
-    let sort_interval_ms: u64 = (args.interval * 5)
-        .max(args.window * 1_000 / 20)
-        .clamp(2_000, 30_000);
+    let mut sorting = SortController::new(
+        args.sort.clone(),
+        states.len(),
+        args.interval,
+        args.window,
+        Instant::now(),
+    );
     // Reset every view's state and args flag; the enter_* macros below then
     // re-create the single view they activate.
     macro_rules! close_all_views {
@@ -1580,7 +1534,7 @@ pub async fn run(
         () => {{
             let rt = crate::session::RuntimeSettings {
                 view: view_cli_name(fullscreen_view),
-                sort: sort_mode.as_str(),
+                sort: sorting.mode().as_str(),
                 keys: show_col_keys,
             };
             session_ctx.save(&args, &rt, &states, &mode_labels)
@@ -1764,10 +1718,10 @@ pub async fn run(
                 log_fmt,
                 tick: tick_count,
                 dialog: &dialog,
-                sort_order: &sort_order,
-                sort_arrows: &sort_arrows,
-                sort_mode: &sort_mode,
-                sort_mode_changed,
+                sort_order: sorting.order(),
+                sort_arrows: sorting.arrows(),
+                sort_mode: sorting.mode(),
+                sort_mode_changed: sorting.mode_changed(),
                 frozen,
                 show_headers,
                 show_col_keys,
@@ -2040,17 +1994,10 @@ pub async fn run(
                                                 };
                                             }
                                             HelpSubMenu::Sort { cursor: sc } => {
-                                                sort_mode = sort_mode_at_idx(*sc);
-                                                sort_mode_changed = Some(Instant::now());
-                                                if sort_mode == SortMode::None {
-                                                    sort_order  = (0..states.len()).collect();
-                                                    sort_arrows = vec![None; states.len()];
-                                                } else {
-                                                    last_sort = Instant::now() - Duration::from_millis(sort_interval_ms);
-                                                }
+                                                sorting.set_mode(sort_mode_at_idx(*sc), Instant::now());
                                                 dialog = DialogMode::SortNotice {
                                                     dismiss_at: Instant::now() + Duration::from_secs(SORT_NOTICE_SECS),
-                                                    sort_mode: sort_mode.clone(),
+                                                    sort_mode: sorting.mode().clone(),
                                                 };
                                             }
                                             HelpSubMenu::Theme { cursor: sc } => {
@@ -2203,7 +2150,7 @@ pub async fn run(
                                                 HelpItem::SetSpan => { open_span_picker!(); }
                                                 HelpItem::SetWindow => { open_window_picker!(); }
                                                 HelpItem::SortMenu if sort_available => {
-                                                    *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(&sort_mode) });
+                                                    *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(sorting.mode()) });
                                                 }
                                                 HelpItem::SortMenu => {
                                                     // N/A: single target, no-op
@@ -2234,7 +2181,7 @@ pub async fn run(
                                                         FullscreenView::Scatter => Some("scatter"),
                                                         FullscreenView::Pong    => Some("pong"),
                                                     };
-                                                    let sort_cli: &'static str = sort_mode.as_str();
+                                                    let sort_cli: &'static str = sorting.mode().as_str();
                                                     if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
                                                         ensure_dialog_space!(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H);
                                                     }
@@ -2272,7 +2219,7 @@ pub async fn run(
                                             FullscreenView::Scatter => Some("scatter"),
                                             FullscreenView::Pong    => Some("pong"),
                                         };
-                                        let sort_cli: &'static str = sort_mode.as_str();
+                                        let sort_cli: &'static str = sorting.mode().as_str();
                                         if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
                                             ensure_dialog_space!(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H);
                                         }
@@ -2305,7 +2252,7 @@ pub async fn run(
                                             }
                                             KeyCode::Char('s') if sort_available => {
                                                 // Open sort sub-menu within help (feature 1)
-                                                *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(&sort_mode) });
+                                                *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(sorting.mode()) });
                                             }
                                             KeyCode::Char('i') if in_alternate_screen || saver.is_some() => {
                                                 show_headers = !show_headers;
@@ -2536,14 +2483,7 @@ pub async fn run(
                             let n = HELP_SORTS.len();
                             macro_rules! apply_sort_at {
                                 ($idx:expr) => {
-                                    sort_mode = sort_mode_at_idx($idx);
-                                    sort_mode_changed = Some(Instant::now());
-                                    if sort_mode == SortMode::None {
-                                        sort_order  = (0..states.len()).collect();
-                                        sort_arrows = vec![None; states.len()];
-                                    } else {
-                                        last_sort = Instant::now() - Duration::from_millis(sort_interval_ms);
-                                    }
+                                    sorting.set_mode(sort_mode_at_idx($idx), Instant::now());
                                 }
                             }
                             match code {
@@ -2552,9 +2492,7 @@ pub async fn run(
                                 }
                                 KeyCode::Char('r') => {
                                     args.reverse_sort = !args.reverse_sort;
-                                    if sort_mode != SortMode::None {
-                                        last_sort = Instant::now() - Duration::from_millis(sort_interval_ms);
-                                    }
+                                    sorting.run_next_tick(Instant::now());
                                 }
                                 KeyCode::Up | KeyCode::Char('k') => {
                                     *cursor = if *cursor == 0 { n - 1 } else { *cursor - 1 };
@@ -2701,7 +2639,7 @@ pub async fn run(
                                 }
                                 KeyCode::Char('h') | KeyCode::Enter => {
                                     if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
-                                        let sn = match &sort_mode { SortMode::None => "n/a", _ => "name" };
+                                        let sn = match sorting.mode() { SortMode::None => "n/a", _ => "name" };
                                         let vn = fullscreen_view.notice_label().0;
                                         let ideal_h = help_dialog_ideal_height(vn, sn);
                                         let term_h  = term_size().1;
@@ -2720,7 +2658,7 @@ pub async fn run(
                                 KeyCode::Char('A') => {
                                     let rt = crate::session::RuntimeSettings {
                                         view: view_cli_name(fullscreen_view),
-                                        sort: sort_mode.as_str(),
+                                        sort: sorting.mode().as_str(),
                                         keys: show_col_keys,
                                     };
                                     let command = crate::session::effective_command(&args, &rt);
@@ -2733,24 +2671,17 @@ pub async fn run(
                                 }
 
                                 KeyCode::Char('s') if states.len() > 1 => {
-                                    let cursor = sort_idx(&sort_mode);
+                                    let cursor = sort_idx(sorting.mode());
                                     if !in_alternate_screen { ensure_dialog_space!((HELP_SORTS.len() as u16) + 5); }
                                     dialog = DialogMode::SortPicker { cursor };
                                 }
                                 KeyCode::Char('S') if states.len() > 1 => {
                                     let n = HELP_SORTS.len();
-                                    let idx = (sort_idx(&sort_mode) + 1) % n;
-                                    sort_mode = sort_mode_at_idx(idx);
-                                    sort_mode_changed = Some(Instant::now());
-                                    if sort_mode == SortMode::None {
-                                        sort_order  = (0..states.len()).collect();
-                                        sort_arrows = vec![None; states.len()];
-                                    } else {
-                                        last_sort = Instant::now() - Duration::from_millis(sort_interval_ms);
-                                    }
+                                    let idx = (sort_idx(sorting.mode()) + 1) % n;
+                                    sorting.set_mode(sort_mode_at_idx(idx), Instant::now());
                                     dialog = DialogMode::SortNotice {
                                         dismiss_at: Instant::now() + Duration::from_secs(SORT_NOTICE_SECS),
-                                        sort_mode: sort_mode.clone(),
+                                        sort_mode: sorting.mode().clone(),
                                     };
                                 }
                                 KeyCode::Char('t') => {
@@ -2878,7 +2809,7 @@ pub async fn run(
                                         FullscreenView::Scatter => Some("scatter"),
                                         FullscreenView::Pong    => Some("pong"),
                                     };
-                                    let sort_cli: &'static str = sort_mode.as_str();
+                                    let sort_cli: &'static str = sorting.mode().as_str();
                                     if !in_alternate_screen && !args.fullscreen && !args.worm && !args.radar {
                                         ensure_dialog_space!(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H);
                                     }
@@ -3110,129 +3041,8 @@ pub async fn run(
                     }
                 }
 
-                // Periodic sort pass (only in multi-target fullscreen).
-                if sort_mode != SortMode::None && states.len() > 1
-                    && last_sort.elapsed().as_millis() as u64 >= sort_interval_ms
-                {
-                    let now = Instant::now();
-                    let rev = args.reverse_sort;
-                    macro_rules! bubble_swap_f64 {
-                        ($i:expr, $ka:expr, $kb:expr) => {
-                            let should_swap = if rev { $ka < $kb } else { $ka > $kb };
-                            if should_swap {
-                                let b_slot = sort_order[$i + 1];
-                                let a_slot = sort_order[$i];
-                                sort_order.swap($i, $i + 1);
-                                sort_arrows[b_slot] = Some((now, true));
-                                sort_arrows[a_slot] = Some((now, false));
-                            }
-                        }
-                    }
-                    match sort_mode {
-                        SortMode::Name => {
-                            // Full stable sort by: mode type, then display name (label > hostname > IP).
-                            let name_key = |slot: usize| -> (u8, String, u128) {
-                                let type_ord = match targets[slot].mode {
-                                    PingMode::Icmp  => 0u8,
-                                    PingMode::Udp   => 1,
-                                    PingMode::Tcp   => 2,
-                                    PingMode::Tls   => 3,
-                                    PingMode::Ssh   => 4,
-                                    PingMode::Http  => 5,
-                                    PingMode::Https => 6,
-                                    PingMode::Dns   => 7,
-                                    PingMode::Ntp   => 8,
-                                    PingMode::Smtp  => 9,
-                                    PingMode::Smtps => 10,
-                                    PingMode::Exec  => 11,
-                                    PingMode::Quic  => 12,
-                                };
-                                let display = if states[slot].custom_label {
-                                    states[slot].label.to_lowercase()
-                                } else if let Some(ref h) = targets[slot].hostname {
-                                    h.to_lowercase()
-                                } else {
-                                    String::new()
-                                };
-                                let ip_num = match states[slot].current_ip {
-                                    Some(std::net::IpAddr::V4(a)) => u32::from(a) as u128,
-                                    Some(std::net::IpAddr::V6(a)) => u128::from(a),
-                                    None => u128::MAX,
-                                };
-                                (type_ord, display, ip_num)
-                            };
-                            if rev {
-                                sort_order.sort_by_key(|&a| std::cmp::Reverse(name_key(a)));
-                            } else {
-                                sort_order.sort_by_key(|&a| name_key(a));
-                            }
-                        }
-                        SortMode::Seen => {
-                            // Bubble-sort pass: most recently responded (host up) to top;
-                            // never-up targets sink to the bottom.
-                            let n = sort_order.len();
-                            let win_sort_key = |slot: usize| -> f64 {
-                                states[slot].last_up
-                                    .map(|t| now.saturating_duration_since(t).as_secs_f64())
-                                    .unwrap_or(f64::MAX)
-                            };
-                            for i in 0..n.saturating_sub(1) {
-                                let a = sort_order[i];
-                                let b = sort_order[i + 1];
-                                if states[a].waiting || states[b].waiting { continue; }
-                                let ka = win_sort_key(a);
-                                let kb = win_sort_key(b);
-                                bubble_swap_f64!(i, ka, kb);
-                            }
-                        }
-                        SortMode::Lost => {
-                            // Bubble-sort pass: never dropped first, then longest since the
-                            // last drop; most recent drop (or currently down) to bottom.
-                            let n = sort_order.len();
-                            let win_sort_key = |slot: usize| -> f64 {
-                                states[slot].last_drop_at
-                                    .map(|t| -now.saturating_duration_since(t).as_secs_f64())
-                                    .unwrap_or(f64::NEG_INFINITY)
-                            };
-                            for i in 0..n.saturating_sub(1) {
-                                let a = sort_order[i];
-                                let b = sort_order[i + 1];
-                                if states[a].waiting || states[b].waiting { continue; }
-                                let ka = win_sort_key(a);
-                                let kb = win_sort_key(b);
-                                bubble_swap_f64!(i, ka, kb);
-                            }
-                        }
-                        SortMode::Mtr | SortMode::Avg | SortMode::Loss | SortMode::Std | SortMode::Jitter
-                        | SortMode::P50 | SortMode::P95 | SortMode::P99 | SortMode::P01 | SortMode::P10
-                        | SortMode::Cv | SortMode::Jitpct | SortMode::Srtt => {
-                            // Bubble-sort pass, one position per interval, lowest to top.
-                            // Keys come from the same window-or-lifetime stats the columns
-                            // show. Nothing to rank yet, or (for RTT stats) every probe
-                            // lost, sinks to the bottom; loss itself ranks as-is.
-                            // Targets with < 3 results or still waiting stay put.
-                            let window = args.is_window();
-                            let n = sort_order.len();
-                            let sort_key = |slot: usize| -> f64 {
-                                let s = &states[slot];
-                                let all_lost = if window { s.win_loss_pct() } else { s.life_loss_pct() } >= 100.0;
-                                if all_lost && !matches!(sort_mode, SortMode::Loss) { return f64::MAX; }
-                                s.sort_stat(&sort_mode, window).unwrap_or(f64::MAX)
-                            };
-                            for i in 0..n.saturating_sub(1) {
-                                let a = sort_order[i];
-                                let b = sort_order[i + 1];
-                                if states[a].total_sent < 3 || states[b].total_sent < 3 { continue; }
-                                if states[a].waiting || states[b].waiting { continue; }
-                                let ka = sort_key(a);
-                                let kb = sort_key(b);
-                                bubble_swap_f64!(i, ka, kb);
-                            }
-                        }
-                        SortMode::None => unreachable!(),
-                    }
-                    last_sort = now;
-                }
+                // Periodic sort pass (multi-target only; runs when due).
+                sorting.tick(&states, &targets, args.reverse_sort, args.is_window(), Instant::now());
 
                 // Update EMA and trail
                 let shared_scale = current_scale!(&states);
@@ -3295,7 +3105,7 @@ pub async fn run(
                             show_headers,
                             show_col_keys,
                             shared_scale,
-                            sort_mode:     &sort_mode,
+                            sort_mode:     sorting.mode(),
                         });
                     }
                 }
