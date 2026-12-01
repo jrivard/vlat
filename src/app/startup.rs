@@ -54,9 +54,6 @@ pub struct Startup {
     pub slots: Slots,
     pub probes: ProbeManager,
     pub dns: DnsRefresher,
-    pub events: ProbeEvents,
-    /// How many initial lookups are still to report on `events.init_resolved`.
-    pub init_resolves: usize,
     pub output_file: Option<OutputFile>,
     pub warn_elevated_exec: bool,
 }
@@ -66,6 +63,8 @@ pub struct ProbeEvents {
     pub results: mpsc::UnboundedReceiver<ProbeResult>,
     pub started: mpsc::UnboundedReceiver<ProbeStarted>,
     pub init_resolved: mpsc::UnboundedReceiver<InitResolveResult>,
+    /// How many initial lookups are still to report on `init_resolved`.
+    pub init_resolves: usize,
     pub resolved: mpsc::UnboundedReceiver<ResolveResult>,
 }
 
@@ -97,7 +96,7 @@ struct Slot {
 ///
 /// The order is deliberate.  In particular, the exec privilege check comes
 /// before anything can start a probe (see `exec_check`).
-pub async fn prepare(args: &mut Args) -> Result<Startup, Box<dyn Error>> {
+pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), Box<dyn Error>> {
     expand_targets(args)?;
     let bind_ip = parse_bind_addr(args)?;
     let resolver = custom_resolver(args).await?;
@@ -161,21 +160,22 @@ pub async fn prepare(args: &mut Args) -> Result<Startup, Box<dyn Error>> {
         .as_deref()
         .and_then(|path| open_output(path, args));
     let (dns, resolved) = DnsRefresher::new(slots.states.len(), resolver, Instant::now());
-    Ok(Startup {
+    let startup = Startup {
         target_count,
         slots,
         probes,
         dns,
-        events: ProbeEvents {
-            results,
-            started,
-            init_resolved,
-            resolved,
-        },
-        init_resolves,
         output_file,
         warn_elevated_exec: clearance.needs_warning(),
-    })
+    };
+    let events = ProbeEvents {
+        results,
+        started,
+        init_resolved,
+        init_resolves,
+        resolved,
+    };
+    Ok((startup, events))
 }
 
 // ── Checks and shared resources ──────────────────────────────────────────────

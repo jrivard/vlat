@@ -251,6 +251,20 @@ impl Tui {
 }
 
 #[cfg(test)]
+impl Tui {
+    /// A `Tui` with no terminal.  Anything that needs one panics.
+    pub fn detached() -> Self {
+        Self {
+            terminal: None,
+            viewport_h: 0,
+            min_dialog_h: 0,
+            in_alt_screen: false,
+            last_w: 80,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

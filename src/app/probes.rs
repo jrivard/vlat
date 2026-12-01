@@ -152,7 +152,7 @@ impl ProbeManager {
     }
 
     /// Cancel every task.
-    pub fn stop(self) {
+    pub fn stop(&self) {
         for cancel in &self.cancels {
             let _ = cancel.send(true);
         }
@@ -299,7 +299,7 @@ impl DnsRefresher {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::app::exec_check::check_exec_privileges;
     use crate::cli::{Args, PingMode};
@@ -309,7 +309,7 @@ mod tests {
     const V4: (bool, bool) = (true, false);
     const V6: (bool, bool) = (false, true);
 
-    fn target(hostname: Option<&str>, resolve_interval: u64) -> TargetConfig {
+    pub fn target(hostname: Option<&str>, resolve_interval: u64) -> TargetConfig {
         TargetConfig {
             mode: PingMode::Tcp,
             port: 1,
@@ -328,7 +328,7 @@ mod tests {
         (0..n).map(|_| TargetState::new("t".to_string())).collect()
     }
 
-    fn manager(
+    pub fn manager(
         stagger_ms: u64,
     ) -> (
         ProbeManager,
@@ -392,7 +392,8 @@ mod tests {
             probes.start(slot, &target(None, 0), later);
         }
         probes.stop();
-        // The channels only close once every task has exited.
+        // With the manager gone, the channels close once every task has exited.
+        drop(probes);
         let closed = async { results.recv().await.is_none() && started.recv().await.is_none() };
         assert!(time::timeout(Duration::from_secs(5), closed).await.unwrap());
     }

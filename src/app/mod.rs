@@ -33,21 +33,22 @@ use crate::{
         SORT_NOTICE_SECS, THEME_NOTICE_SECS, UI_TICK_MS, VIEW_NOTICE_SECS, WARNING_DISMISS_SECS,
     },
     output::{open_csv, open_json, write_summary_json_snapshot, OutputFile},
+    session::{RuntimeSettings, SessionCtx},
     state::TargetState,
     types::InitResolveResult,
     ui::dialogs::{about_dialog_height, item_section, nav_skip},
     ui::{
-        compute_col_widths, compute_scale, draw_fullscreen_multi_ui, draw_fullscreen_ui,
-        draw_list_ui, draw_single_ui, explain_max_scroll, help_dialog_ideal_height,
-        help_menu_items, render_ambient_logo, single_history_avail, AxisField, AxisMetric,
-        ColWidthsStabilizer, DialogMode, HelpItem, HelpSubMenu, LogoAnim, ViewCtx, HELP_SORTS,
-        HELP_THEMES, HELP_VIEWS, VIEW_DISPLAY_ORDER, VIEW_PICKER_ORDER,
+        compute_col_widths, explain_max_scroll, help_dialog_ideal_height, help_menu_items,
+        single_history_avail, AxisField, AxisMetric, ColWidthsStabilizer, DialogMode, HelpItem,
+        HelpSubMenu, LogoAnim, HELP_SORTS, HELP_THEMES, HELP_VIEWS, VIEW_DISPLAY_ORDER,
+        VIEW_PICKER_ORDER,
     },
 };
 
 mod defaults;
 mod exec_check;
 mod probes;
+mod render;
 mod scale;
 mod screensaver;
 mod sorting;
@@ -55,88 +56,20 @@ mod startup;
 mod summary;
 mod targets;
 mod tui;
+mod views;
 
 pub use summary::print_saved_summary;
 
 use defaults::{make_save_defaults_dialog, write_defaults_file};
+use probes::{DnsRefresher, ProbeManager};
+use scale::ScaleController;
 use screensaver::Screensaver;
 use sorting::{sort_idx, sort_mode_at_idx, SortController};
+use startup::{Slots, Startup};
 use summary::{buffer_content_rows, dump_buffer_ansi, print_summary, summary_width, SummaryOpts};
 use targets::TargetConfig;
 use tui::{inline_height, term_size, Tui};
-
-/// CLI name of the current view, for session saving.
-fn view_cli_name(view: FullscreenView) -> &'static str {
-    match view {
-        FullscreenView::List => "list",
-        FullscreenView::Single => "single",
-        FullscreenView::Graph => "graph",
-        FullscreenView::Worm => "worm",
-        FullscreenView::Radar => "radar",
-        FullscreenView::Ekg => "ekg",
-        FullscreenView::Bars => "bars",
-        FullscreenView::Cards => "cards",
-        FullscreenView::Bubble => "bubble",
-        FullscreenView::Scatter => "scatter",
-        FullscreenView::Pong => "pong",
-    }
-}
-
-fn view_idx(view: FullscreenView) -> usize {
-    let help_idx = match view {
-        // List and single share the picker's merged slot (help_idx 10 - see
-        // VIEW_PICKER_ORDER in ui/dialogs.rs), so both look it up the same way.
-        FullscreenView::List => 10,
-        FullscreenView::Single => 10,
-        FullscreenView::Graph => 1,
-        FullscreenView::Worm => 2,
-        FullscreenView::Radar => 3,
-        FullscreenView::Ekg => 4,
-        FullscreenView::Bars => 5,
-        FullscreenView::Cards => 6,
-        FullscreenView::Bubble => 7,
-        FullscreenView::Scatter => 8,
-        FullscreenView::Pong => 9,
-    };
-    VIEW_PICKER_ORDER
-        .iter()
-        .position(|&i| i == help_idx)
-        .unwrap_or(0)
-}
-
-#[derive(Clone, Copy, PartialEq)]
-#[allow(dead_code)]
-enum FullscreenView {
-    List,
-    Single,
-    Graph,
-    Worm,
-    Radar,
-    Ekg,
-    Bars,
-    Cards,
-    Pong,
-    Bubble,
-    Scatter,
-}
-
-impl FullscreenView {
-    fn notice_label(&self) -> (&'static str, &'static str) {
-        match self {
-            FullscreenView::List => ("list", "one line per target, no graph"),
-            FullscreenView::Single => ("single", "detailed view for one target"),
-            FullscreenView::Graph => ("graph", "fullscreen area graph"),
-            FullscreenView::Worm => ("worm", "worm screensaver"),
-            FullscreenView::Radar => ("radar", "radar sweep"),
-            FullscreenView::Ekg => ("ekg", "EKG monitor"),
-            FullscreenView::Bars => ("bars", "vertical bar chart"),
-            FullscreenView::Cards => ("cards", "grid of per-target panels"),
-            FullscreenView::Pong => ("pong", "pong"),
-            FullscreenView::Bubble => ("bubble", "floating latency bubbles"),
-            FullscreenView::Scatter => ("scatter", "scatter plot: avg RTT vs loss (a: pick axes)"),
-        }
-    }
-}
+use views::{view_cli_name, view_idx, FullscreenView};
 
 fn mode_label_str(mode: &PingMode, port: u16, args: &Args) -> String {
     mode_label_str_vis(mode, port, args, args.column_vis.port)
@@ -203,429 +136,298 @@ fn identity_column_states(
     ]
 }
 
+/// Everything the main loop works on.  Its event sources (channels, timers
+/// and the key stream) are kept separate, so that waiting on them doesn't
+/// borrow this.
+struct App {
+    args: Args,
+    session_ctx: SessionCtx,
+    stats: RunStats,
+
+    // Targets: one entry per slot, index-aligned.
+    target_count: usize,
+    targets: Vec<TargetConfig>,
+    mode_labels: Vec<String>,
+    states: Vec<TargetState>,
+    /// Targets removed at runtime - kept for the end-of-session summary.
+    deleted_states: Vec<TargetState>,
+    deleted_mode_labels: Vec<String>,
+    /// How many samples each target's graph history keeps: enough to back the
+    /// full --span display.  --window governs rolling stats, --span the graph;
+    /// memory is bounded by whichever is larger (--span is capped at 24h by
+    /// the parser).
+    graph_max_entries: usize,
+
+    probes: ProbeManager,
+    dns: DnsRefresher,
+    output_file: Option<OutputFile>,
+
+    // What's on screen.
+    tui: Tui,
+    fullscreen_view: FullscreenView,
+    /// Whether any view other than single has been active this run, including
+    /// at startup.  If not, exiting replaces the view with its summary, since
+    /// the view's own last line already says everything worth keeping.
+    used_other_view: bool,
+    /// The graph view is showing just this target.
+    fullscreen_target: Option<usize>,
+    /// The graph view is showing every target.
+    fullscreen_all: bool,
+    /// The active screensaver view (worm, radar, ...), if any.
+    saver: Option<Screensaver>,
+    show_headers: bool,
+    show_col_keys: bool,
+    dialog: DialogMode,
+    sorting: SortController,
+    /// The shared chart scale and its one-at-a-time animation schedule.
+    scale: ScaleController,
+    col_widths_stabilizer: ColWidthsStabilizer,
+    fullscreen_logo: LogoAnim,
+    tick_count: u64,
+
+    // While frozen, the display uses these copies from when it was frozen.
+    frozen: bool,
+    states_snapshot: Vec<TargetState>,
+    saver_snapshot: Option<Screensaver>,
+}
+
+/// Totals for the debug log.
+#[derive(Default)]
+struct RunStats {
+    probes_sent: u64,
+    packets_received: u64,
+    bytes_sent: u64,
+    bytes_received: u64,
+    re_resolves: u64,
+    ui_updates: u64,
+}
+
+impl RunStats {
+    fn log(&self, title: &str) {
+        crate::logfile::write(&format!(
+            "{}: probes_sent={} packets_received={} bytes_sent={} bytes_received={} re_resolves={} ui_updates={}",
+            title,
+            self.probes_sent,
+            self.packets_received,
+            self.bytes_sent,
+            self.bytes_received,
+            self.re_resolves,
+            self.ui_updates,
+        ));
+    }
+}
+
+impl App {
+    /// Open the terminal in the starting view.  Exits the process if the
+    /// terminal is too small for it.
+    fn start(mut args: Args, session_ctx: SessionCtx, startup: Startup) -> io::Result<Self> {
+        let states = &startup.slots.states;
+        let target_count = startup.target_count;
+        startup::check_terminal_size(&args, states, &startup.slots.mode_labels);
+
+        let saver = Screensaver::view_from_args(&args)
+            .and_then(|v| Screensaver::new(v, states, &args, term_size()));
+        if args.view == ViewMode::List {
+            args.list = true;
+        }
+        if args.view == ViewMode::Single {
+            if target_count == 1 {
+                args.single = true;
+            } else {
+                args.single = false;
+                args.list = true;
+            }
+        }
+
+        // The inline viewport starts at content height and grows when a dialog
+        // first needs the room, so there are no blank lines in normal operation.
+        let content_rows = target_count as u16 * 4;
+        let start_h = if args.list || args.single {
+            let history_rows = if args.single { args.history_rows } else { 0 };
+            inline_height(target_count, args.keys, history_rows)
+        } else {
+            content_rows
+        };
+        let start_fullscreen = args.fullscreen || saver.is_some();
+        let tui = Tui::start(start_fullscreen, start_h, content_rows)?;
+
+        let mut app = Self::new(args, session_ctx, startup, saver, tui);
+        // If we're showing a startup dialog, ensure the viewport is tall enough now.
+        if !matches!(app.dialog, DialogMode::None) {
+            app.tui.ensure_dialog_space(3)?;
+        }
+        Ok(app)
+    }
+
+    fn new(
+        args: Args,
+        session_ctx: SessionCtx,
+        startup: Startup,
+        saver: Option<Screensaver>,
+        tui: Tui,
+    ) -> Self {
+        let Startup {
+            target_count,
+            slots:
+                Slots {
+                    targets,
+                    mode_labels,
+                    states,
+                },
+            probes,
+            dns,
+            output_file,
+            warn_elevated_exec,
+        } = startup;
+        let fullscreen_view = FullscreenView::at_startup(&args.view, target_count);
+        let dialog = if warn_elevated_exec {
+            DialogMode::Warning {
+                dismiss_at: Instant::now() + Duration::from_secs(WARNING_DISMISS_SECS),
+                message: "WARNING: exec probes running as root \u{2014} shell commands inherit elevated privileges".to_string(),
+            }
+        } else {
+            DialogMode::None
+        };
+        Self {
+            session_ctx,
+            stats: RunStats::default(),
+            target_count,
+            targets,
+            mode_labels,
+            deleted_states: Vec::new(),
+            deleted_mode_labels: Vec::new(),
+            graph_max_entries: args.graph_history_cap(),
+            probes,
+            dns,
+            output_file,
+            tui,
+            fullscreen_view,
+            used_other_view: fullscreen_view != FullscreenView::Single,
+            fullscreen_target: None,
+            fullscreen_all: args.fullscreen && target_count > 1,
+            show_headers: true,
+            show_col_keys: args.keys,
+            dialog,
+            sorting: SortController::new(
+                args.sort.clone(),
+                states.len(),
+                args.interval,
+                args.window,
+                Instant::now(),
+            ),
+            scale: ScaleController::new(),
+            col_widths_stabilizer: ColWidthsStabilizer::new(),
+            fullscreen_logo: LogoAnim::new_cycling(3, 10 * 60, 30 * 60),
+            tick_count: 0,
+            frozen: false,
+            states_snapshot: states.clone(),
+            saver_snapshot: saver.clone(),
+            states,
+            saver,
+            args,
+        }
+    }
+
+    /// Save the session: settings (including runtime view/sort/keys toggles)
+    /// plus per-target summary stats.  Called every SESSION_SAVE_SECS and at
+    /// exit.  Returns whether it was saved.
+    fn save_session(&self) -> bool {
+        let rt = RuntimeSettings {
+            view: view_cli_name(self.fullscreen_view),
+            sort: self.sorting.mode().as_str(),
+            keys: self.show_col_keys,
+        };
+        self.session_ctx
+            .save(&self.args, &rt, &self.states, &self.mode_labels)
+    }
+
+    /// Write the --summary-json "current state" snapshot, if enabled,
+    /// overwriting the last one.  Called at startup, on a timer, and at exit.
+    fn save_summary_json(&self) {
+        let Some(path) = &self.args.summary_json else {
+            return;
+        };
+        if let Err(e) = write_summary_json_snapshot(
+            path,
+            &self.states,
+            &self.mode_labels,
+            &self.deleted_states,
+            &self.deleted_mode_labels,
+        ) {
+            crate::logfile::write(&format!("summary-json: write to {} failed: {}", path, e));
+        }
+    }
+}
+
 #[expect(clippy::too_many_lines)]
 pub async fn run(
     mut args: Args,
-    session_ctx: crate::session::SessionCtx,
+    session_ctx: SessionCtx,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let startup::Startup {
-        target_count,
-        slots:
-            startup::Slots {
-                mut targets,
-                mut mode_labels,
-                mut states,
-            },
-        mut probes,
-        mut dns,
-        events:
-            startup::ProbeEvents {
-                results: mut rx,
-                started: mut start_rx,
-                init_resolved: mut init_resolve_rx,
-                resolved: mut resolve_rx,
-            },
+    let (startup, events) = startup::prepare(&mut args).await?;
+    let startup::ProbeEvents {
+        results: mut rx,
+        started: mut start_rx,
+        init_resolved: mut init_resolve_rx,
         init_resolves: mut init_resolves_remaining,
-        mut output_file,
-        warn_elevated_exec,
-    } = startup::prepare(&mut args).await?;
+        resolved: mut resolve_rx,
+    } = events;
 
-    // Targets removed at runtime - kept for the end-of-session summary.
-    let deleted_states: Vec<TargetState> = Vec::new();
-    let deleted_mode_labels: Vec<String> = Vec::new();
+    let mut resolve_check = time::interval(Duration::from_secs(1));
+    resolve_check.tick().await; // consume initial immediate tick
+
+    let mut app = App::start(args, session_ctx, startup)?;
 
     // --count is per target: done once every target has N results back (drops
     // included). Targets whose initial DNS lookup failed never probe, so they
     // count as done rather than holding the session open forever.
     macro_rules! count_reached {
         () => {
-            args.count.is_some_and(|n| {
-                states
+            app.args.count.is_some_and(|n| {
+                app.states
                     .iter()
-                    .zip(dns.never_resolved())
+                    .zip(app.dns.never_resolved())
                     .all(|(s, &nr)| nr || s.total_sent >= n)
             })
         };
     }
-    let mut resolve_check = time::interval(Duration::from_secs(1));
-    resolve_check.tick().await; // consume initial immediate tick
 
-    startup::check_terminal_size(&args, &states, &mode_labels);
-
-    // The active screensaver view (worm, radar, ...), if any - see `screensaver`.
-    let mut saver: Option<Screensaver> = Screensaver::view_from_args(&args)
-        .and_then(|v| Screensaver::new(v, &states, &args, term_size()));
-    if args.view == ViewMode::List {
-        args.list = true;
-    }
-    if args.view == ViewMode::Single {
-        if target_count == 1 {
-            args.single = true;
-        } else {
-            args.single = false;
-            args.list = true;
-        }
-    }
-
-    // The inline viewport starts at content height and grows when a dialog
-    // first needs the room, so there are no blank lines in normal operation.
-    let content_rows = target_count as u16 * 4;
-    let start_h = if args.list || args.single {
-        let history_rows = if args.single { args.history_rows } else { 0 };
-        inline_height(target_count, args.keys, history_rows)
-    } else {
-        content_rows
-    };
-    let start_fullscreen = args.fullscreen || saver.is_some();
-    let mut tui = Tui::start(start_fullscreen, start_h, content_rows)?;
-
-    let mut frozen = false;
     let mut keep_display = false;
-    let mut show_headers = true;
-    let mut show_col_keys = args.keys;
-    let mut fullscreen_view = match args.view {
-        ViewMode::Worm => FullscreenView::Worm,
-        ViewMode::Radar => FullscreenView::Radar,
-        ViewMode::Ekg => FullscreenView::Ekg,
-        ViewMode::Bars => FullscreenView::Bars,
-        ViewMode::Cards => FullscreenView::Cards,
-        ViewMode::Bubble => FullscreenView::Bubble,
-        ViewMode::Scatter => FullscreenView::Scatter,
-        ViewMode::Graph => FullscreenView::Graph,
-        ViewMode::List => FullscreenView::List,
-        ViewMode::Single => {
-            if target_count == 1 {
-                FullscreenView::Single
-            } else {
-                FullscreenView::List
-            }
-        }
-        ViewMode::Pong => FullscreenView::Pong,
-    };
-    // Tracks whether any view other than single has been active this run - including
-    // at startup, not just via a runtime switch. Drives the minimal single-view-only
-    // exit: no other view visited means no need for the full end-of-session summary,
-    // since the view's own last line already says everything worth keeping on screen.
-    let mut used_other_view = fullscreen_view != FullscreenView::Single;
-    let mut tick_count = 0u64;
-    // Runtime fullscreen: Some(slot) = that single target fullscreen; None = normal view.
-    let mut fullscreen_target: Option<usize> = None;
-    // All-targets fullscreen (set at startup when --fullscreen + multi, or via 'f' key).
-    let mut fullscreen_all: bool = args.fullscreen && target_count > 1;
-    // Sorting state - only active in multi-target fullscreen, cycled by 's'.
-    let mut sorting = SortController::new(
-        args.sort.clone(),
-        states.len(),
-        args.interval,
-        args.window,
-        Instant::now(),
-    );
-    // Reset every view's state and args flag; the enter_* macros below then
-    // re-create the single view they activate.
-    macro_rules! close_all_views {
-        () => {
-            // An enter_* macro that invokes this may immediately re-create the
-            // screensaver, making the `None` a dead store.
-            #[allow(unused_assignments)]
-            {
-                saver = None;
-                Screensaver::sync_flags(None, &mut args);
-                args.list = false;
-                args.single = false;
-            }
-        };
-    }
-
-    // Switch the terminal to fullscreen for a specific target slot.
-    macro_rules! enter_fullscreen {
-        ($slot:expr) => {
-            fullscreen_view = FullscreenView::Graph;
-            used_other_view = true;
-            fullscreen_target = Some($slot);
-            close_all_views!();
-            tui.enter_alt_screen()?;
-        };
-    }
-
-    // Enter a fullscreen screensaver view (worm/radar/ekg/bars/cards/bubble/scatter/pong):
-    // clear all views, then activate a fresh state for it.
-    // Switching from one screensaver to another skips the terminal.clear() -
-    // screensavers repaint the whole frame, so clearing would only flicker.
-    macro_rules! enter_screensaver {
-        ($variant:ident) => {
-            let new_view = FullscreenView::$variant;
-            fullscreen_view = new_view;
-            used_other_view = true;
-            let from_other_screensaver =
-                tui.in_alt_screen() && saver.as_ref().is_some_and(|s| s.view() != new_view);
-            fullscreen_target = None;
-            fullscreen_all = false;
-            args.fullscreen = false;
-            close_all_views!();
-            if !tui.in_alt_screen() {
-                tui.enter_alt_screen()?;
-            } else if !from_other_screensaver {
-                tui.clear()?;
-            }
-            saver = Screensaver::new(new_view, &states, &args, term_size());
-            Screensaver::sync_flags(saver.as_ref(), &mut args);
-        };
-    }
-
-    macro_rules! enter_worm {
-        () => {
-            enter_screensaver!(Worm);
-        };
-    }
-    macro_rules! enter_radar {
-        () => {
-            enter_screensaver!(Radar);
-        };
-    }
-    macro_rules! enter_ekg {
-        () => {
-            enter_screensaver!(Ekg);
-        };
-    }
-    macro_rules! enter_bars {
-        () => {
-            enter_screensaver!(Bars);
-        };
-    }
-    macro_rules! enter_cards {
-        () => {
-            enter_screensaver!(Cards);
-        };
-    }
-    macro_rules! enter_bubble {
-        () => {
-            enter_screensaver!(Bubble);
-        };
-    }
-    macro_rules! enter_scatter {
-        () => {
-            enter_screensaver!(Scatter);
-        };
-    }
-    macro_rules! enter_pong {
-        () => {
-            enter_screensaver!(Pong);
-        };
-    }
-
-    // Switch the terminal to all-targets fullscreen.
-    // Uses the alternate screen so the previous inline view is restored on exit.
-    macro_rules! enter_fullscreen_all {
-        () => {
-            fullscreen_view = FullscreenView::Graph;
-            used_other_view = true;
-            fullscreen_all = true;
-            close_all_views!();
-            tui.enter_alt_screen()?;
-        };
-    }
-
-    // Switch to list inline view (one row per target, no graph).
-    macro_rules! enter_list {
-        () => {
-            fullscreen_view = FullscreenView::List;
-            used_other_view = true;
-            fullscreen_target = None;
-            fullscreen_all = false;
-            args.fullscreen = false;
-            close_all_views!();
-            args.list = true;
-            tui.show_inline(inline_height(target_count, show_col_keys, 0))?;
-        };
-    }
-
-    // Switch to single-target detail inline view. Only meaningful with exactly
-    // one target; callers are responsible for checking that before invoking this.
-    // Unlike list, single reserves rows for the scrolling per-return history.
-    macro_rules! enter_single {
-        () => {
-            fullscreen_view = FullscreenView::Single;
-            fullscreen_target = None;
-            fullscreen_all = false;
-            args.fullscreen = false;
-            close_all_views!();
-            args.single = true;
-            tui.show_inline(inline_height(
-                target_count,
-                show_col_keys,
-                args.history_rows,
-            ))?;
-        };
-    }
-
-    // Switch to a view by display id: 0=list, 1=fullscreen graph, 2=worm,
-    // 3=radar, 4=ekg, 5=bars, 6=cards, 7=bubble, 8=scatter, 9=pong, 10=single
-    // (the HELP_VIEWS order).
-    // The '1'..'9' hotkeys follow picker order instead (see VIEW_DISPLAY_ORDER):
-    // digit - 1 is a position in VIEW_DISPLAY_ORDER, which maps to this id. The
-    // '0' hotkey and the picker's merged compact slot both pass id 10, which the
-    // `_` arm below resolves to single (exactly one target) or list (otherwise).
-    macro_rules! enter_view_id {
-        ($id:expr) => {
-            match $id {
-                0 => {
-                    enter_list!();
-                }
-                1 => {
-                    if states.len() == 1 {
-                        enter_fullscreen!(0);
-                    } else {
-                        enter_fullscreen_all!();
-                    }
-                }
-                2 => {
-                    enter_worm!();
-                }
-                3 => {
-                    enter_radar!();
-                }
-                4 => {
-                    enter_ekg!();
-                }
-                5 => {
-                    enter_bars!();
-                }
-                6 => {
-                    enter_cards!();
-                }
-                7 => {
-                    enter_bubble!();
-                }
-                8 => {
-                    enter_scatter!();
-                }
-                9 => {
-                    enter_pong!();
-                }
-                _ => {
-                    if states.len() == 1 {
-                        enter_single!();
-                    } else {
-                        enter_list!();
-                    }
-                }
-            }
-        };
-    }
-
-    let mut dialog = if warn_elevated_exec {
-        DialogMode::Warning {
-            dismiss_at: std::time::Instant::now() + Duration::from_secs(WARNING_DISMISS_SECS),
-            message: "WARNING: exec probes running as root \u{2014} shell commands inherit elevated privileges".to_string(),
-        }
-    } else {
-        DialogMode::None
-    };
-    // If we're showing a startup dialog, ensure the viewport is tall enough now.
-    if !matches!(dialog, DialogMode::None) {
-        tui.ensure_dialog_space(3)?;
-    }
-    let mut fullscreen_logo = LogoAnim::new_cycling(3, 10 * 60, 30 * 60);
     let mut ui_ticker = time::interval(Duration::from_millis(UI_TICK_MS));
     ui_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let mut fast_ticker = time::interval(Duration::from_millis(FAST_TICK_MS));
     fast_ticker.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    // graph_history must hold enough samples to back the full --span display.
-    // --window governs rolling stats; --span governs graph display; memory is
-    // bounded by whichever is larger (--span is capped at 24h by the parser).
-    let mut graph_max_entries = args.graph_history_cap();
-    let mut graph_ticker = time::interval(Duration::from_millis(args.graph_interval));
+    let mut graph_ticker = time::interval(Duration::from_millis(app.args.graph_interval));
     let mut stats_ticker = time::interval(Duration::from_secs(60));
     stats_ticker.tick().await;
     let mut session_ticker =
         time::interval(Duration::from_secs(crate::constants::SESSION_SAVE_SECS));
     session_ticker.tick().await;
     let mut summary_json_ticker = time::interval(Duration::from_secs(
-        args.summary_json_interval
+        app.args
+            .summary_json_interval
             .unwrap_or(crate::constants::SUMMARY_JSON_DEFAULT_SECS),
     ));
     summary_json_ticker.tick().await;
-    let mut session_probes_sent: u64 = 0;
-    let mut session_packets_received: u64 = 0;
-    let mut session_bytes_sent: u64 = 0;
-    let mut session_bytes_received: u64 = 0;
-    let mut session_re_resolves: u64 = 0;
-    let mut session_ui_updates: u64 = 0;
-    let mut states_snapshot = states.clone();
-    let mut saver_snapshot = saver.clone();
-
-    // Session snapshot: settings (including runtime view/sort/keys toggles)
-    // plus per-target summary stats.  Fired every SESSION_SAVE_SECS and at exit.
-    macro_rules! save_session {
-        () => {{
-            let rt = crate::session::RuntimeSettings {
-                view: view_cli_name(fullscreen_view),
-                sort: sorting.mode().as_str(),
-                keys: show_col_keys,
-            };
-            session_ctx.save(&args, &rt, &states, &mode_labels)
-        }};
-    }
-
-    // --summary-json: live "current state" snapshot, overwritten in place.
-    // Fired once at startup, every summary_json_ticker interval, and at exit.
-    macro_rules! save_summary_json {
-        () => {{
-            if let Some(ref path) = args.summary_json {
-                if let Err(e) = write_summary_json_snapshot(
-                    path,
-                    &states,
-                    &mode_labels,
-                    &deleted_states,
-                    &deleted_mode_labels,
-                ) {
-                    crate::logfile::write(&format!(
-                        "summary-json: write to {} failed: {}",
-                        path, e
-                    ));
-                }
-            }
-        }};
-    }
-    save_summary_json!();
+    app.save_summary_json();
 
     let mut key_stream = EventStream::new();
-    // The shared chart scale and its one-at-a-time animation schedule.
-    let mut scale = scale::ScaleController::new();
-    let mut col_widths_stabilizer = ColWidthsStabilizer::new();
 
     // ── centralized frame scheduling ─────────────────────────────────────────
     // Select branches never call terminal.draw() themselves; they mutate state
     // and set `needs_frame`.  One frame is then drawn at the bottom of the loop
-    // iteration by draw_frame!, so every repaint - whatever triggered it - goes
+    // iteration by App::render, so every repaint - whatever triggered it - goes
     // through a single renderer with one scale and one column layout.
     let mut needs_frame = false;
-
-    // True while anything needs the 200 ms cadence: a screensaver view, an open
-    // dialog, the ambient logo, a running animation, an unresolved/waiting
-    // target spinner, or a frozen display.  The fast ticker owns frame pacing
-    // whenever this holds; the 1 Hz ticker only requests frames when it doesn't.
-    macro_rules! fast_mode_active {
-        () => {
-            saver.is_some()
-                || !matches!(dialog, DialogMode::None)
-                || fullscreen_logo.is_active()
-                || states.iter().any(|s| s.graph_anim_start.is_some())
-                || states.iter().any(|s| s.bar_anim_start.is_some())
-                || states.iter().any(|s| s.current_ip.is_none() || s.waiting)
-                // An evt glyph's change blink: a few crisp frames, not the 1 Hz tick's luck.
-                || { let now = crate::time::Instant::now(); states.iter().any(|s| crate::ui::events_cell::flashing(s, now)) }
-                || frozen
-        }
-    }
 
     // Open the 'y' chart-scale picker (views that follow the shared scale only).
     macro_rules! open_scale_picker {
         () => {{
-            let auto_now = crate::ui::auto_scale(scale::global_p95(&states));
-            tui.ensure_dialog_space(crate::ui::dialogs::SCALE_PICKER_H)?;
-            dialog = DialogMode::ScalePicker(crate::ui::dialogs::ScalePicker::new(
-                args.max_range,
+            let auto_now = crate::ui::auto_scale(scale::global_p95(&app.states));
+            app.tui
+                .ensure_dialog_space(crate::ui::dialogs::SCALE_PICKER_H)?;
+            app.dialog = DialogMode::ScalePicker(crate::ui::dialogs::ScalePicker::new(
+                app.args.max_range,
                 auto_now,
             ));
         }};
@@ -634,16 +436,17 @@ pub async fn run(
     // Open the 'x' time-axis picker (views with a time axis only).
     macro_rules! open_span_picker {
         () => {{
-            tui.ensure_dialog_space(crate::ui::dialogs::SPAN_PICKER_H)?;
-            dialog = DialogMode::SpanPicker(crate::ui::dialogs::SpanPicker::new(
-                args.span,
+            app.tui
+                .ensure_dialog_space(crate::ui::dialogs::SPAN_PICKER_H)?;
+            app.dialog = DialogMode::SpanPicker(crate::ui::dialogs::SpanPicker::new(
+                app.args.span,
                 crate::ui::dialogs::AutoSpan::new(
-                    view_cli_name(fullscreen_view),
-                    &args,
+                    view_cli_name(app.fullscreen_view),
+                    &app.args,
                     term_size().0,
                 ),
-                args.max_span_secs(),
-                args.window == 0,
+                app.args.max_span_secs(),
+                app.args.window == 0,
             ));
         }};
     }
@@ -651,162 +454,31 @@ pub async fn run(
     // Open the 'w' stats-window picker.
     macro_rules! open_window_picker {
         () => {{
-            tui.ensure_dialog_space(crate::ui::dialogs::WINDOW_PICKER_H)?;
-            dialog = DialogMode::WindowPicker(crate::ui::dialogs::WindowPicker::new(
-                args.window,
-                args.span,
+            app.tui
+                .ensure_dialog_space(crate::ui::dialogs::WINDOW_PICKER_H)?;
+            app.dialog = DialogMode::WindowPicker(crate::ui::dialogs::WindowPicker::new(
+                app.args.window,
+                app.args.span,
             ));
-        }};
-    }
-
-    // The fixed chart scale as the current view sees it (None = auto).
-    macro_rules! view_max_range {
-        () => {
-            args.max_range.filter(|_| {
-                !crate::ui::dialogs::view_auto_scale_only(view_cli_name(fullscreen_view))
-            })
-        };
-    }
-
-    // Single source of truth for the chart scale: the scale draw_frame! last
-    // settled on (the target of any in-flight animation, which is locked for
-    // the animation's whole duration), so consecutive frames and all views
-    // agree.  Before the first frame it falls back to the data-derived scale.
-    macro_rules! current_scale {
-        ($states:expr) => {{
-            scale.current_or(|| compute_scale(view_max_range!(), scale::global_p95(&$states)))
-        }};
-    }
-
-    // Set true only for the final exit frame so draw_frame! stashes the displayed buffer
-    // into captured_buf (used at teardown to replay the view and measure its height).
-    // Declared before the macro so the macro body can resolve them.
-    let mut capture_frame = false;
-    let mut captured_buf: Option<ratatui::buffer::Buffer> = None;
-
-    // The one renderer.  Picks live or frozen state, computes scale + column
-    // widths once, arms the scale animation when the scale changed, and
-    // dispatches to whichever view is active.
-    macro_rules! draw_frame {
-        () => {{
-            // Cards ignore a fixed scale: switch at once when entering or leaving
-            // them, even while frozen, rather than animating between views.
-            let auto_only =
-                crate::ui::dialogs::view_auto_scale_only(view_cli_name(fullscreen_view));
-            if scale.set_auto_only(auto_only, args.max_range.is_some()) {
-                let p95 = scale::global_p95(if frozen { &states_snapshot } else { &states });
-                scale.jump_to(compute_scale(view_max_range!(), p95));
-                scale::clear_anims(&mut states);
-                scale::clear_anims(&mut states_snapshot);
-            }
-            // Otherwise the scale stays put while frozen (the controller only
-            // advances on live frames).  See `scale` for the animation schedule.
-            let shared_scale = if frozen {
-                current_scale!(&states_snapshot)
-            } else {
-                let global_p95 = scale::global_p95(&states);
-                if global_p95 != f64::MIN {
-                    scale.data_arrived(&mut states, view_max_range!().is_none());
-                }
-                scale.update(
-                    &mut states,
-                    compute_scale(view_max_range!(), global_p95),
-                    Instant::now(),
-                )
-            };
-            let disp: &[TargetState] = if frozen {
-                &states_snapshot[..]
-            } else {
-                &states[..]
-            };
-            let col_widths = col_widths_stabilizer.apply(compute_col_widths(
-                disp,
-                args.is_window(),
-                &args.extra_stats,
-                &args.hidden_base_stats,
-                args.ipv6,
-                &args.column_vis,
-                args.interval,
-            ));
-            let log_fmt = output_file.as_ref().map(|f| f.format_name()).unwrap_or("");
-            session_ui_updates += 1;
-            let ctx = ViewCtx {
-                args: &args,
-                mode_labels: &mode_labels,
-                col_widths: &col_widths,
-                shared_scale,
-                log_fmt,
-                tick: tick_count,
-                dialog: &dialog,
-                sort_order: sorting.order(),
-                sort_arrows: sorting.arrows(),
-                sort_mode: sorting.mode(),
-                sort_mode_changed: sorting.mode_changed(),
-                frozen,
-                show_headers,
-                show_col_keys,
-            };
-            // NB: this is an *expression* - each arm yields the CompletedFrame from
-            // terminal.draw() so the final exit frame can be snapshotted (see capture_frame
-            // below).  While frozen, screensavers draw from the freeze-time snapshot.
-            let __completed = if let Some(sv) =
-                screensaver::for_display(&mut saver, &mut saver_snapshot, frozen)
-            {
-                tui.draw(|f| {
-                    if sv.draw(f, disp, &ctx) {
-                        render_ambient_logo(f, disp.len(), show_headers, &fullscreen_logo, &args);
-                    }
-                })?
-            } else {
-                tui.draw(|f| {
-                    if fullscreen_all || (args.fullscreen && disp.len() > 1) {
-                        draw_fullscreen_multi_ui(f, disp, &ctx, Some(&fullscreen_logo));
-                    } else {
-                        let fs_slot = if args.fullscreen && disp.len() == 1 {
-                            Some(0)
-                        } else {
-                            fullscreen_target
-                        };
-                        if let Some(slot) = fs_slot.filter(|&s| s < disp.len()) {
-                            draw_fullscreen_ui(f, &disp[slot], &mode_labels[slot], &ctx);
-                        } else if args.single {
-                            draw_single_ui(f, disp, &ctx);
-                        } else {
-                            draw_list_ui(f, disp, &ctx);
-                        }
-                    }
-                })?
-            };
-            // Stash a copy of the frame that was just drawn, but ONLY for the final exit
-            // frame (capture_frame).  It must come from the CompletedFrame returned by
-            // draw() above: ratatui double-buffers and resets `current_buffer_mut()` on
-            // swap, so reading the buffer back afterwards yields a *blank* frame.  That
-            // long-standing bug is exactly why Ctrl-C "preserve view" produced an empty
-            // screen in every fullscreen/screensaver view.
-            if capture_frame {
-                captured_buf = Some(__completed.buffer.clone());
-            } else {
-                let _ = &__completed; // borrow ends here; nothing to keep in the hot path
-            }
         }};
     }
 
     // --duration: once the deadline passes no new probes are sent; exit as soon as
     // every probe already in flight has reported (bounded by --timeout).
-    let deadline_sleep = time::sleep_until(probes.stop_at().unwrap_or_else(time::Instant::now));
+    let deadline_sleep = time::sleep_until(app.probes.stop_at().unwrap_or_else(time::Instant::now));
     tokio::pin!(deadline_sleep);
     let mut deadline_passed = false;
     macro_rules! in_flight_drained {
         () => {
-            states.iter().all(|s| s.pending_map.is_empty())
+            app.states.iter().all(|s| s.pending_map.is_empty())
         };
     }
     macro_rules! on_probe_started {
         ($started:expr) => {{
             let started = $started;
-            if let Some(slot) = probes.slot_for(started.task_id) {
-                states[slot].record_sent(started.seq);
-                session_probes_sent += 1;
+            if let Some(slot) = app.probes.slot_for(started.task_id) {
+                app.states[slot].record_sent(started.seq);
+                app.stats.probes_sent += 1;
             }
         }};
     }
@@ -827,7 +499,7 @@ pub async fn run(
             }
 
             // --duration deadline reached
-            _ = &mut deadline_sleep, if probes.stop_at().is_some() && !deadline_passed => {
+            _ = &mut deadline_sleep, if app.probes.stop_at().is_some() && !deadline_passed => {
                 deadline_passed = true;
                 // Record probes sent just before the deadline so they count as in flight.
                 while let Ok(started) = start_rx.try_recv() { on_probe_started!(started); }
@@ -839,10 +511,10 @@ pub async fn run(
                 let Some(Ok(event)) = key_event else { continue };
                 // On terminal resize, clear old content and redraw immediately.
                 if let Event::Resize(new_w, _) = event {
-                    tui.handle_resize(new_w)?;
+                    app.tui.handle_resize(new_w)?;
                     // Repaint immediately - the resize arm continues past the
                     // scheduler at the loop bottom, so invoke the renderer here.
-                    draw_frame!();
+                    app.render()?;
                     continue;
                 }
                 let Event::Key(k) = event else { continue };
@@ -862,8 +534,8 @@ pub async fn run(
                 }
                 // FreezeNotice and SortNotice are auto-dismissing toasts; any key clears them
                 // so the keypress is handled normally by the None arm below.
-                if matches!(dialog, DialogMode::FreezeNotice { .. } | DialogMode::SortNotice { .. } | DialogMode::ThemeNotice { .. } | DialogMode::AxisNotice { .. } | DialogMode::ViewNotice { .. }) {
-                    dialog = DialogMode::None;
+                if matches!(app.dialog, DialogMode::FreezeNotice { .. } | DialogMode::SortNotice { .. } | DialogMode::ThemeNotice { .. } | DialogMode::AxisNotice { .. } | DialogMode::ViewNotice { .. }) {
+                    app.dialog = DialogMode::None;
                 }
                 // Shift-T cycles the theme from anywhere, dialogs included - same
                 // "handled here, before dialog routing" pattern as Ctrl-C above, so
@@ -871,18 +543,18 @@ pub async fn run(
                 // entry (the filename), where 'T' must stay a literal character. Remapping to Null (rather than an early
                 // continue) lets the normal draw/scheduler tail below still run.
                 let code = if code == KeyCode::Char('T')
-                    && !matches!(dialog, DialogMode::FilenameInput { .. })
+                    && !matches!(app.dialog, DialogMode::FilenameInput { .. })
                 {
                     let n = HELP_THEMES.len();
-                    let ti = HELP_THEMES.iter().position(|&n2| n2 == args.theme.name).unwrap_or(0);
+                    let ti = HELP_THEMES.iter().position(|&n2| n2 == app.args.theme.name).unwrap_or(0);
                     let idx = (ti + 1) % n;
-                    args.theme_name = ThemeName::at_idx(idx);
-                    args.theme = args.theme_name.to_theme();
-                    args.theme_changed = Some(Instant::now());
+                    app.args.theme_name = ThemeName::at_idx(idx);
+                    app.args.theme = app.args.theme_name.to_theme();
+                    app.args.theme_changed = Some(Instant::now());
                     // Only pop the notice toast when nothing else is on screen -
                     // cycling from inside another dialog shouldn't interrupt it.
-                    if matches!(dialog, DialogMode::None) {
-                        dialog = DialogMode::ThemeNotice {
+                    if matches!(app.dialog, DialogMode::None) {
+                        app.dialog = DialogMode::ThemeNotice {
                             dismiss_at: Instant::now() + Duration::from_secs(THEME_NOTICE_SECS),
                             theme_name: HELP_THEMES[idx],
                         };
@@ -891,10 +563,10 @@ pub async fn run(
                 } else {
                     code
                 };
-                match &mut dialog {
+                match &mut app.dialog {
                         DialogMode::Warning { .. } | DialogMode::About { .. } => {
                             // Any key dismisses the warning / about screen
-                            dialog = DialogMode::None;
+                            app.dialog = DialogMode::None;
                         }
                         DialogMode::FilenameInput { format, input } => {
                             match code {
@@ -905,7 +577,7 @@ pub async fn run(
                                     };
                                 }
                                 KeyCode::Esc | KeyCode::Char('q') => {
-                                    dialog = DialogMode::None;
+                                    app.dialog = DialogMode::None;
                                 }
                                 KeyCode::Enter => {
                                     let s = input.trim().to_string();
@@ -921,14 +593,14 @@ pub async fn run(
                                         match result {
                                             Ok(f)  => {
                                                 crate::logfile::write(&format!("output: logging started to '{}'", path));
-                                                output_file = Some(f);
+                                                app.output_file = Some(f);
                                             }
                                             Err(e) => {
                                                 crate::logfile::write(&format!("output: cannot open file '{}': {}", path, e));
                                             }
                                         }
                                     }
-                                    dialog = DialogMode::None;
+                                    app.dialog = DialogMode::None;
                                 }
                                 KeyCode::Backspace => { input.pop(); }
                                 KeyCode::Char(ch) if !mods.contains(KeyModifiers::CONTROL) => {
@@ -941,16 +613,16 @@ pub async fn run(
                             let out = picker.handle_key(code);
                             // Only set on Enter: resizing throws samples away.
                             if let Some(v) = out.set {
-                                args.window = v.unwrap_or(0);
+                                app.args.window = v.unwrap_or(0);
                                 // The graph span can't outlast the new window.
-                                args.span = args.span.map(|s| s.min(args.max_span_secs()));
-                                graph_max_entries = args.graph_history_cap();
-                                for s in states.iter_mut() {
-                                    s.resize_window(args.window, graph_max_entries);
+                                app.args.span = app.args.span.map(|s| s.min(app.args.max_span_secs()));
+                                app.graph_max_entries = app.args.graph_history_cap();
+                                for s in app.states.iter_mut() {
+                                    s.resize_window(app.args.window, app.graph_max_entries);
                                 }
-                                scale.jump_next();
+                                app.scale.jump_next();
                             }
-                            if out.close { dialog = DialogMode::None; }
+                            if out.close { app.dialog = DialogMode::None; }
                         }
                         DialogMode::Help { dismiss_at, logo: _, cursor, sub_menu, collapsed, .. } => {
                             if let Some(ref mut sub) = sub_menu {
@@ -965,7 +637,7 @@ pub async fn run(
                                             HelpSubMenu::View    { cursor: c } => { let n = VIEW_PICKER_ORDER.len();  *c = if *c == 0 { n - 1 } else { *c - 1 }; }
                                             HelpSubMenu::Sort    { cursor: c } => { let n = HELP_SORTS.len();  *c = if *c == 0 { n - 1 } else { *c - 1 }; }
                                             HelpSubMenu::Theme   { cursor: c } => { let n = HELP_THEMES.len(); *c = if *c == 0 { n - 1 } else { *c - 1 }; }
-                                            HelpSubMenu::Logging { cursor: c } => { let n = if output_file.is_some() { 3 } else { 2 }; *c = if *c == 0 { n - 1 } else { *c - 1 }; }
+                                            HelpSubMenu::Logging { cursor: c } => { let n = if app.output_file.is_some() { 3 } else { 2 }; *c = if *c == 0 { n - 1 } else { *c - 1 }; }
                                         }
                                     }
                                     KeyCode::Down | KeyCode::Char('j') => {
@@ -973,24 +645,25 @@ pub async fn run(
                                             HelpSubMenu::View    { cursor: c } => { let n = VIEW_PICKER_ORDER.len();  *c = (*c + 1) % n; }
                                             HelpSubMenu::Sort    { cursor: c } => { let n = HELP_SORTS.len();  *c = (*c + 1) % n; }
                                             HelpSubMenu::Theme   { cursor: c } => { let n = HELP_THEMES.len(); *c = (*c + 1) % n; }
-                                            HelpSubMenu::Logging { cursor: c } => { let n = if output_file.is_some() { 3 } else { 2 }; *c = (*c + 1) % n; }
+                                            HelpSubMenu::Logging { cursor: c } => { let n = if app.output_file.is_some() { 3 } else { 2 }; *c = (*c + 1) % n; }
                                         }
                                     }
                                     KeyCode::Enter => {
                                         match sub {
                                             HelpSubMenu::View { cursor: sc } => {
-                                                enter_view_id!(VIEW_PICKER_ORDER.get(*sc).copied().unwrap_or(0));
-                                                let (vn, vd) = fullscreen_view.notice_label();
-                                                dialog = DialogMode::ViewNotice {
+                                                let id = VIEW_PICKER_ORDER.get(*sc).copied().unwrap_or(0);
+                                                app.enter_view_id(id)?;
+                                                let (vn, vd) = app.fullscreen_view.notice_label();
+                                                app.dialog = DialogMode::ViewNotice {
                                                     dismiss_at: Instant::now() + Duration::from_secs(VIEW_NOTICE_SECS),
                                                     view_name: vn, view_desc: vd,
                                                 };
                                             }
                                             HelpSubMenu::Sort { cursor: sc } => {
-                                                sorting.set_mode(sort_mode_at_idx(*sc), Instant::now());
-                                                dialog = DialogMode::SortNotice {
+                                                app.sorting.set_mode(sort_mode_at_idx(*sc), Instant::now());
+                                                app.dialog = DialogMode::SortNotice {
                                                     dismiss_at: Instant::now() + Duration::from_secs(SORT_NOTICE_SECS),
-                                                    sort_mode: sorting.mode().clone(),
+                                                    sort_mode: app.sorting.mode().clone(),
                                                 };
                                             }
                                             HelpSubMenu::Theme { cursor: sc } => {
@@ -1006,24 +679,24 @@ pub async fn run(
                                                     8 => ThemeName::Retro,
                                                     _ => ThemeName::Nocolor,
                                                 };
-                                                args.theme_name = new_tn;
-                                                args.theme = args.theme_name.to_theme();
-                                                args.theme_changed = Some(Instant::now());
-                                                dialog = DialogMode::ThemeNotice {
+                                                app.args.theme_name = new_tn;
+                                                app.args.theme = app.args.theme_name.to_theme();
+                                                app.args.theme_changed = Some(Instant::now());
+                                                app.dialog = DialogMode::ThemeNotice {
                                                     dismiss_at: Instant::now() + Duration::from_secs(THEME_NOTICE_SECS),
                                                     theme_name: HELP_THEMES[(*sc).min(HELP_THEMES.len() - 1)],
                                                 };
                                             }
                                             HelpSubMenu::Logging { cursor: sc } => {
-                                                if *sc == 2 || output_file.is_some() {
-                                                    crate::logfile::write(&format!("output: {} logging stopped", output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
-                                                    output_file = None;
+                                                if *sc == 2 || app.output_file.is_some() {
+                                                    crate::logfile::write(&format!("output: {} logging stopped", app.output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
+                                                    app.output_file = None;
                                                     *sub_menu = None;
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 } else {
                                                     let fmt = if *sc == 1 { OutputFormat::Json } else { OutputFormat::Csv };
-                                                    tui.ensure_dialog_space(DIALOG_ROWS)?;
-                                                    dialog = DialogMode::FilenameInput { format: fmt, input: String::new() };
+                                                    app.tui.ensure_dialog_space(DIALOG_ROWS)?;
+                                                    app.dialog = DialogMode::FilenameInput { format: fmt, input: String::new() };
                                                 }
                                             }
                                         }
@@ -1032,11 +705,11 @@ pub async fn run(
                                 }
                             } else {
                                 // ── Main menu input ──────────────────────────────────────────────
-                                let sort_available = states.len() > 1;
-                                let has_headers = matches!(fullscreen_view, FullscreenView::Graph | FullscreenView::Worm | FullscreenView::Radar | FullscreenView::Ekg | FullscreenView::Bars | FullscreenView::Pong);
-                                let show_axis_menu = matches!(fullscreen_view, FullscreenView::Scatter | FullscreenView::Worm | FullscreenView::Radar);
-                                let show_scale = crate::ui::dialogs::view_uses_scale(view_cli_name(fullscreen_view));
-                                let show_span  = crate::ui::dialogs::view_uses_span(view_cli_name(fullscreen_view));
+                                let sort_available = app.states.len() > 1;
+                                let has_headers = matches!(app.fullscreen_view, FullscreenView::Graph | FullscreenView::Worm | FullscreenView::Radar | FullscreenView::Ekg | FullscreenView::Bars | FullscreenView::Pong);
+                                let show_axis_menu = matches!(app.fullscreen_view, FullscreenView::Scatter | FullscreenView::Worm | FullscreenView::Radar);
+                                let show_scale = crate::ui::dialogs::view_uses_scale(view_cli_name(app.fullscreen_view));
+                                let show_span  = crate::ui::dialogs::view_uses_span(view_cli_name(app.fullscreen_view));
                                 let items       = help_menu_items(sort_available, has_headers, show_axis_menu, show_scale, show_span);
                                 let item_count  = items.len();
 
@@ -1055,7 +728,7 @@ pub async fn run(
                                 };
 
                                 match code {
-                                    KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => { dialog = DialogMode::None; }
+                                    KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => { app.dialog = DialogMode::None; }
                                     KeyCode::Up => {
                                         let n = item_count.max(1);
                                         let mut c = if *cursor == 0 { n - 1 } else { *cursor - 1 };
@@ -1094,67 +767,67 @@ pub async fn run(
                                     KeyCode::Enter => {
                                         if let Some(&item) = items.get(*cursor) {
                                             match item {
-                                                HelpItem::ToggleHelp | HelpItem::CloseHelp => { dialog = DialogMode::None; }
+                                                HelpItem::ToggleHelp | HelpItem::CloseHelp => { app.dialog = DialogMode::None; }
                                                 HelpItem::Separator { .. } => {}
                                                 HelpItem::ToggleColKeys => {
-                                                    show_col_keys = !show_col_keys;
+                                                    app.show_col_keys = !app.show_col_keys;
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 }
                                                 HelpItem::ToggleExtraStats => {
-                                                    tui.ensure_dialog_space(crate::ui::dialogs::STAT_TOGGLE_DIALOG_H + if args.single { 2 } else { 0 })?;
-                                                    dialog = DialogMode::StatColumnToggle {
+                                                    app.tui.ensure_dialog_space(crate::ui::dialogs::STAT_TOGGLE_DIALOG_H + if app.args.single { 2 } else { 0 })?;
+                                                    app.dialog = DialogMode::StatColumnToggle {
                                                         cursor: 0,
-                                                        identity: identity_column_states(&args, &states, &mode_labels, &targets),
+                                                        identity: identity_column_states(&app.args, &app.states, &app.mode_labels, &app.targets),
                                                     };
                                                 }
                                                 HelpItem::Explain => {
-                                                    tui.ensure_dialog_space(term_size().1)?;
-                                                    dialog = DialogMode::Explain { scroll: 0 };
+                                                    app.tui.ensure_dialog_space(term_size().1)?;
+                                                    app.dialog = DialogMode::Explain { scroll: 0 };
                                                 }
                                                 HelpItem::ViewMenu => {
-                                                    *sub_menu = Some(HelpSubMenu::View { cursor: view_idx(fullscreen_view) });
+                                                    *sub_menu = Some(HelpSubMenu::View { cursor: view_idx(app.fullscreen_view) });
                                                 }
                                                 HelpItem::AxisMenu => {
-                                                    if let Some(metric) = saver.as_ref().and_then(Screensaver::metric) {
+                                                    if let Some(metric) = app.saver.as_ref().and_then(Screensaver::metric) {
                                                         let cursor = AxisMetric::ALL.iter().position(|&m| m == metric).unwrap_or(0);
-                                                        tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 6)?;
-                                                        dialog = DialogMode::MetricPicker { cursor };
+                                                        app.tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 6)?;
+                                                        app.dialog = DialogMode::MetricPicker { cursor };
                                                     } else {
-                                                        let axis_cursor = match &saver {
+                                                        let axis_cursor = match &app.saver {
                                                             Some(Screensaver::Scatter(sc)) => AxisMetric::ALL.iter().position(|&m| m == sc.x_axis),
                                                             _ => None,
                                                         }.unwrap_or(0);
-                                                        tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 9)?;
-                                                        dialog = DialogMode::AxisPicker { cursor: axis_cursor, field: AxisField::X };
+                                                        app.tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 9)?;
+                                                        app.dialog = DialogMode::AxisPicker { cursor: axis_cursor, field: AxisField::X };
                                                     }
                                                 }
                                                 HelpItem::ToggleHeaders => {
-                                                    show_headers = !show_headers;
+                                                    app.show_headers = !app.show_headers;
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 }
                                                 HelpItem::SetScale => { open_scale_picker!(); }
                                                 HelpItem::SetSpan => { open_span_picker!(); }
                                                 HelpItem::SetWindow => { open_window_picker!(); }
                                                 HelpItem::SortMenu if sort_available => {
-                                                    *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(sorting.mode()) });
+                                                    *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(app.sorting.mode()) });
                                                 }
                                                 HelpItem::SortMenu => {
                                                     // N/A: single target, no-op
                                                 }
                                                 HelpItem::ThemeMenu => {
-                                                    let theme_idx = HELP_THEMES.iter().position(|&n| n == args.theme.name).unwrap_or(0);
+                                                    let theme_idx = HELP_THEMES.iter().position(|&n| n == app.args.theme.name).unwrap_or(0);
                                                     *sub_menu = Some(HelpSubMenu::Theme { cursor: theme_idx });
                                                 }
                                                 HelpItem::FreezeToggle => {
-                                                    frozen = !frozen;
-                                                    if frozen {
-                                                        states_snapshot = states.clone();
-                                                        saver_snapshot  = saver.clone();
+                                                    app.frozen = !app.frozen;
+                                                    if app.frozen {
+                                                        app.states_snapshot = app.states.clone();
+                                                        app.saver_snapshot  = app.saver.clone();
                                                     }
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 }
                                                 HelpItem::SaveDefaults => {
-                                                    let view_cli = match fullscreen_view {
+                                                    let view_cli = match app.fullscreen_view {
                                                         FullscreenView::List    => Some("list"),
                                                         FullscreenView::Single  => Some("single"),
                                                         FullscreenView::Graph   => Some("graph"),
@@ -1167,18 +840,18 @@ pub async fn run(
                                                         FullscreenView::Scatter => Some("scatter"),
                                                         FullscreenView::Pong    => Some("pong"),
                                                     };
-                                                    let sort_cli: &'static str = sorting.mode().as_str();
-                                                    tui.ensure_dialog_space(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H)?;
-                                                    dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
+                                                    let sort_cli: &'static str = app.sorting.mode().as_str();
+                                                    app.tui.ensure_dialog_space(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H)?;
+                                                    app.dialog = make_save_defaults_dialog(view_cli, app.args.theme.name, sort_cli, app.show_col_keys, app.args.window, app.args.max_range, app.args.span, &app.args.extra_stats);
                                                 }
                                                 HelpItem::ReResolve => {
-                                                    if !args.no_dns_refresh { dns.refresh(true, &targets, &mut states); }
+                                                    if !app.args.no_dns_refresh { app.dns.refresh(true, &app.targets, &mut app.states); }
                                                     *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                 }
                                                 HelpItem::LoggingMenu => {
-                                                    if output_file.is_some() {
-                                                        crate::logfile::write(&format!("output: {} logging stopped", output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
-                                                        output_file = None;
+                                                    if app.output_file.is_some() {
+                                                        crate::logfile::write(&format!("output: {} logging stopped", app.output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
+                                                        app.output_file = None;
                                                         *dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                                     } else {
                                                         *sub_menu = Some(HelpSubMenu::Logging { cursor: 0 });
@@ -1188,9 +861,9 @@ pub async fn run(
                                             }
                                         }
                                     }
-                                    KeyCode::Char('e') => { dialog = DialogMode::Explain { scroll: 0 }; }
+                                    KeyCode::Char('e') => { app.dialog = DialogMode::Explain { scroll: 0 }; }
                                     KeyCode::Char('d') => {
-                                        let view_cli = match fullscreen_view {
+                                        let view_cli = match app.fullscreen_view {
                                             FullscreenView::List    => Some("list"),
                                             FullscreenView::Single  => Some("single"),
                                             FullscreenView::Graph   => Some("graph"),
@@ -1203,58 +876,58 @@ pub async fn run(
                                             FullscreenView::Scatter => Some("scatter"),
                                             FullscreenView::Pong    => Some("pong"),
                                         };
-                                        let sort_cli: &'static str = sorting.mode().as_str();
-                                        tui.ensure_dialog_space(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H)?;
-                                        dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
+                                        let sort_cli: &'static str = app.sorting.mode().as_str();
+                                        app.tui.ensure_dialog_space(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H)?;
+                                        app.dialog = make_save_defaults_dialog(view_cli, app.args.theme.name, sort_cli, app.show_col_keys, app.args.window, app.args.max_range, app.args.span, &app.args.extra_stats);
                                     }
                                     _ => {
                                         // Execute the action but keep help open; reset the timer.
                                         *dismiss_at = std::time::Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
                                         match code {
-                                            KeyCode::Char('v') if !states.is_empty() => {
+                                            KeyCode::Char('v') if !app.states.is_empty() => {
                                                 // Open view sub-menu within help (feature 1)
-                                                let vi = view_idx(fullscreen_view);
+                                                let vi = view_idx(app.fullscreen_view);
                                                 *sub_menu = Some(HelpSubMenu::View { cursor: vi });
                                             }
                                             KeyCode::Char(' ') => {
-                                                frozen = !frozen;
-                                                if frozen {
-                                                    states_snapshot = states.clone();
-                                                    saver_snapshot  = saver.clone();
+                                                app.frozen = !app.frozen;
+                                                if app.frozen {
+                                                    app.states_snapshot = app.states.clone();
+                                                    app.saver_snapshot  = app.saver.clone();
                                                 }
-                                                dialog = DialogMode::FreezeNotice {
+                                                app.dialog = DialogMode::FreezeNotice {
                                                     dismiss_at: Instant::now() + Duration::from_secs(FREEZE_NOTICE_SECS),
-                                                    now_frozen: frozen,
+                                                    now_frozen: app.frozen,
                                                 };
                                             }
                                             KeyCode::Char('t') => {
                                                 // Open theme sub-menu within help (feature 1)
-                                                let ti = HELP_THEMES.iter().position(|&n| n == args.theme.name).unwrap_or(0);
+                                                let ti = HELP_THEMES.iter().position(|&n| n == app.args.theme.name).unwrap_or(0);
                                                 *sub_menu = Some(HelpSubMenu::Theme { cursor: ti });
                                             }
                                             KeyCode::Char('s') if sort_available => {
                                                 // Open sort sub-menu within help (feature 1)
-                                                *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(sorting.mode()) });
+                                                *sub_menu = Some(HelpSubMenu::Sort { cursor: sort_idx(app.sorting.mode()) });
                                             }
-                                            KeyCode::Char('i') if tui.in_alt_screen() || saver.is_some() => {
-                                                show_headers = !show_headers;
+                                            KeyCode::Char('i') if app.tui.in_alt_screen() || app.saver.is_some() => {
+                                                app.show_headers = !app.show_headers;
                                             }
-                                            KeyCode::Char('k') => { show_col_keys = !show_col_keys; }
+                                            KeyCode::Char('k') => { app.show_col_keys = !app.show_col_keys; }
                                             KeyCode::Char('w') => { open_window_picker!(); }
-                                            KeyCode::Char('r') if !args.no_dns_refresh => { dns.refresh(true, &targets, &mut states); }
+                                            KeyCode::Char('r') if !app.args.no_dns_refresh => { app.dns.refresh(true, &app.targets, &mut app.states); }
                                             KeyCode::Char('l') => {
-                                                if output_file.is_some() {
-                                                    crate::logfile::write(&format!("output: {} logging stopped", output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
-                                                    output_file = None;
+                                                if app.output_file.is_some() {
+                                                    crate::logfile::write(&format!("output: {} logging stopped", app.output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
+                                                    app.output_file = None;
                                                 } else {
-                                                    tui.ensure_dialog_space(DIALOG_ROWS)?;
-                                                    dialog = DialogMode::FilenameInput { format: OutputFormat::Csv, input: String::new() };
+                                                    app.tui.ensure_dialog_space(DIALOG_ROWS)?;
+                                                    app.dialog = DialogMode::FilenameInput { format: OutputFormat::Csv, input: String::new() };
                                                 }
                                             }
-                                            KeyCode::Char('0') if !states.is_empty() => { enter_view_id!(10); }
-                                            KeyCode::Char(ch @ '1'..='9') if !states.is_empty() => {
+                                            KeyCode::Char('0') if !app.states.is_empty() => { app.enter_view_id(10)?; }
+                                            KeyCode::Char(ch @ '1'..='9') if !app.states.is_empty() => {
                                                 let display_c = (ch as u8 - b'1') as usize;
-                                                enter_view_id!(VIEW_DISPLAY_ORDER.get(display_c).copied().unwrap_or(0));
+                                                app.enter_view_id(VIEW_DISPLAY_ORDER.get(display_c).copied().unwrap_or(0))?;
                                             }
                                             _ => {}
                                         }
@@ -1263,10 +936,10 @@ pub async fn run(
                             }
                         }
                         DialogMode::Explain { scroll } => {
-                            let max = explain_max_scroll(args.ascii, tui.viewport_h());
+                            let max = explain_max_scroll(app.args.ascii, app.tui.viewport_h());
                             match code {
                                 KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('q') => {
-                                    dialog = DialogMode::None;
+                                    app.dialog = DialogMode::None;
                                 }
                                 KeyCode::Up   | KeyCode::Char('k') => { *scroll = scroll.saturating_sub(1); }
                                 KeyCode::Down | KeyCode::Char('j') => { *scroll = scroll.saturating_add(1).min(max); }
@@ -1329,7 +1002,7 @@ pub async fn run(
                                                 vn, tn, sn, kc, wc, rc, xc, &cc,
                                                 sv, st, ss, sk, sw, sr, sx, sc,
                                             );
-                                            dialog = match result {
+                                            app.dialog = match result {
                                                 Ok(()) => DialogMode::Warning {
                                                     dismiss_at: std::time::Instant::now() + Duration::from_secs(WARNING_DISMISS_SECS),
                                                     message: format!("defaults saved \u{2014} {}", cp),
@@ -1344,7 +1017,7 @@ pub async fn run(
                                     }
                                 }
                                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('d') => {
-                                    dialog = DialogMode::None;
+                                    app.dialog = DialogMode::None;
                                 }
                                 _ => {}
                             }
@@ -1358,7 +1031,7 @@ pub async fn run(
                             ];
                             match code {
                                 KeyCode::Esc | KeyCode::Char('c') | KeyCode::Char('q') => {
-                                    dialog = DialogMode::None;
+                                    app.dialog = DialogMode::None;
                                 }
                                 KeyCode::Up | KeyCode::Char('k') => {
                                     *cursor = if *cursor == 0 { STAT_TOGGLE_COUNT - 1 } else { *cursor - 1 };
@@ -1374,41 +1047,41 @@ pub async fn run(
                                         let now_on = !identity[idx];
                                         identity[idx] = now_on;
                                         match idx {
-                                            0 => args.column_vis.mode    = Some(now_on),
-                                            1 => args.column_vis.name    = Some(now_on),
+                                            0 => app.args.column_vis.mode    = Some(now_on),
+                                            1 => app.args.column_vis.name    = Some(now_on),
                                             2 => {
-                                                args.column_vis.port = Some(now_on);
+                                                app.args.column_vis.port = Some(now_on);
                                                 // Port lives inside the mode-badge labels - rebuild them.
-                                                for (i, cfg) in targets.iter().enumerate() {
-                                                    mode_labels[i] = mode_label_str(&cfg.mode, cfg.port, &args);
+                                                for (i, cfg) in app.targets.iter().enumerate() {
+                                                    app.mode_labels[i] = mode_label_str(&cfg.mode, cfg.port, &app.args);
                                                 }
                                             }
-                                            3 => args.column_vis.addr    = Some(now_on),
-                                            _ => args.column_vis.resolve = Some(now_on),
+                                            3 => app.args.column_vis.addr    = Some(now_on),
+                                            _ => app.args.column_vis.resolve = Some(now_on),
                                         }
                                     } else if idx < IDENTITY_COUNT + BASE_STATS.len() {
                                         let stat = BASE_STATS[idx - IDENTITY_COUNT].clone();
-                                        if args.hidden_base_stats.contains(&stat) {
-                                            args.hidden_base_stats.retain(|s| s != &stat);
+                                        if app.args.hidden_base_stats.contains(&stat) {
+                                            app.args.hidden_base_stats.retain(|s| s != &stat);
                                         } else {
-                                            args.hidden_base_stats.push(stat);
+                                            app.args.hidden_base_stats.push(stat);
                                         }
                                     } else {
                                         let extra_idx = idx - IDENTITY_COUNT - BASE_STATS.len();
                                         let stat = crate::cli::EXTRA_STAT_ALL[extra_idx].clone();
                                         // Mirrors the draw dispatch: draw_single_ui runs only when
                                         // no fullscreen view is covering it.
-                                        let single_view_active = args.single && !args.fullscreen
-                                            && !fullscreen_all && fullscreen_target.is_none();
+                                        let single_view_active = app.args.single && !app.args.fullscreen
+                                            && !app.fullscreen_all && app.fullscreen_target.is_none();
                                         if stat == crate::cli::ExtraStat::Status && single_view_active {
                                             // The single view keeps its own status flag (on by default)
                                             // so this doesn't add a status column to the list view.
-                                            args.single_status = !args.single_status;
-                                        } else if args.extra_stats.contains(&stat) {
-                                            args.extra_stats.retain(|s| s != &stat);
+                                            app.args.single_status = !app.args.single_status;
+                                        } else if app.args.extra_stats.contains(&stat) {
+                                            app.args.extra_stats.retain(|s| s != &stat);
                                         } else {
-                                            args.extra_stats.push(stat);
-                                            crate::cli::sort_extra_stats(&mut args.extra_stats);
+                                            app.args.extra_stats.push(stat);
+                                            crate::cli::sort_extra_stats(&mut app.args.extra_stats);
                                         }
                                     }
                                 }
@@ -1420,14 +1093,14 @@ pub async fn run(
                             macro_rules! enter_view_at {
                                 ($picker_cursor:expr) => {
                                     let id = VIEW_PICKER_ORDER.get($picker_cursor).copied().unwrap_or(0);
-                                    enter_view_id!(id);
+                                    app.enter_view_id(id)?;
                                     // The picker stays open over the list/single view; make room for it.
-                                    if id == 10 || id == 9 { tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?; }
+                                    if id == 10 || id == 9 { app.tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?; }
                                 }
                             }
                             match code {
                                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('v') => {
-                                    dialog = DialogMode::None;
+                                    app.dialog = DialogMode::None;
                                 }
                                 KeyCode::Up | KeyCode::Char('k') => {
                                     *cursor = if *cursor == 0 { n - 1 } else { *cursor - 1 };
@@ -1442,9 +1115,9 @@ pub async fn run(
                                 KeyCode::Char('0') => {
                                     let id = 10;
                                     *cursor = VIEW_PICKER_ORDER.iter().position(|&i| i == id).unwrap_or(0);
-                                    enter_view_id!(id);
-                                    if id == 10 || id == 9 { tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?; }
-                                    dialog = DialogMode::None;
+                                    app.enter_view_id(id)?;
+                                    if id == 10 || id == 9 { app.tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?; }
+                                    app.dialog = DialogMode::None;
                                 }
                                 KeyCode::Char(ch @ '1'..='9') => {
                                     // Digit shortcuts use the global hotkey mapping (VIEW_DISPLAY_ORDER),
@@ -1452,9 +1125,9 @@ pub async fn run(
                                     let display_c = (ch as usize) - ('1' as usize);
                                     let id = VIEW_DISPLAY_ORDER.get(display_c).copied().unwrap_or(0);
                                     *cursor = VIEW_PICKER_ORDER.iter().position(|&i| i == id).unwrap_or(0);
-                                    enter_view_id!(id);
-                                    if id == 10 || id == 9 { tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?; }
-                                    dialog = DialogMode::None;
+                                    app.enter_view_id(id)?;
+                                    if id == 10 || id == 9 { app.tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?; }
+                                    app.dialog = DialogMode::None;
                                 }
                                 _ => {}
                             }
@@ -1463,16 +1136,16 @@ pub async fn run(
                             let n = HELP_SORTS.len();
                             macro_rules! apply_sort_at {
                                 ($idx:expr) => {
-                                    sorting.set_mode(sort_mode_at_idx($idx), Instant::now());
+                                    app.sorting.set_mode(sort_mode_at_idx($idx), Instant::now());
                                 }
                             }
                             match code {
                                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('s') => {
-                                    dialog = DialogMode::None;
+                                    app.dialog = DialogMode::None;
                                 }
                                 KeyCode::Char('r') => {
-                                    args.reverse_sort = !args.reverse_sort;
-                                    sorting.run_next_tick(Instant::now());
+                                    app.args.reverse_sort = !app.args.reverse_sort;
+                                    app.sorting.run_next_tick(Instant::now());
                                 }
                                 KeyCode::Up | KeyCode::Char('k') => {
                                     *cursor = if *cursor == 0 { n - 1 } else { *cursor - 1 };
@@ -1490,29 +1163,29 @@ pub async fn run(
                         DialogMode::ThemePicker { cursor } => {
                             match code {
                                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('t') => {
-                                    dialog = DialogMode::None;
+                                    app.dialog = DialogMode::None;
                                 }
                                 KeyCode::Up | KeyCode::Char('k') => {
                                     let n = HELP_THEMES.len();
                                     *cursor = if *cursor == 0 { n - 1 } else { *cursor - 1 };
-                                    args.theme_name = ThemeName::at_idx(*cursor);
-                                    args.theme = args.theme_name.to_theme();
+                                    app.args.theme_name = ThemeName::at_idx(*cursor);
+                                    app.args.theme = app.args.theme_name.to_theme();
                                 }
                                 KeyCode::Down | KeyCode::Char('j') => {
                                     let n = HELP_THEMES.len();
                                     *cursor = (*cursor + 1) % n;
-                                    args.theme_name = ThemeName::at_idx(*cursor);
-                                    args.theme = args.theme_name.to_theme();
+                                    app.args.theme_name = ThemeName::at_idx(*cursor);
+                                    app.args.theme = app.args.theme_name.to_theme();
                                 }
                                 _ => {}
                             }
                         }
                         DialogMode::AxisPicker { cursor, field } => {
                             let n = AxisMetric::ALL.len();
-                            if let Some(sc) = saver.as_mut().and_then(Screensaver::scatter_mut) {
+                            if let Some(sc) = app.saver.as_mut().and_then(Screensaver::scatter_mut) {
                                 match code {
                                     KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('a') => {
-                                        dialog = DialogMode::None;
+                                        app.dialog = DialogMode::None;
                                     }
                                     KeyCode::Up | KeyCode::Char('k') => {
                                         *cursor = if *cursor == 0 { n - 1 } else { *cursor - 1 };
@@ -1533,55 +1206,55 @@ pub async fn run(
                                     _ => {}
                                 }
                             } else {
-                                dialog = DialogMode::None;
+                                app.dialog = DialogMode::None;
                             }
                         }
                         DialogMode::ScalePicker(picker) => {
                             let out = picker.handle_key(code);
                             if let Some(v) = out.set {
-                                if args.max_range != v {
-                                    args.max_range = v;
-                                    scale.user_changed();
+                                if app.args.max_range != v {
+                                    app.args.max_range = v;
+                                    app.scale.user_changed();
                                 }
                             }
-                            if out.close { dialog = DialogMode::None; }
+                            if out.close { app.dialog = DialogMode::None; }
                         }
                         DialogMode::SpanPicker(picker) => {
                             let out = picker.handle_key(code);
                             if let Some(v) = out.set {
-                                args.span = v;
+                                app.args.span = v;
                                 // Only ever grows here, so previewing a shorter
                                 // span never throws away samples.
-                                graph_max_entries = graph_max_entries.max(args.graph_history_cap());
+                                app.graph_max_entries = app.graph_max_entries.max(app.args.graph_history_cap());
                             }
-                            if out.close { dialog = DialogMode::None; }
+                            if out.close { app.dialog = DialogMode::None; }
                         }
                         DialogMode::MetricPicker { cursor } => {
                             let n = AxisMetric::ALL.len();
-                            if saver.as_ref().is_some_and(|s| s.metric().is_some()) {
+                            if app.saver.as_ref().is_some_and(|s| s.metric().is_some()) {
                                 match code {
                                     KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('a') => {
-                                        dialog = DialogMode::None;
+                                        app.dialog = DialogMode::None;
                                     }
                                     KeyCode::Up | KeyCode::Char('k') => {
                                         *cursor = if *cursor == 0 { n - 1 } else { *cursor - 1 };
                                         let m = AxisMetric::ALL[*cursor];
-                                        if let Some(s) = saver.as_mut() { s.set_metric(m); }
+                                        if let Some(s) = app.saver.as_mut() { s.set_metric(m); }
                                     }
                                     KeyCode::Down | KeyCode::Char('j') => {
                                         *cursor = (*cursor + 1) % n;
                                         let m = AxisMetric::ALL[*cursor];
-                                        if let Some(s) = saver.as_mut() { s.set_metric(m); }
+                                        if let Some(s) = app.saver.as_mut() { s.set_metric(m); }
                                     }
                                     _ => {}
                                 }
                             } else {
-                                dialog = DialogMode::None;
+                                app.dialog = DialogMode::None;
                             }
                         }
                         DialogMode::None => {
                             // q/Esc from fullscreen: quit without leaving fullscreen first
-                            if (fullscreen_target.is_some() || fullscreen_all)
+                            if (app.fullscreen_target.is_some() || app.fullscreen_all)
                                 && matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
                                     break;
                                 }
@@ -1590,162 +1263,162 @@ pub async fn run(
                                 // display); only plain q/Esc need handling here.
                                 KeyCode::Char('q') | KeyCode::Esc => break,
                                 KeyCode::Char(' ') => {
-                                    frozen = !frozen;
-                                    tui.ensure_dialog_space(3)?;
-                                    if frozen {
-                                        states_snapshot = states.clone();
-                                        saver_snapshot  = saver.clone();
+                                    app.frozen = !app.frozen;
+                                    app.tui.ensure_dialog_space(3)?;
+                                    if app.frozen {
+                                        app.states_snapshot = app.states.clone();
+                                        app.saver_snapshot  = app.saver.clone();
                                     }
-                                    dialog = DialogMode::FreezeNotice {
+                                    app.dialog = DialogMode::FreezeNotice {
                                         dismiss_at: Instant::now() + Duration::from_secs(FREEZE_NOTICE_SECS),
-                                        now_frozen: frozen,
+                                        now_frozen: app.frozen,
                                     };
                                 }
-                                KeyCode::Char('v') if !states.is_empty() => {
-                                    let cursor = view_idx(fullscreen_view);
-                                    tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?;
-                                    dialog = DialogMode::ViewPicker { cursor };
+                                KeyCode::Char('v') if !app.states.is_empty() => {
+                                    let cursor = view_idx(app.fullscreen_view);
+                                    app.tui.ensure_dialog_space((HELP_VIEWS.len() as u16) + 9)?;
+                                    app.dialog = DialogMode::ViewPicker { cursor };
                                 }
-                                KeyCode::Char('V') if !states.is_empty() => {
+                                KeyCode::Char('V') if !app.states.is_empty() => {
                                     let n = VIEW_PICKER_ORDER.len();
-                                    let next = (view_idx(fullscreen_view) + 1) % n;
+                                    let next = (view_idx(app.fullscreen_view) + 1) % n;
                                     let id = VIEW_PICKER_ORDER.get(next).copied().unwrap_or(0);
-                                    enter_view_id!(id);
-                                    let (vn, vd) = fullscreen_view.notice_label();
-                                    dialog = DialogMode::ViewNotice {
+                                    app.enter_view_id(id)?;
+                                    let (vn, vd) = app.fullscreen_view.notice_label();
+                                    app.dialog = DialogMode::ViewNotice {
                                         dismiss_at: Instant::now() + Duration::from_secs(VIEW_NOTICE_SECS),
                                         view_name: vn, view_desc: vd,
                                     };
                                 }
                                 KeyCode::Char('h') | KeyCode::Enter => {
-                                    if !tui.in_alt_screen() {
-                                        let sn = match sorting.mode() { SortMode::None => "n/a", _ => "name" };
-                                        let vn = fullscreen_view.notice_label().0;
+                                    if !app.tui.in_alt_screen() {
+                                        let sn = match app.sorting.mode() { SortMode::None => "n/a", _ => "name" };
+                                        let vn = app.fullscreen_view.notice_label().0;
                                         let ideal_h = help_dialog_ideal_height(vn, sn);
                                         let term_h  = term_size().1;
-                                        tui.ensure_dialog_space(ideal_h.min(term_h))?;
+                                        app.tui.ensure_dialog_space(ideal_h.min(term_h))?;
                                     }
-                                    dialog = DialogMode::Help { page: 0, scroll: 0, dismiss_at: std::time::Instant::now() + Duration::from_secs(HELP_DISMISS_SECS), logo: LogoAnim::new(), cursor: 0, sub_menu: None, collapsed: [false; 3] };
+                                    app.dialog = DialogMode::Help { page: 0, scroll: 0, dismiss_at: std::time::Instant::now() + Duration::from_secs(HELP_DISMISS_SECS), logo: LogoAnim::new(), cursor: 0, sub_menu: None, collapsed: [false; 3] };
                                 }
                                 KeyCode::Char('e') => {
-                                    tui.ensure_dialog_space(term_size().1)?;
-                                    dialog = DialogMode::Explain { scroll: 0 };
+                                    app.tui.ensure_dialog_space(term_size().1)?;
+                                    app.dialog = DialogMode::Explain { scroll: 0 };
                                 }
                                 // Undocumented: about screen (logo, build version, effective command line).
                                 KeyCode::Char('A') => {
                                     let rt = crate::session::RuntimeSettings {
-                                        view: view_cli_name(fullscreen_view),
-                                        sort: sorting.mode().as_str(),
-                                        keys: show_col_keys,
+                                        view: view_cli_name(app.fullscreen_view),
+                                        sort: app.sorting.mode().as_str(),
+                                        keys: app.show_col_keys,
                                     };
-                                    let command = crate::session::effective_command(&args, &rt);
-                                    if !tui.in_alt_screen() {
+                                    let command = crate::session::effective_command(&app.args, &rt);
+                                    if !app.tui.in_alt_screen() {
                                         let (term_w, term_h) = term_size();
-                                        let need = about_dialog_height(&command, &args.input_files, term_w, args.ascii, &args.theme) + LogoAnim::HEIGHT + 1;
-                                        tui.ensure_dialog_space(need.min(term_h))?;
+                                        let need = about_dialog_height(&command, &app.args.input_files, term_w, app.args.ascii, &app.args.theme) + LogoAnim::HEIGHT + 1;
+                                        app.tui.ensure_dialog_space(need.min(term_h))?;
                                     }
-                                    dialog = DialogMode::About { logo: LogoAnim::new(), command };
+                                    app.dialog = DialogMode::About { logo: LogoAnim::new(), command };
                                 }
 
-                                KeyCode::Char('s') if states.len() > 1 => {
-                                    let cursor = sort_idx(sorting.mode());
-                                    tui.ensure_dialog_space((HELP_SORTS.len() as u16) + 5)?;
-                                    dialog = DialogMode::SortPicker { cursor };
+                                KeyCode::Char('s') if app.states.len() > 1 => {
+                                    let cursor = sort_idx(app.sorting.mode());
+                                    app.tui.ensure_dialog_space((HELP_SORTS.len() as u16) + 5)?;
+                                    app.dialog = DialogMode::SortPicker { cursor };
                                 }
-                                KeyCode::Char('S') if states.len() > 1 => {
+                                KeyCode::Char('S') if app.states.len() > 1 => {
                                     let n = HELP_SORTS.len();
-                                    let idx = (sort_idx(sorting.mode()) + 1) % n;
-                                    sorting.set_mode(sort_mode_at_idx(idx), Instant::now());
-                                    dialog = DialogMode::SortNotice {
+                                    let idx = (sort_idx(app.sorting.mode()) + 1) % n;
+                                    app.sorting.set_mode(sort_mode_at_idx(idx), Instant::now());
+                                    app.dialog = DialogMode::SortNotice {
                                         dismiss_at: Instant::now() + Duration::from_secs(SORT_NOTICE_SECS),
-                                        sort_mode: sorting.mode().clone(),
+                                        sort_mode: app.sorting.mode().clone(),
                                     };
                                 }
                                 KeyCode::Char('t') => {
-                                    let cursor = HELP_THEMES.iter().position(|&n| n == args.theme.name).unwrap_or(0);
-                                    tui.ensure_dialog_space((HELP_THEMES.len() as u16) + 5)?;
-                                    dialog = DialogMode::ThemePicker { cursor };
+                                    let cursor = HELP_THEMES.iter().position(|&n| n == app.args.theme.name).unwrap_or(0);
+                                    app.tui.ensure_dialog_space((HELP_THEMES.len() as u16) + 5)?;
+                                    app.dialog = DialogMode::ThemePicker { cursor };
                                 }
                                 // Shift-T is handled globally above (before dialog routing).
-                                KeyCode::Char('y') if crate::ui::dialogs::view_uses_scale(view_cli_name(fullscreen_view)) => {
+                                KeyCode::Char('y') if crate::ui::dialogs::view_uses_scale(view_cli_name(app.fullscreen_view)) => {
                                     open_scale_picker!();
                                 }
-                                KeyCode::Char('x') if crate::ui::dialogs::view_uses_span(view_cli_name(fullscreen_view)) => {
+                                KeyCode::Char('x') if crate::ui::dialogs::view_uses_span(view_cli_name(app.fullscreen_view)) => {
                                     open_span_picker!();
                                 }
-                                KeyCode::Char('a') if saver.as_ref().is_some_and(|s| s.metric().is_some() || matches!(s, Screensaver::Scatter(_))) => {
-                                    if let Some(metric) = saver.as_ref().and_then(Screensaver::metric) {
+                                KeyCode::Char('a') if app.saver.as_ref().is_some_and(|s| s.metric().is_some() || matches!(s, Screensaver::Scatter(_))) => {
+                                    if let Some(metric) = app.saver.as_ref().and_then(Screensaver::metric) {
                                         let cursor = AxisMetric::ALL.iter().position(|&m| m == metric).unwrap_or(0);
-                                        tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 6)?;
-                                        dialog = DialogMode::MetricPicker { cursor };
-                                    } else if let Some(Screensaver::Scatter(sc)) = saver.as_ref() {
+                                        app.tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 6)?;
+                                        app.dialog = DialogMode::MetricPicker { cursor };
+                                    } else if let Some(Screensaver::Scatter(sc)) = app.saver.as_ref() {
                                         let cursor = AxisMetric::ALL.iter().position(|&m| m == sc.x_axis).unwrap_or(0);
-                                        tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 9)?;
-                                        dialog = DialogMode::AxisPicker { cursor, field: AxisField::X };
+                                        app.tui.ensure_dialog_space((AxisMetric::ALL.len() as u16) + 9)?;
+                                        app.dialog = DialogMode::AxisPicker { cursor, field: AxisField::X };
                                     }
                                 }
-                                KeyCode::Char('i') if tui.in_alt_screen() || saver.is_some() => {
-                                    show_headers = !show_headers;
+                                KeyCode::Char('i') if app.tui.in_alt_screen() || app.saver.is_some() => {
+                                    app.show_headers = !app.show_headers;
                                 }
                                 KeyCode::Char('c') => {
-                                    tui.ensure_dialog_space(crate::ui::dialogs::STAT_TOGGLE_DIALOG_H + if args.single { 2 } else { 0 })?;
-                                    dialog = DialogMode::StatColumnToggle {
+                                    app.tui.ensure_dialog_space(crate::ui::dialogs::STAT_TOGGLE_DIALOG_H + if app.args.single { 2 } else { 0 })?;
+                                    app.dialog = DialogMode::StatColumnToggle {
                                         cursor: 0,
-                                        identity: identity_column_states(&args, &states, &mode_labels, &targets),
+                                        identity: identity_column_states(&app.args, &app.states, &app.mode_labels, &app.targets),
                                     };
                                 }
-                                KeyCode::Up | KeyCode::Down if crate::ui::dialogs::view_steps_scale(view_cli_name(fullscreen_view)) => {
-                                    let drawn = current_scale!(&states);
-                                    let (changed, notice) = crate::ui::dialogs::step_scale(&mut args, drawn, code == KeyCode::Up);
-                                    if changed { scale.user_changed(); }
-                                    dialog = DialogMode::AxisNotice {
+                                KeyCode::Up | KeyCode::Down if crate::ui::dialogs::view_steps_scale(view_cli_name(app.fullscreen_view)) => {
+                                    let drawn = app.current_scale(&app.states);
+                                    let (changed, notice) = crate::ui::dialogs::step_scale(&mut app.args, drawn, code == KeyCode::Up);
+                                    if changed { app.scale.user_changed(); }
+                                    app.dialog = DialogMode::AxisNotice {
                                         dismiss_at: Instant::now() + Duration::from_secs(AXIS_NOTICE_SECS),
                                         notice,
                                     };
                                 }
-                                KeyCode::Left | KeyCode::Right if crate::ui::dialogs::view_uses_span(view_cli_name(fullscreen_view)) => {
+                                KeyCode::Left | KeyCode::Right if crate::ui::dialogs::view_uses_span(view_cli_name(app.fullscreen_view)) => {
                                     // Older samples are on the left, so Left reaches further back.
                                     let notice = crate::ui::dialogs::step_span(
-                                        &mut args, view_cli_name(fullscreen_view), term_size().0, code == KeyCode::Left,
+                                        &mut app.args, view_cli_name(app.fullscreen_view), term_size().0, code == KeyCode::Left,
                                     );
                                     // Only ever grows here, like the 'x' dialog.
-                                    graph_max_entries = graph_max_entries.max(args.graph_history_cap());
-                                    dialog = DialogMode::AxisNotice {
+                                    app.graph_max_entries = app.graph_max_entries.max(app.args.graph_history_cap());
+                                    app.dialog = DialogMode::AxisNotice {
                                         dismiss_at: Instant::now() + Duration::from_secs(AXIS_NOTICE_SECS),
                                         notice,
                                     };
                                 }
-                                KeyCode::Up | KeyCode::Down if fullscreen_view == FullscreenView::Single && target_count == 1 => {
-                                    let disp: &[TargetState] = if frozen { &states_snapshot[..] } else { &states[..] };
-                                    let disp_col_widths = compute_col_widths(disp, args.is_window(), &args.extra_stats, &args.hidden_base_stats, args.ipv6, &args.column_vis, args.interval);
+                                KeyCode::Up | KeyCode::Down if app.fullscreen_view == FullscreenView::Single && app.target_count == 1 => {
+                                    let disp: &[TargetState] = if app.frozen { &app.states_snapshot[..] } else { &app.states[..] };
+                                    let disp_col_widths = compute_col_widths(disp, app.args.is_window(), &app.args.extra_stats, &app.args.hidden_base_stats, app.args.ipv6, &app.args.column_vis, app.args.interval);
                                     let (term_w, term_h) = term_size();
                                     let full_area = ratatui::layout::Rect { x: 0, y: 0, width: term_w, height: term_h };
-                                    let max_rows = (single_history_avail(full_area, disp, &args, &disp_col_widths) as u16).max(1);
-                                    args.history_rows = if code == KeyCode::Up {
-                                        (args.history_rows + 1).min(max_rows)
+                                    let max_rows = (single_history_avail(full_area, disp, &app.args, &disp_col_widths) as u16).max(1);
+                                    app.args.history_rows = if code == KeyCode::Up {
+                                        (app.args.history_rows + 1).min(max_rows)
                                     } else {
-                                        args.history_rows.saturating_sub(1)
+                                        app.args.history_rows.saturating_sub(1)
                                     };
                                     // The inline viewport must be resized to make room for
                                     // (or reclaim) the scrolling history rows.
-                                    if args.single {
-                                        tui.resize_inline(inline_height(target_count, show_col_keys, args.history_rows))?;
+                                    if app.args.single {
+                                        app.tui.resize_inline(inline_height(app.target_count, app.show_col_keys, app.args.history_rows))?;
                                     }
                                 }
                                 KeyCode::Char('k') => {
-                                    show_col_keys = !show_col_keys;
+                                    app.show_col_keys = !app.show_col_keys;
                                     // In list/single mode the inline viewport must be resized to make room
                                     // for (or reclaim) the 2-row col-key header.
-                                    if args.list || args.single {
-                                        tui.resize_inline(inline_height(target_count, show_col_keys, 0))?;
+                                    if app.args.list || app.args.single {
+                                        app.tui.resize_inline(inline_height(app.target_count, app.show_col_keys, 0))?;
                                     }
                                 }
                                 KeyCode::Char('w') => { open_window_picker!(); }
-                                KeyCode::Char('r') if !args.no_dns_refresh => {
-                                    dns.refresh(true, &targets, &mut states);
+                                KeyCode::Char('r') if !app.args.no_dns_refresh => {
+                                    app.dns.refresh(true, &app.targets, &mut app.states);
                                 }
                                 KeyCode::Char('d') => {
-                                    let view_cli = match fullscreen_view {
+                                    let view_cli = match app.fullscreen_view {
                                         FullscreenView::List    => Some("list"),
                                         FullscreenView::Single  => Some("single"),
                                         FullscreenView::Graph   => Some("graph"),
@@ -1758,26 +1431,26 @@ pub async fn run(
                                         FullscreenView::Scatter => Some("scatter"),
                                         FullscreenView::Pong    => Some("pong"),
                                     };
-                                    let sort_cli: &'static str = sorting.mode().as_str();
-                                    tui.ensure_dialog_space(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H)?;
-                                    dialog = make_save_defaults_dialog(view_cli, args.theme.name, sort_cli, show_col_keys, args.window, args.max_range, args.span, &args.extra_stats);
+                                    let sort_cli: &'static str = app.sorting.mode().as_str();
+                                    app.tui.ensure_dialog_space(crate::ui::dialogs::SAVE_DEFAULTS_DIALOG_H)?;
+                                    app.dialog = make_save_defaults_dialog(view_cli, app.args.theme.name, sort_cli, app.show_col_keys, app.args.window, app.args.max_range, app.args.span, &app.args.extra_stats);
                                 }
                                 KeyCode::Char('l') => {
-                                    if output_file.is_some() {
-                                        crate::logfile::write(&format!("output: {} logging stopped", output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
-                                        output_file = None;
+                                    if app.output_file.is_some() {
+                                        crate::logfile::write(&format!("output: {} logging stopped", app.output_file.as_ref().map(|f| f.format_name()).unwrap_or("")));
+                                        app.output_file = None;
                                     } else {
-                                        tui.ensure_dialog_space(DIALOG_ROWS)?;
-                                        dialog = DialogMode::FilenameInput {
+                                        app.tui.ensure_dialog_space(DIALOG_ROWS)?;
+                                        app.dialog = DialogMode::FilenameInput {
                                             format: OutputFormat::Csv,
                                             input: String::new(),
                                         };
                                     }
                                 }
-                                KeyCode::Char('0') if !states.is_empty() => { enter_view_id!(10); }
-                                KeyCode::Char(ch @ '1'..='9') if !states.is_empty() => {
+                                KeyCode::Char('0') if !app.states.is_empty() => { app.enter_view_id(10)?; }
+                                KeyCode::Char(ch @ '1'..='9') if !app.states.is_empty() => {
                                     let display_c = (ch as u8 - b'1') as usize;
-                                    enter_view_id!(VIEW_DISPLAY_ORDER.get(display_c).copied().unwrap_or(0));
+                                    app.enter_view_id(VIEW_DISPLAY_ORDER.get(display_c).copied().unwrap_or(0))?;
                                 }
                                 _ => {}
                             }
@@ -1806,32 +1479,32 @@ pub async fn run(
                 let Some(msg) = msg else { break };
 
                 // Ignore results from tasks whose target has been deleted
-                let Some(slot) = probes.slot_for(msg.task_id) else { continue };
+                let Some(slot) = app.probes.slot_for(msg.task_id) else { continue };
 
                 let was_drop    = msg.outcome.is_err();
-                if !was_drop { session_packets_received += 1; }
-                session_bytes_sent     += msg.bytes_sent;
-                session_bytes_received += msg.bytes_received;
-                states[slot].warn_rtt = args.warn_rtt; // for the `slow` status grade
-                states[slot].record_result(msg.seq, msg.outcome, args.window, msg.dup);
-                if was_drop && args.alert { print!("\x07"); }
+                if !was_drop { app.stats.packets_received += 1; }
+                app.stats.bytes_sent     += msg.bytes_sent;
+                app.stats.bytes_received += msg.bytes_received;
+                app.states[slot].warn_rtt = app.args.warn_rtt; // for the `slow` status grade
+                app.states[slot].record_result(msg.seq, msg.outcome, app.args.window, msg.dup);
+                if was_drop && app.args.alert { print!("\x07"); }
 
-                if let Some(ref mut f) = output_file {
+                if let Some(ref mut f) = app.output_file {
                     f.write_row(
-                        &states[slot],
-                        targets[slot].hostname.as_deref(),
-                        targets[slot].port,
-                        &targets[slot].mode,
+                        &app.states[slot],
+                        app.targets[slot].hostname.as_deref(),
+                        app.targets[slot].port,
+                        &app.targets[slot].mode,
                         msg.seq,
                         msg.dup,
                         msg.outcome,
                     );
                 }
 
-                if let (false, Ok(rtt_ms), Some(thresh)) = (was_drop, msg.outcome, args.warn_rtt) {
+                if let (false, Ok(rtt_ms), Some(thresh)) = (was_drop, msg.outcome, app.args.warn_rtt) {
                     if rtt_ms >= thresh {
                         print!("\x07");
-                        states[slot].threshold_flash = 6;
+                        app.states[slot].threshold_flash = 6;
                     }
                 }
 
@@ -1847,25 +1520,25 @@ pub async fn run(
                         InitResolveResult::Err { slots, msg } => {
                             crate::logfile::write(&format!("dns: {}", msg));
                             for slot in &slots {
-                                states[*slot].resolving = false;
-                                states[*slot].resolve_error = Some(msg.clone());
-                                dns.set_never_resolved(*slot, true);
+                                app.states[*slot].resolving = false;
+                                app.states[*slot].resolve_error = Some(msg.clone());
+                                app.dns.set_never_resolved(*slot, true);
                             }
                             if count_reached!() { break; }
                         }
                         InitResolveResult::Ok { slots, ip, hostname, label } => {
                             // Apply the shared DNS result to every slot that requested it.
                             for &slot in &slots {
-                                states[slot].resolving = false;
-                                if !states[slot].custom_label {
-                                    states[slot].label = label.clone();
+                                app.states[slot].resolving = false;
+                                if !app.states[slot].custom_label {
+                                    app.states[slot].label = label.clone();
                                 }
-                                states[slot].current_ip = Some(ip);
-                                *targets[slot].ip.lock().unwrap() = ip;
-                                targets[slot].hostname = hostname.clone();
+                                app.states[slot].current_ip = Some(ip);
+                                *app.targets[slot].ip.lock().unwrap() = ip;
+                                app.targets[slot].hostname = hostname.clone();
 
                                 // Spawn probe task for this now-resolved slot.
-                                probes.start_staggered(slot, &targets[slot]);
+                                app.probes.start_staggered(slot, &app.targets[slot]);
                             }
                         }
                     }
@@ -1874,47 +1547,47 @@ pub async fn run(
 
             // DNS re-resolution tick (per-target check every second)
             _ = resolve_check.tick() => {
-                dns.refresh(false, &targets, &mut states);
+                app.dns.refresh(false, &app.targets, &mut app.states);
             }
 
             // DNS re-resolution result
             res = resolve_rx.recv() => {
                 if let Some(r) = res {
-                    session_re_resolves += 1;
+                    app.stats.re_resolves += 1;
                     for &i in &r.indices {
-                        states[i].resolving = false;
+                        app.states[i].resolving = false;
                         if let Some(new_ip) = r.new_ip {
-                            let old_ip = states[i].current_ip;
+                            let old_ip = app.states[i].current_ip;
                             if old_ip != Some(new_ip) {
-                                states[i].prev_ip        = old_ip;
-                                *targets[i].ip.lock().unwrap() = new_ip;
-                                states[i].current_ip     = Some(new_ip);
-                                if !states[i].custom_label {
-                                    states[i].label = r.new_label.clone();
+                                app.states[i].prev_ip        = old_ip;
+                                *app.targets[i].ip.lock().unwrap() = new_ip;
+                                app.states[i].current_ip     = Some(new_ip);
+                                if !app.states[i].custom_label {
+                                    app.states[i].label = r.new_label.clone();
                                 }
-                                states[i].last_scale     = 0.0;
-                                states[i].trail          = VecDeque::new();
-                                states[i].bar_ema        = 0.0;
-                                states[i].resolve_notice = 8;
+                                app.states[i].last_scale     = 0.0;
+                                app.states[i].trail          = VecDeque::new();
+                                app.states[i].bar_ema        = 0.0;
+                                app.states[i].resolve_notice = 8;
                                 if let Some(old_ip) = old_ip {
-                                    states[i].ip_changes += 1;
-                                    states[i].ip_changed_at = Some(crate::time::Instant::now());
-                                    if let Some(ref host) = targets[i].hostname {
+                                    app.states[i].ip_changes += 1;
+                                    app.states[i].ip_changed_at = Some(crate::time::Instant::now());
+                                    if let Some(ref host) = app.targets[i].hostname {
                                         crate::logfile::write(&format!(
                                             "dns: '{}' changed from {} to {}", host, old_ip, new_ip
                                         ));
                                     }
                                 } else {
                                     // First successful resolution after an initial failure -
-                                    dns.set_never_resolved(i, false);
+                                    app.dns.set_never_resolved(i, false);
                                     // no probe task was ever spawned for this slot, so start one now.
-                                    probes.start(i, &targets[i], Duration::ZERO);
+                                    app.probes.start(i, &app.targets[i], Duration::ZERO);
                                 }
                             }
                         } else {
                             // Re-resolution failed - restore the error so the UI shows it.
-                            if let Some(ref host) = targets[i].hostname {
-                                states[i].resolve_error = Some(format!("cannot resolve '{}'", host));
+                            if let Some(ref host) = app.targets[i].hostname {
+                                app.states[i].resolve_error = Some(format!("cannot resolve '{}'", host));
                                 crate::logfile::write(&format!("dns: re-resolve failed for '{}'", host));
                             }
                         }
@@ -1923,72 +1596,69 @@ pub async fn run(
             }
 
             // Graph history tick - independent of probe rate
-            _ = graph_ticker.tick(), if !frozen => {
-                for s in states.iter_mut().filter(|s| !s.waiting) {
-                    s.flush_to_graph(graph_max_entries);
+            _ = graph_ticker.tick(), if !app.frozen => {
+                for s in app.states.iter_mut().filter(|s| !s.waiting) {
+                    s.flush_to_graph(app.graph_max_entries);
                 }
             }
 
             // Periodic stats log (every 60 seconds)
             _ = stats_ticker.tick() => {
-                crate::logfile::write(&format!(
-                    "stats: probes_sent={} packets_received={} bytes_sent={} bytes_received={} re_resolves={} ui_updates={}",
-                    session_probes_sent, session_packets_received, session_bytes_sent, session_bytes_received, session_re_resolves, session_ui_updates,
-                ));
+                app.stats.log("stats");
             }
 
             // Periodic session snapshot (also fires on exit, below the loop)
-            _ = session_ticker.tick(), if session_ctx.enabled => {
-                let _ = save_session!();
+            _ = session_ticker.tick(), if app.session_ctx.enabled => {
+                let _ = app.save_session();
             }
 
             // Periodic --summary-json snapshot (also fires at startup and exit)
-            _ = summary_json_ticker.tick(), if args.summary_json.is_some() => {
-                save_summary_json!();
+            _ = summary_json_ticker.tick(), if app.args.summary_json.is_some() => {
+                app.save_summary_json();
             }
 
             // UI tick
             _ = ui_ticker.tick() => {
-                tick_count += 1;
+                app.tick_count += 1;
                 // Advance fullscreen logo Waiting phase (1 Hz is enough resolution)
-                fullscreen_logo.tick();
+                app.fullscreen_logo.tick();
                 // Auto-dismiss toast dialogs regardless of frozen state
-                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::AxisNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut dialog {
+                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::AxisNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut app.dialog {
                     if std::time::Instant::now() >= *dismiss_at {
-                        dialog = DialogMode::None;
+                        app.dialog = DialogMode::None;
                     }
                 }
 
-                if frozen { continue; }
+                if app.frozen { continue; }
                 // Auto-dismiss timed warning
-                if let DialogMode::Warning { dismiss_at, .. } = &dialog {
+                if let DialogMode::Warning { dismiss_at, .. } = &app.dialog {
                     if std::time::Instant::now() >= *dismiss_at {
-                        dialog = DialogMode::None;
+                        app.dialog = DialogMode::None;
                     }
                 }
                 // Auto-dismiss help after countdown
-                if let DialogMode::Help { dismiss_at, logo, .. } = &mut dialog {
+                if let DialogMode::Help { dismiss_at, logo, .. } = &mut app.dialog {
                     if std::time::Instant::now() >= *dismiss_at {
                         logo.start_draw_out();
                     }
                 }
-                sync_and_tick_scale_anim(&mut states);
+                sync_and_tick_scale_anim(&mut app.states);
 
                 // Age samples out of the stats window even when no results are
                 // arriving (a target that's down only produces a drop per timeout).
                 {
                     let now = Instant::now();
-                    for s in states.iter_mut() {
-                        s.expire_window_and_regrade(now, args.window);
+                    for s in app.states.iter_mut() {
+                        s.expire_window_and_regrade(now, app.args.window);
                     }
                 }
 
                 // Periodic sort pass (multi-target only; runs when due).
-                sorting.tick(&states, &targets, args.reverse_sort, args.is_window(), Instant::now());
+                app.sorting.tick(&app.states, &app.targets, app.args.reverse_sort, app.args.is_window(), Instant::now());
 
                 // Update EMA and trail
-                let shared_scale = current_scale!(&states);
-                for state in states.iter_mut() {
+                let shared_scale = app.current_scale(&app.states);
+                for state in app.states.iter_mut() {
                     if !state.waiting && !state.last_was_drop && state.last_rtt > 0.0 && shared_scale > 0.0 {
                         const EMA_ALPHA: f64 = 0.3;
                         state.bar_ema = if state.bar_ema <= 0.0 {
@@ -2005,49 +1675,49 @@ pub async fn run(
                 // Request a 1 Hz frame only when the fast cadence isn't running;
                 // while it is, the fast ticker owns frame pacing and an extra
                 // draw here would collide with its next frame.
-                if !fast_mode_active!() { needs_frame = true; }
+                if !app.fast_mode_active() { needs_frame = true; }
             }
 
             // Fast tick (~200 ms) - drives screensaver animation stepping, dialog
-            // countdowns, and the fast frame cadence while fast_mode_active! holds.
-            _ = fast_ticker.tick(), if fast_mode_active!() => {
+            // countdowns, and the fast frame cadence while fast_mode_active holds.
+            _ = fast_ticker.tick(), if app.fast_mode_active() => {
                 // Auto-dismiss toast dialogs regardless of frozen state
-                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::AxisNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut dialog {
+                if let DialogMode::FreezeNotice { dismiss_at, .. } | DialogMode::SortNotice { dismiss_at, .. } | DialogMode::ThemeNotice { dismiss_at, .. } | DialogMode::AxisNotice { dismiss_at, .. } | DialogMode::ViewNotice { dismiss_at, .. } = &mut app.dialog {
                     if std::time::Instant::now() >= *dismiss_at {
-                        dialog = DialogMode::None;
+                        app.dialog = DialogMode::None;
                     }
                 }
                 // Tick logo animation and close help when draw-out completes
-                if let DialogMode::Help { logo, .. } = &mut dialog {
+                if let DialogMode::Help { logo, .. } = &mut app.dialog {
                     logo.tick();
                     if logo.is_done() {
-                        dialog = DialogMode::None;
+                        app.dialog = DialogMode::None;
                     }
                 }
-                if let DialogMode::About { logo, .. } = &mut dialog {
+                if let DialogMode::About { logo, .. } = &mut app.dialog {
                     logo.tick();
                 }
                 // Tick the fullscreen ambient logo
-                fullscreen_logo.tick();
+                app.fullscreen_logo.tick();
                 // Expire the graph dissolve animation in every view, so the flag
                 // can't stay armed (and pin the fast cadence) in screensaver modes.
                 // The frame this tick requests (below) is what starts a scale
                 // change that was queued behind the animation that just ended.
-                if !frozen { scale::expire_graph_anims(&mut states, Instant::now()); }
+                if !app.frozen { scale::expire_graph_anims(&mut app.states, Instant::now()); }
 
                 // Advance whichever screensaver is active; rendering happens in
-                // draw_frame! below using the same animation-locked scale.
-                if !frozen {
-                    let shared_scale = current_scale!(&states);
-                    if let Some(sv) = saver.as_mut() {
+                // App::render below using the same animation-locked scale.
+                if !app.frozen {
+                    let shared_scale = app.current_scale(&app.states);
+                    if let Some(sv) = app.saver.as_mut() {
                         sv.step(&screensaver::StepCtx {
-                            states:        &states,
-                            args:          &args,
+                            states:        &app.states,
+                            args:          &app.args,
                             term:          term_size(),
-                            show_headers,
-                            show_col_keys,
+                            show_headers: app.show_headers,
+                            show_col_keys: app.show_col_keys,
                             shared_scale,
-                            sort_mode:     sorting.mode(),
+                            sort_mode:     app.sorting.mode(),
                         });
                     }
                 }
@@ -2060,7 +1730,7 @@ pub async fn run(
         // requested by whichever branch changed visible state.
         if needs_frame {
             needs_frame = false;
-            draw_frame!();
+            app.render()?;
         }
     }
 
@@ -2068,53 +1738,43 @@ pub async fn run(
     crate::signals::release();
 
     // Final session snapshot so the run is restartable up to the moment it ended.
-    let session_saved = save_session!();
+    let session_saved = app.save_session();
     // Final --summary-json snapshot with the run's last-known stats.
-    save_summary_json!();
+    app.save_summary_json();
 
-    probes.stop();
+    app.probes.stop();
 
     // SIGHUP: the terminal is usually gone - restore what we can, print nothing.
     if let Some(sig @ crate::signals::Signal::Hup) = exit_signal {
-        tui.close();
+        app.tui.close();
         crate::signals::restore_terminal();
         crate::logfile::write("vlat stopped (terminal hung up)");
         process::exit(sig.exit_code());
     }
     // Close any open dialog and do one final draw so the screen is clean, and so the
     // frame we are about to snapshot/preserve matches whatever the user was just looking at.
-    dialog = DialogMode::None;
+    app.dialog = DialogMode::None;
     // IMPORTANT (regression guard): use the exact same renderer as the live loop
-    // (`draw_frame!`) for this final frame.  This MUST dispatch to every view -
+    // (`App::render`) for this final frame.  This MUST dispatch to every view -
     // list, graph (single + multi), worm, radar, ekg, bars, pong - and honour the
     // `frozen` snapshot.  A previous version re-implemented the dispatch here by hand
     // and only handled list/graph, so Ctrl-C from any screensaver view snapshotted a
     // *list* frame instead of the view on screen ("Ctrl-C preserve view doesn't work
-    // in fullscreen views").  Routing through draw_frame! means new views are covered
+    // in fullscreen views").  Routing through App::render means new views are covered
     // automatically and can never regress this path again.
-    //
-    // draw_frame! also updates bookkeeping that nothing reads after this final
-    // frame - allow the dead stores.
-    #[allow(unused_assignments)]
-    {
-        capture_frame = true;
-        draw_frame!();
-    }
-    // The frame that was just drawn, snapshotted from inside draw_frame! via the
-    // CompletedFrame (NOT terminal.current_buffer_mut(), which ratatui has already reset).
-    let saved_buf = captured_buf;
+    let final_frame = app.render()?.buffer.clone();
     // A session that spent its whole life in the single-target view, never switching
     // to any other view, replaces the view with its summary rather than printing it
     // below. Single is always inline (never the alternate screen), so it has its own
     // exit branch below (which still honours keep_display) rather than threading
     // through the others. (Which summary prints - the three-line single-target one
     // or the table - is print_summary's call, by target count, in every view.)
-    let single_only_session = fullscreen_view == FullscreenView::Single && !used_other_view;
+    let single_only_session = app.fullscreen_view == FullscreenView::Single && !app.used_other_view;
     // The buffer's own area carries the viewport's absolute y-offset, which the
     // single-view-only exit path needs too (to anchor its one-line summary right
     // after the command invocation, not just when keep_display is set).
-    let inline_viewport_top = if !tui.in_alt_screen() && (keep_display || single_only_session) {
-        saved_buf.as_ref().map(|b| b.area.y).unwrap_or(0)
+    let inline_viewport_top = if !app.tui.in_alt_screen() && (keep_display || single_only_session) {
+        final_frame.area.y
     } else {
         0
     };
@@ -2123,12 +1783,12 @@ pub async fn run(
     // `ensure_dialog_space` the first time any dialog opens and is never shrunk back, so
     // `viewport_h` overstates the visible content height.  Using it to position the summary
     // left a block of blank lines between the list and the summary ("lots of linefeeds").
-    let inline_content_rows = if !tui.in_alt_screen() && keep_display {
-        saved_buf.as_ref().map(buffer_content_rows).unwrap_or(0)
+    let inline_content_rows = if !app.tui.in_alt_screen() && keep_display {
+        buffer_content_rows(&final_frame)
     } else {
         0
     };
-    tui.close();
+    app.tui.close();
     terminal::disable_raw_mode()?;
     // Clear the TUI content so the summary prints on a clean console.
     {
@@ -2153,7 +1813,7 @@ pub async fn run(
                 let rows = if inline_content_rows > 0 {
                     inline_content_rows
                 } else {
-                    tui.viewport_h()
+                    app.tui.viewport_h()
                 };
                 inline_viewport_top + rows
             } else {
@@ -2166,31 +1826,29 @@ pub async fn run(
             );
             // The summary (below) is the last thing printed before the shell prompt
             // returns, in place of the view.
-        } else if tui.in_alt_screen() {
+        } else if app.tui.in_alt_screen() {
             // Leave alternate screen - restores the main buffer and the cursor to
             // the position saved when EnterAlternateScreen was called.
             let _ = execute!(out, terminal::LeaveAlternateScreen);
             crate::signals::set_alt_screen(false);
             if keep_display {
-                if let Some(buf) = saved_buf {
-                    // Clear the restored main buffer and replay the last frame so the
-                    // graph is visible on the console, with the summary printed below.
-                    let _ = execute!(
-                        out,
-                        terminal::Clear(terminal::ClearType::All),
-                        cursor::MoveTo(0, 0)
-                    );
-                    out.flush().ok();
-                    dump_buffer_ansi(&buf);
-                }
-            } else if !args.fullscreen {
+                // Clear the restored main buffer and replay the last frame so the
+                // graph is visible on the console, with the summary printed below.
+                let _ = execute!(
+                    out,
+                    terminal::Clear(terminal::ClearType::All),
+                    cursor::MoveTo(0, 0)
+                );
+                out.flush().ok();
+                dump_buffer_ansi(&final_frame);
+            } else if !app.args.fullscreen {
                 // Startup screensaver or runtime inline→fullscreen: cursor is restored to
                 // the viewport top (or user's original cursor) - clear from there to end.
                 let _ = execute!(out, terminal::Clear(terminal::ClearType::FromCursorDown));
             }
             // Startup --fullscreen: LeaveAlternateScreen already restored the original
             // terminal content; just fall through and print the summary there.
-        } else if tui.viewport_h() > 0 {
+        } else if app.tui.viewport_h() > 0 {
             if keep_display {
                 // Leave the inline TUI visible; jump to the row just below the rendered
                 // content (not the full, possibly dialog-expanded viewport - see
@@ -2199,12 +1857,12 @@ pub async fn run(
                 let rows = if inline_content_rows > 0 {
                     inline_content_rows
                 } else {
-                    tui.viewport_h()
+                    app.tui.viewport_h()
                 };
                 let _ = execute!(out, cursor::MoveTo(0, inline_viewport_top + rows));
             } else {
                 // Inline mode: erase the viewport rows.
-                write!(out, "\x1b[{}A\x1b[J", tui.viewport_h()).ok();
+                write!(out, "\x1b[{}A\x1b[J", app.tui.viewport_h()).ok();
             }
         }
         out.flush().ok();
@@ -2215,12 +1873,13 @@ pub async fn run(
         if !single_only_session {
             println!();
         }
-        let exec_cmd_strs: Vec<String> = targets.iter().map(|t| (*t.exec_cmd).clone()).collect();
+        let exec_cmd_strs: Vec<String> =
+            app.targets.iter().map(|t| (*t.exec_cmd).clone()).collect();
         let elapsed_secs =
-            crate::session::epoch_ms().saturating_sub(session_ctx.started_at_ms) / 1000;
+            crate::session::epoch_ms().saturating_sub(app.session_ctx.started_at_ms) / 1000;
         // Only point to the saved session if the final save actually landed.
         let more_cmd = if session_saved {
-            session_ctx.summary_command()
+            app.session_ctx.summary_command()
         } else {
             None
         };
@@ -2229,21 +1888,18 @@ pub async fn run(
             more_cmd: more_cmd.as_deref(),
         };
         print_summary(
-            &states,
-            &mode_labels,
+            &app.states,
+            &app.mode_labels,
             &exec_cmd_strs,
-            &deleted_states,
-            &deleted_mode_labels,
+            &app.deleted_states,
+            &app.deleted_mode_labels,
             &[],
-            &args,
+            &app.args,
             elapsed_secs,
             &opts,
         );
     }
-    crate::logfile::write(&format!(
-        "stats (final): probes_sent={} packets_received={} bytes_sent={} bytes_received={} re_resolves={} ui_updates={}",
-        session_probes_sent, session_packets_received, session_bytes_sent, session_bytes_received, session_re_resolves, session_ui_updates,
-    ));
+    app.stats.log("stats (final)");
     crate::logfile::write("vlat stopped, cya on the flip side");
     process::exit(exit_signal.map_or(0, |s| s.exit_code()));
 }
@@ -2257,5 +1913,42 @@ fn sync_and_tick_scale_anim(states: &mut [TargetState]) {
         s.threshold_flash = s.threshold_flash.saturating_sub(1);
         s.drop_flash = s.drop_flash.saturating_sub(1);
         s.resolve_notice = s.resolve_notice.saturating_sub(1);
+    }
+}
+
+#[cfg(test)]
+impl App {
+    /// An app that isn't attached to a terminal (so it can't draw or switch
+    /// views), with `n` targets that have each replied in 10 ms.
+    fn for_test(flags: &[&str], n: usize) -> Self {
+        let argv = ["vlat", "192.0.2.1"].iter().chain(flags);
+        let args = <Args as clap::Parser>::parse_from(argv);
+        let mut slots = Slots::default();
+        for _ in 0..n {
+            let mut state = TargetState::new("t".to_string());
+            state.current_ip = Some("192.0.2.1".parse().unwrap());
+            for seq in 0..5 {
+                state.record_sent(seq);
+                state.record_result(seq, Ok(10.0), args.window, false);
+            }
+            slots.targets.push(probes::tests::target(None, 0));
+            slots.mode_labels.push("tcp".to_string());
+            slots.states.push(state);
+        }
+        let startup = Startup {
+            target_count: n,
+            slots,
+            probes: probes::tests::manager(0).0,
+            dns: DnsRefresher::new(n, None, Instant::now()).0,
+            output_file: None,
+            warn_elevated_exec: false,
+        };
+        Self::new(
+            args,
+            SessionCtx::new(false, None),
+            startup,
+            None,
+            Tui::detached(),
+        )
     }
 }
