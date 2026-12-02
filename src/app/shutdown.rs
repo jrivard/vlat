@@ -90,6 +90,7 @@ impl App {
         // view and the frozen display.  A separate version here once handled
         // only list and graph, so Ctrl-C in any other view kept a *list* frame.
         self.dialog = DialogMode::None;
+        self.tui.finish_resize()?;
         let final_frame = self.render()?.buffer.clone();
         let cleanup = self.cleanup(&final_frame);
 

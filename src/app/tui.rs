@@ -18,12 +18,14 @@
 //!
 //! A viewport can't be resized in place, so every change replaces the ratatui
 //! `Terminal`.  The order matters: the old one must be dropped first (dropping
-//! it writes a show-cursor escape), then the cursor moved and the old content
-//! erased, and only then the new one opened, because an inline viewport anchors
-//! itself at wherever the cursor is.  `terminal` is an `Option` so the old one
+//! it writes a show-cursor escape), then the old content erased, and only then
+//! the new one opened, because an inline viewport anchors itself at wherever
+//! the cursor is.  Between draws, the cursor is kept at the start of the inline
+//! view's top row (see `park_cursor`).  `terminal` is an `Option` so the old one
 //! can be dropped at the right moment; assigning over it would drop it last.
 
-use std::io::{self, Stdout, Write};
+use std::io::{self, Stdout};
+use std::time::{Duration, Instant};
 
 use crossterm::{
     cursor, execute,
@@ -61,21 +63,23 @@ pub fn inline_height(n_targets: usize, col_keys: bool, history_rows: u16) -> u16
     n_targets as u16 + if col_keys { 2 } else { 0 } + history
 }
 
-/// How many rows above the cursor the old inline content can take up once the
-/// terminal has re-wrapped it from `old_w` to `new_w` columns.
-fn wrapped_rows(viewport_h: u16, old_w: u16, new_w: u16, cursor_row: u16) -> u16 {
-    let wrap_factor = u32::from(old_w.max(1)).div_ceil(u32::from(new_w.max(1)));
-    (u32::from(viewport_h) * wrap_factor).min(u32::from(cursor_row)) as u16
-}
+/// How long the terminal size must stay the same before an inline view is
+/// redrawn after a resize.  tmux passes resizes on at most every 250 ms, but
+/// rewraps its screen straight away: anything drawn in between goes in the
+/// wrong place.
+const RESIZE_SETTLE: Duration = Duration::from_millis(300);
 
-/// Move up `rows` and erase from there to the end of the screen.
-fn erase_rows_above(rows: u16) -> io::Result<()> {
-    if rows > 0 {
-        let mut out = io::stdout();
-        write!(out, "\x1b[{rows}A\x1b[J")?;
-        out.flush()?;
-    }
-    Ok(())
+/// Put the hidden cursor at the start of an inline view's top row, `top`.
+/// Everything that opens or draws an inline view does this, so that's always
+/// where the cursor is.
+///
+/// Terminals that rewrap lines on a resize move the cursor along with the
+/// text, so it still marks where the view starts afterwards, however far its
+/// lines have wrapped (see `Tui::finish_resize`).  This writes to stdout
+/// directly, so ratatui's record of the cursor position goes stale; only its
+/// own resize uses that, which `Tui::finish_resize` keeps from running.
+fn park_cursor(top: u16) -> io::Result<()> {
+    execute!(io::stdout(), cursor::MoveTo(0, top))
 }
 
 pub struct Tui {
@@ -86,8 +90,10 @@ pub struct Tui {
     /// Minimum inline height while a dialog is open.
     min_dialog_h: u16,
     in_alt_screen: bool,
-    /// Width at the last resize, to work out how far old content wrapped.
-    last_w: u16,
+    /// The terminal size when last checked.
+    size: (u16, u16),
+    /// When the last resize not yet dealt with was noticed.
+    resized_at: Option<Instant>,
 }
 
 impl Tui {
@@ -101,7 +107,8 @@ impl Tui {
             viewport_h,
             min_dialog_h,
             in_alt_screen: false,
-            last_w: term_size().0,
+            size: term_size(),
+            resized_at: None,
         };
         if alt_screen {
             tui.open_alt_screen()?;
@@ -119,8 +126,72 @@ impl Tui {
         self.viewport_h
     }
 
+    /// Record that the terminal was resized.  The size alone doesn't show
+    /// this: it may have been changed and changed back.
+    pub fn note_resize(&mut self) {
+        self.resized_at = Some(Instant::now());
+    }
+
+    /// Whether a resize hasn't been dealt with yet.
+    pub fn resize_pending(&self) -> bool {
+        self.resized_at.is_some()
+    }
+
+    /// Like `resize_pending`, but first checks the size, as a resize can come
+    /// before its event.
+    pub fn check_resize(&mut self) -> bool {
+        let size = term_size();
+        if size != self.size {
+            self.size = size;
+            self.note_resize();
+        }
+        self.resize_pending()
+    }
+
+    /// Whether a pending resize can be dealt with.  An inline view waits until
+    /// the size has stopped changing, e.g. while a window edge is dragged:
+    /// redrawing moves the cursor, so a resize that comes in the middle of a
+    /// redraw leaves the old view's rewrapped lines behind.
+    pub fn resize_settled(&mut self) -> bool {
+        self.check_resize();
+        self.in_alt_screen
+            || self
+                .resized_at
+                .is_some_and(|t| t.elapsed() >= RESIZE_SETTLE)
+    }
+
+    /// Deal with a pending resize.  Until then, nothing must be drawn: ratatui
+    /// would deal with it itself, and its inline resize clears the whole
+    /// screen when the terminal gets narrower.
+    pub fn finish_resize(&mut self) -> io::Result<()> {
+        if !self.check_resize() {
+            return Ok(());
+        }
+        self.resized_at = None;
+        if self.in_alt_screen {
+            let _ = self.clear();
+            return Ok(());
+        }
+        // Clear from the parked cursor: everything the view's lines wrapped
+        // into is below it.  Never count rows up from the cursor instead: how
+        // far the lines wrapped depends on the terminal.
+        self.show_inline(self.viewport_h)
+    }
+
+    /// Draw a frame.  Any resize must have been dealt with (see
+    /// `finish_resize`).  An inline view then parks the cursor at its
+    /// top-left corner (see `park_cursor`).
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> io::Result<CompletedFrame<'_>> {
-        self.terminal().draw(render)
+        let in_alt_screen = self.in_alt_screen;
+        let frame = self
+            .terminal
+            .as_mut()
+            .expect("terminal is open")
+            .draw(render)?;
+        if !in_alt_screen {
+            park_cursor(frame.buffer.area.y)?;
+        }
+        Ok(frame)
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
@@ -129,10 +200,8 @@ impl Tui {
 
     /// Switch to a fullscreen viewport on the alternate screen.
     pub fn enter_alt_screen(&mut self) -> io::Result<()> {
-        // Entering saves the cursor position; leaving restores it, so put it
-        // at the top of the inline view for `show_inline` to clear from.
-        let top = self.viewport_top();
-        let _ = execute!(io::stdout(), cursor::MoveTo(0, top));
+        // Entering saves the cursor position and leaving restores it, so
+        // `show_inline` clears from the inline view's top row.
         self.close();
         self.open_alt_screen()
     }
@@ -140,26 +209,16 @@ impl Tui {
     /// Switch to an inline viewport of `height` rows, leaving the alternate
     /// screen if it's active.
     pub fn show_inline(&mut self, height: u16) -> io::Result<()> {
-        let was_alt = self.in_alt_screen;
-        // Both of these need the old terminal, so they come before dropping it.
-        let top = self.viewport_top();
-        if was_alt {
+        if self.in_alt_screen {
+            // This needs the old terminal, so it comes before dropping it.
             let _ = execute!(io::stdout(), LeaveAlternateScreen);
             self.set_alt_screen(false);
         }
         self.viewport_h = height;
         self.close();
-        if was_alt {
-            // Leaving restored the cursor to where it was on entry (the inline
-            // view's top row) - clear from there down.
-            let _ = execute!(io::stdout(), Clear(ClearType::FromCursorDown));
-        } else {
-            let _ = execute!(
-                io::stdout(),
-                cursor::MoveTo(0, top),
-                Clear(ClearType::FromCursorDown)
-            );
-        }
+        // The cursor is at the start of the old inline view's top row: it was
+        // parked there, or leaving the alternate screen restored it there.
+        let _ = execute!(io::stdout(), Clear(ClearType::FromCursorDown));
         self.open(Viewport::Inline(height))?;
         self.clear()
     }
@@ -183,29 +242,6 @@ impl Tui {
         self.show_inline(needed)
     }
 
-    /// Clean up after the terminal was resized to `new_w` columns.  The caller
-    /// must redraw.
-    pub fn handle_resize(&mut self, new_w: u16) -> io::Result<()> {
-        if self.in_alt_screen {
-            let _ = self.clear();
-        } else {
-            // When the terminal gets narrower, the old inline lines wrap,
-            // leaving orphaned duplicates above ratatui's next draw position.
-            // Erase every row they could have wrapped into, then start fresh.
-            let (_, cursor_row) = cursor::position().unwrap_or((0, self.viewport_h));
-            erase_rows_above(wrapped_rows(
-                self.viewport_h,
-                self.last_w,
-                new_w,
-                cursor_row,
-            ))?;
-            self.close();
-            self.open(Viewport::Inline(self.viewport_h))?;
-        }
-        self.last_w = new_w;
-        Ok(())
-    }
-
     /// Drop the ratatui terminal, which shows the cursor again.  Raw mode and
     /// the alternate screen are left as they are.  Nothing can be drawn after.
     pub fn close(&mut self) {
@@ -224,11 +260,18 @@ impl Tui {
     /// Open a new terminal; any old one must already be closed.
     fn open(&mut self, viewport: Viewport) -> io::Result<()> {
         debug_assert!(self.terminal.is_none(), "close the old terminal first");
+        let inline = matches!(viewport, Viewport::Inline(_));
         let backend = CrosstermBackend::new(io::stdout());
         self.terminal = Some(Terminal::with_options(
             backend,
             TerminalOptions { viewport },
         )?);
+        // Opening an inline view leaves the cursor on its bottom row, and a
+        // resize can come before the first draw.
+        if inline {
+            let top = self.viewport_top();
+            park_cursor(top)?;
+        }
         Ok(())
     }
 
@@ -256,7 +299,8 @@ impl Tui {
             viewport_h: 0,
             min_dialog_h: 0,
             in_alt_screen: true,
-            last_w: 80,
+            size: term_size(),
+            resized_at: None,
         }
     }
 
@@ -283,18 +327,20 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_rows_covers_rewrapped_content_up_to_the_cursor() {
-        assert_eq!(wrapped_rows(5, 100, 100, 50), 5, "same width");
-        assert_eq!(wrapped_rows(5, 100, 200, 50), 5, "wider never wraps");
-        assert_eq!(wrapped_rows(5, 100, 99, 50), 10, "any narrower can wrap");
-        assert_eq!(wrapped_rows(5, 100, 50, 50), 10);
-        assert_eq!(wrapped_rows(5, 100, 33, 50), 20);
-        assert_eq!(wrapped_rows(5, 100, 50, 7), 7, "stops at the screen top");
+    fn inline_views_wait_for_a_resize_to_settle() {
+        let mut tui = Tui::detached_inline(5);
+        assert!(!tui.check_resize());
+        tui.note_resize();
+        assert!(tui.resize_pending());
+        assert!(!tui.resize_settled(), "too soon");
+        tui.resized_at = Instant::now().checked_sub(RESIZE_SETTLE);
+        assert!(tui.resize_settled());
     }
 
     #[test]
-    fn wrapped_rows_survives_extreme_sizes() {
-        assert_eq!(wrapped_rows(5, 0, 0, 50), 5);
-        assert_eq!(wrapped_rows(u16::MAX, u16::MAX, 1, u16::MAX), u16::MAX);
+    fn the_alternate_screen_does_not_wait_for_a_resize_to_settle() {
+        let mut tui = Tui::detached();
+        tui.note_resize();
+        assert!(tui.resize_settled());
     }
 }

@@ -125,8 +125,9 @@ impl App {
     /// Handle a key or a terminal resize.
     pub fn on_terminal_event(&mut self, event: Option<io::Result<Event>>) -> io::Result<Flow> {
         match event {
-            Some(Ok(Event::Resize(new_w, _))) => {
-                self.tui.handle_resize(new_w)?;
+            // The main loop deals with it, once the size has settled.
+            Some(Ok(Event::Resize(..))) => {
+                self.tui.note_resize();
                 Ok(Flow::Redraw)
             }
             Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {

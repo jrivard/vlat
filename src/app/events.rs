@@ -22,9 +22,10 @@ use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
+use std::{io, thread};
 
-use crossterm::event::EventStream;
-use tokio::sync::mpsc::UnboundedReceiver;
+use crossterm::event::{self, Event};
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::time::{self, Interval, MissedTickBehavior, Sleep};
 
 use super::startup::ProbeEvents;
@@ -52,7 +53,8 @@ pub enum Flow {
 /// doesn't borrow it.
 pub struct EventSources {
     pub signals: UnboundedReceiver<Signal>,
-    pub keys: EventStream,
+    /// Key and resize events (see `read_terminal_events`).
+    pub keys: UnboundedReceiver<io::Result<Event>>,
     pub probes: ProbeEvents,
     pub timers: Timers,
     /// Ends at the --duration deadline.  Only meaningful if there is one.
@@ -63,7 +65,7 @@ impl EventSources {
     /// Start reading keys, and claim signals: from here on the first one is
     /// handled by the main loop (see signals.rs).
     pub fn new(probes: ProbeEvents, timers: Timers, stop_at: Option<time::Instant>) -> Self {
-        let keys = EventStream::new();
+        let keys = read_terminal_events();
         let deadline = Box::pin(time::sleep_until(
             stop_at.unwrap_or_else(time::Instant::now),
         ));
@@ -77,12 +79,48 @@ impl EventSources {
     }
 }
 
+/// Read key and resize events on a thread of their own.
+///
+/// This polls in short slices rather than waiting, as crossterm's
+/// `EventStream` does.  Whatever is polling holds crossterm's lock on the
+/// terminal input, and opening an inline viewport needs that lock to read the
+/// terminal's reply when ratatui asks where the cursor is.  `EventStream` only
+/// let go when it had an event, so that only worked straight after one.  The
+/// thread stops when the receiver is dropped.
+fn read_terminal_events() -> UnboundedReceiver<io::Result<Event>> {
+    const SLICE: Duration = Duration::from_millis(50);
+    let (tx, rx) = mpsc::unbounded_channel();
+    thread::spawn(move || {
+        while !tx.is_closed() {
+            let event = match event::poll(SLICE) {
+                Ok(false) => continue,
+                Ok(true) => event::read(),
+                Err(e) => Err(e),
+            };
+            let failed = event.is_err();
+            if tx.send(event).is_err() {
+                break;
+            }
+            if failed {
+                // Don't spin if the terminal has gone.
+                thread::sleep(SLICE);
+            }
+        }
+    });
+    rx
+}
+
+/// How often to check whether a resize has settled (see `Tui::resize_settled`).
+const RESIZE_CHECK: Duration = Duration::from_millis(50);
+
 pub struct Timers {
     /// Checks for hostnames that are due another DNS lookup.
     pub resolve_check: Interval,
     pub ui: Interval,
     pub fast: Interval,
     pub graph: Interval,
+    /// Redraws once a resize has settled; only polled while one is pending.
+    pub resize: Interval,
     pub stats: Interval,
     pub session: Interval,
     pub summary_json: Interval,
@@ -96,11 +134,14 @@ impl Timers {
         ui.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut fast = time::interval(Duration::from_millis(FAST_TICK_MS));
         fast.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut resize = time::interval(RESIZE_CHECK);
+        resize.set_missed_tick_behavior(MissedTickBehavior::Skip);
         Self {
             resolve_check,
             ui,
             fast,
             graph: time::interval(Duration::from_millis(args.graph_interval)),
+            resize,
             stats: delayed_interval(60).await,
             session: delayed_interval(SESSION_SAVE_SECS).await,
             summary_json: delayed_interval(

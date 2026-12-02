@@ -13,7 +13,6 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use futures::StreamExt;
 use std::{
     io, process,
     time::{Duration, Instant},
@@ -384,7 +383,7 @@ pub async fn run(
                 app.on_deadline(&mut events.probes.started)
             }
 
-            event = events.keys.next() => app.on_terminal_event(event)?,
+            event = events.keys.recv() => app.on_terminal_event(event)?,
 
             started = events.probes.started.recv() => app.on_probe_started(started),
             result = events.probes.results.recv() => app.on_probe_result(result),
@@ -403,6 +402,14 @@ pub async fn run(
             _ = events.timers.fast.tick(), if app.fast_mode_active() => {
                 app.on_fast_tick(Instant::now())
             }
+            _ = events.timers.resize.tick(), if app.tui.resize_pending() => {
+                if app.tui.resize_settled() {
+                    app.tui.finish_resize()?;
+                    Flow::Redraw
+                } else {
+                    Flow::Idle
+                }
+            }
 
             _ = events.timers.stats.tick() => {
                 app.stats.log("stats");
@@ -420,6 +427,8 @@ pub async fn run(
         };
         match flow {
             Flow::Idle => {}
+            // Nothing is drawn while a resize is pending (see Tui::finish_resize).
+            Flow::Redraw if app.tui.check_resize() => {}
             Flow::Redraw => {
                 app.render()?;
             }
