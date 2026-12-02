@@ -179,6 +179,8 @@ struct App {
     /// Leave the view on screen, with the summary below it.
     keep_display: bool,
     exit_signal: Option<Signal>,
+    /// Drawing to or reading from the terminal failed.
+    terminal_error: Option<io::Error>,
 }
 
 /// Totals for the debug log.
@@ -315,6 +317,7 @@ impl App {
             deadline_passed: false,
             keep_display: false,
             exit_signal: None,
+            terminal_error: None,
             states,
             saver,
             args,
@@ -372,7 +375,17 @@ pub async fn run(
     app.save_summary_json();
 
     let mut events = EventSources::new(probe_events, timers, app.probes.stop_at());
+    if let Err(e) = main_loop(&mut app, &mut events).await {
+        app.on_terminal_error(e, &mut events.signals).await;
+    }
 
+    // Exit without dropping anything, such as tasks still waiting on a probe.
+    process::exit(app.shutdown()?)
+}
+
+/// Run until it's time to quit.  Fails if drawing to or reading from the
+/// terminal fails.
+async fn main_loop(app: &mut App, events: &mut EventSources) -> io::Result<()> {
     // Handlers never draw.  They change state and return a `Flow`, and the
     // loop then draws at most one frame, always through App::render.
     loop {
@@ -432,12 +445,9 @@ pub async fn run(
             Flow::Redraw => {
                 app.render()?;
             }
-            Flow::Quit => break,
+            Flow::Quit => return Ok(()),
         }
     }
-
-    // Exit without dropping anything, such as tasks still waiting on a probe.
-    process::exit(app.shutdown()?)
 }
 
 #[cfg(test)]

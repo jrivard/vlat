@@ -84,6 +84,18 @@ impl App {
             crate::logfile::write("vlat stopped (terminal hung up)");
             return Ok(sig.exit_code());
         }
+        // Likewise if the terminal failed, which a hangup usually explains.
+        if let Some(err) = &self.terminal_error {
+            self.tui.close();
+            crate::signals::restore_terminal();
+            crate::logfile::write("vlat stopped (terminal failed)");
+            if let Some(sig) = self.exit_signal {
+                return Ok(sig.exit_code());
+            }
+            // Not with eprintln!, which panics if stderr has gone too.
+            let _ = writeln!(io::stderr(), "vlat: {err}");
+            return Ok(1);
+        }
 
         // Draw the view once more without any dialog, for `Cleanup` to keep or
         // measure.  This MUST use the main loop's renderer, which handles every

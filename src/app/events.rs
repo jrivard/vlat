@@ -110,6 +110,10 @@ fn read_terminal_events() -> UnboundedReceiver<io::Result<Event>> {
     rx
 }
 
+/// How long to wait for the hangup signal after the terminal fails (see
+/// `App::on_terminal_error`).
+const HANGUP_WAIT: Duration = Duration::from_secs(1);
+
 /// How often to check whether a resize has settled (see `Tui::resize_settled`).
 const RESIZE_CHECK: Duration = Duration::from_millis(50);
 
@@ -174,6 +178,22 @@ impl App {
         self.keep_display = sig == Signal::Int;
         self.exit_signal = Some(sig);
         Flow::Quit
+    }
+
+    /// Drawing to or reading from the terminal failed.  Usually it has gone,
+    /// and the hangup signal that says so is on its way: wait a moment for it,
+    /// so the exit code says what happened.  Either way, shutdown then leaves
+    /// the terminal alone.
+    pub async fn on_terminal_error(
+        &mut self,
+        err: io::Error,
+        signals: &mut UnboundedReceiver<Signal>,
+    ) {
+        crate::logfile::write(&format!("terminal error: {err}"));
+        if let Ok(Some(sig)) = time::timeout(HANGUP_WAIT, signals.recv()).await {
+            let _ = self.on_signal(sig); // Already quitting.
+        }
+        self.terminal_error = Some(err);
     }
 
     // ── Probes ───────────────────────────────────────────────────────────────

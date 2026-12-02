@@ -242,10 +242,20 @@ impl Tui {
         self.show_inline(needed)
     }
 
-    /// Drop the ratatui terminal, which shows the cursor again.  Raw mode and
-    /// the alternate screen are left as they are.  Nothing can be drawn after.
+    /// Drop the ratatui terminal, showing the cursor again.  Raw mode and the
+    /// alternate screen are left as they are.  Nothing can be drawn after.
+    ///
+    /// If the cursor can't be shown, the terminal has gone (e.g. it was
+    /// closed), so the ratatui terminal is forgotten instead: dropping it would
+    /// try again and then print to stderr, which panics if that has gone too.
     pub fn close(&mut self) {
-        drop(self.terminal.take());
+        if let Some(mut terminal) = self.terminal.take() {
+            if terminal.show_cursor().is_ok() {
+                drop(terminal);
+            } else {
+                std::mem::forget(terminal);
+            }
+        }
     }
 
     fn terminal(&mut self) -> &mut Terminal<CrosstermBackend<Stdout>> {
@@ -289,6 +299,12 @@ impl Tui {
     }
 }
 
+impl Drop for Tui {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 #[cfg(test)]
 impl Tui {
     /// A `Tui` with no terminal, as if on the alternate screen, where dialogs
@@ -306,11 +322,10 @@ impl Tui {
 
     /// Like `detached`, but as if showing an inline view.
     pub fn detached_inline(viewport_h: u16) -> Self {
-        Self {
-            viewport_h,
-            in_alt_screen: false,
-            ..Self::detached()
-        }
+        let mut tui = Self::detached();
+        tui.viewport_h = viewport_h;
+        tui.in_alt_screen = false;
+        tui
     }
 }
 
