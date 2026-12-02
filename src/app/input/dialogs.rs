@@ -44,7 +44,8 @@ pub fn filename_key(
     mods: KeyModifiers,
 ) -> Action {
     match code {
-        KeyCode::Esc | KeyCode::Char('q') => return Action::Close,
+        // Not 'q', as in other dialogs: here it's just a letter.
+        KeyCode::Esc => return Action::Close,
         KeyCode::Enter => {
             let mut path = input.trim().to_string();
             if path.is_empty() {
@@ -197,6 +198,15 @@ mod tests {
             assert_eq!(filename(input, KeyCode::Enter, NONE).0, start);
         }
         assert_eq!(filename("  ", KeyCode::Enter, NONE).0, Action::Close);
+    }
+
+    #[test]
+    fn q_is_typed_into_a_filename_and_only_esc_cancels() {
+        assert_eq!(
+            filename("se", KeyCode::Char('q'), NONE),
+            (Action::None, "seq".to_string())
+        );
+        assert_eq!(filename("seq", KeyCode::Esc, NONE).0, Action::Close);
     }
 
     #[test]
