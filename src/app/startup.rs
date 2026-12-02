@@ -348,23 +348,7 @@ fn open_output(path: &str, args: &Args) -> Option<OutputFile> {
 
 /// Exit with an error if the terminal is too small for the starting view.
 pub fn check_terminal_size(args: &Args, states: &[TargetState], mode_labels: &[String]) {
-    let start_view = if args.worm || args.view == ViewMode::Worm {
-        "worm"
-    } else if args.radar || args.view == ViewMode::Radar {
-        "radar"
-    } else if args.ekg || args.view == ViewMode::Ekg {
-        "ekg"
-    } else if args.bars || args.view == ViewMode::Bars {
-        "bars"
-    } else if args.cards || args.view == ViewMode::Cards {
-        "cards"
-    } else if args.fullscreen || args.view == ViewMode::Graph {
-        "graph"
-    } else if args.pong || args.view == ViewMode::Pong {
-        "pong"
-    } else {
-        "list"
-    };
+    let start_view = start_view(args, states.len());
     if let Ok((term_w, term_h)) = terminal::size() {
         let init_cw = compute_col_widths(
             states,
@@ -391,6 +375,33 @@ pub fn check_terminal_size(args: &Args, states: &[TargetState], mode_labels: &[S
             );
             process::exit(1);
         }
+    }
+}
+
+/// The `min_size` name of the view vlat starts in.
+fn start_view(args: &Args, n_targets: usize) -> &'static str {
+    if args.worm || args.view == ViewMode::Worm {
+        "worm"
+    } else if args.radar || args.view == ViewMode::Radar {
+        "radar"
+    } else if args.ekg || args.view == ViewMode::Ekg {
+        "ekg"
+    } else if args.bars || args.view == ViewMode::Bars {
+        "bars"
+    } else if args.cards || args.view == ViewMode::Cards {
+        "cards"
+    } else if args.fullscreen || args.view == ViewMode::Graph {
+        "graph"
+    } else if args.pong || args.view == ViewMode::Pong {
+        "pong"
+    } else if args.bubble || args.view == ViewMode::Bubble {
+        "bubble"
+    } else if args.scatter || args.view == ViewMode::Scatter {
+        "scatter"
+    } else if args.view == ViewMode::Single && n_targets == 1 {
+        "single"
+    } else {
+        "list"
     }
 }
 
@@ -799,6 +810,18 @@ mod target_setup_tests {
             assert_eq!((ip(&s), s.state.current_ip), (addr, Some(addr)));
             assert_eq!((s.target.mode, s.target.hostname), (PingMode::Tcp, None));
         }
+    }
+
+    #[test]
+    fn the_size_check_uses_the_starting_view() {
+        use clap::ValueEnum;
+        for view in ViewMode::value_variants() {
+            let name = view.to_possible_value().unwrap().get_name().to_string();
+            let args = args(&["--view", &name, "192.0.2.1"]);
+            assert_eq!(start_view(&args, 1), name, "--view {name}");
+        }
+        let several = args(&["--view", "single", "192.0.2.1", "192.0.2.2"]);
+        assert_eq!(start_view(&several, 2), "list", "single needs one target");
     }
 
     #[test]
