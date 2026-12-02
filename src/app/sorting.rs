@@ -95,20 +95,33 @@ impl SortController {
         window_secs: u64,
         now: Instant,
     ) -> Self {
+        let mut sorting = Self {
+            mode,
+            order: (0..n_targets).collect(),
+            arrows: vec![None; n_targets],
+            last_pass: now,
+            mode_changed: None,
+            interval: Duration::ZERO,
+        };
+        sorting.set_window(probe_interval_ms, window_secs);
+        sorting
+    }
+
+    /// Set how often to sort, for this probe interval and stats window.  The
+    /// next pass is still timed from the last one.
+    pub fn set_window(&mut self, probe_interval_ms: u64, window_secs: u64) {
         // Sort interval: every 5 probe intervals, at most 20x per window (prevents
         // thrashing on noisy nets with short windows), clamped to [2 s, 30 s] - so a
         // long window (1h -> 3 min, 24h -> 72 min) can't make sorting sluggish.
         let interval_ms = (probe_interval_ms * 5)
             .max(window_secs * 1_000 / 20)
             .clamp(2_000, 30_000);
-        Self {
-            mode,
-            order: (0..n_targets).collect(),
-            arrows: vec![None; n_targets],
-            last_pass: now,
-            mode_changed: None,
-            interval: Duration::from_millis(interval_ms),
-        }
+        self.interval = Duration::from_millis(interval_ms);
+    }
+
+    #[cfg(test)]
+    pub fn interval(&self) -> Duration {
+        self.interval
     }
 
     pub fn mode(&self) -> &SortMode {
@@ -706,6 +719,18 @@ mod tests {
         assert_eq!(interval(1_000, 0), secs(5), "5 probes");
         assert_eq!(interval(1_000, 200), secs(10), "1/20 of the window");
         assert_eq!(interval(1_000, 86_400), secs(30), "ceiling");
+    }
+
+    #[test]
+    fn changing_the_window_changes_the_interval() {
+        let mut c = SortController::new(SortMode::Avg, 2, 1_000, 60, Instant::now());
+        assert_eq!(c.interval, secs(5));
+        c.set_window(1_000, 3_600);
+        assert_eq!(c.interval, secs(30));
+        c.set_window(1_000, 300);
+        assert_eq!(c.interval, secs(15));
+        c.set_window(1_000, 0);
+        assert_eq!(c.interval, secs(5));
     }
 
     #[test]

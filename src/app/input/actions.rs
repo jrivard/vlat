@@ -248,6 +248,8 @@ impl App {
                 s.resize_window(self.args.window, self.graph_max_entries);
             }
             self.scale.jump_next();
+            self.sorting
+                .set_window(self.args.interval, self.args.window);
         }
         self.close_if(outcome.close);
     }
@@ -603,9 +605,11 @@ mod tests {
         assert_eq!((app.args.span, app.graph_max_entries), (Some(60), long));
 
         apply(&mut app, Action::SetSpan(set(7200)));
+        let sort_interval = app.sorting.interval();
         apply(&mut app, Action::SetWindow(set(60)));
         assert_eq!((app.args.window, app.args.span), (60, Some(60)));
         assert!(app.graph_max_entries < long);
+        assert!(app.sorting.interval() < sort_interval, "sorts more often");
     }
 
     #[test]
