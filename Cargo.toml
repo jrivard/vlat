@@ -78,9 +78,8 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"], optional 
 
 
 [lints.clippy]
-# Deliberate style choices; revisit if these signatures are refactored.
+# Deliberate style choice; revisit if these signatures are refactored.
 result_unit_err     = "allow"
-too_many_arguments  = "allow"
 # Functions over 100 lines (threshold in clippy.toml). Existing offenders carry
 # #[expect(clippy::too_many_lines)], which errors once the function is fixed.
 too_many_lines      = "warn"

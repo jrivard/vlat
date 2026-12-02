@@ -205,7 +205,7 @@ impl App {
             DialogMode::StatColumnToggle { cursor, identity } => {
                 dialogs::columns_key(cursor, identity, code)
             }
-            dialog @ DialogMode::SaveDefaults { .. } => dialogs::save_defaults_key(dialog, code),
+            DialogMode::SaveDefaults(d) => dialogs::save_defaults_key(d, code),
             DialogMode::ViewPicker { cursor } => pickers::view_key(cursor, code),
             DialogMode::SortPicker { cursor } => pickers::sort_key(cursor, code),
             DialogMode::ThemePicker { cursor } => pickers::theme_key(cursor, code),

@@ -27,6 +27,7 @@ use ratatui::buffer::Buffer;
 
 use super::summary::{
     buffer_content_rows, dump_buffer_ansi, print_summary, summary_width, SummaryOpts,
+    SummaryTargets,
 };
 use super::views::FullscreenView;
 use super::App;
@@ -176,12 +177,16 @@ impl App {
             None
         };
         print_summary(
-            &self.states,
-            &self.mode_labels,
-            &exec_cmds,
-            &self.deleted_states,
-            &self.deleted_mode_labels,
-            &[],
+            SummaryTargets {
+                states: &self.states,
+                mode_labels: &self.mode_labels,
+                exec_cmds: &exec_cmds,
+            },
+            SummaryTargets {
+                states: &self.deleted_states,
+                mode_labels: &self.deleted_mode_labels,
+                exec_cmds: &[],
+            },
             &self.args,
             elapsed_ms / 1000,
             &SummaryOpts {

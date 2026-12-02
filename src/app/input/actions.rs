@@ -361,48 +361,11 @@ impl App {
     }
 
     fn write_defaults(&mut self) {
-        let DialogMode::SaveDefaults {
-            view_name,
-            theme_name,
-            sort_name,
-            config_path,
-            save_view,
-            save_theme,
-            save_sort,
-            save_keys,
-            save_window,
-            save_scale,
-            save_span,
-            save_cols,
-            keys_current,
-            window_current,
-            scale_current,
-            span_current,
-            cols_cli,
-            ..
-        } = &self.dialog
-        else {
+        let DialogMode::SaveDefaults(dialog) = &self.dialog else {
             return;
         };
-        let result = write_defaults_file(
-            Path::new(config_path),
-            *view_name,
-            theme_name,
-            sort_name,
-            *keys_current,
-            *window_current,
-            *scale_current,
-            *span_current,
-            cols_cli,
-            *save_view,
-            *save_theme,
-            *save_sort,
-            *save_keys,
-            *save_window,
-            *save_scale,
-            *save_span,
-            *save_cols,
-        );
+        let config_path = &dialog.config_path;
+        let result = write_defaults_file(Path::new(config_path), &dialog.current, dialog.save);
         let message = match result {
             Ok(()) => format!("defaults saved \u{2014} {}", config_path),
             Err(e) => format!("error saving defaults: {}", e),
@@ -525,13 +488,9 @@ impl App {
     fn open_save_defaults(&mut self) -> io::Result<()> {
         let dialog = make_save_defaults_dialog(
             Some(view_cli_name(self.fullscreen_view)),
-            self.args.theme.name,
             self.sorting.mode().as_str(),
             self.show_col_keys,
-            self.args.window,
-            self.args.max_range,
-            self.args.span,
-            &self.args.extra_stats,
+            &self.args,
         );
         self.open_dialog(dialogs::SAVE_DEFAULTS_DIALOG_H, dialog)
     }

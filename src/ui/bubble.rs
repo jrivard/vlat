@@ -350,18 +350,21 @@ const BRAILLE_BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0
 /// Draw a single filled oval into `buf` using braille characters.
 /// Each terminal cell covers a 2×4 grid of braille dots, giving 4× vertical
 /// and 2× horizontal resolution compared to solid-block rendering.
-/// `bx`/`by` are the bubble centre in bubble-area coordinates.
-#[allow(clippy::too_many_arguments)]
+/// The bubble's centre is in bubble-area coordinates.
 fn draw_oval(
     buf: &mut ratatui::buffer::Buffer,
     area: Rect,
-    bx: f64,
-    by: f64,
-    ry: f64,
-    base_rgb: (u8, u8, u8),
+    b: &LiveBubble,
     drop_rgb: (u8, u8, u8),
     drop_flash: u8,
 ) {
+    let &LiveBubble {
+        bx,
+        by,
+        ry,
+        base_rgb,
+        ..
+    } = b;
     let rx = ry * ASPECT;
 
     // Sub-pixel radii: each terminal col = 2 braille sub-cols,
@@ -437,18 +440,20 @@ fn draw_oval(
 /// Draw the target name and ms value centered inside the bubble. Callers are
 /// expected to have already checked `label_fits_inside` - this always draws
 /// both lines regardless of whether they'd spill past the bubble's edge.
-#[allow(clippy::too_many_arguments)]
 fn draw_bubble_label(
     buf: &mut ratatui::buffer::Buffer,
     area: Rect,
-    bx: f64,
-    by: f64,
-    _ry: f64,
+    b: &LiveBubble,
     label: &str,
     tag: Option<(char, Style)>,
-    avg_ms: f64,
-    base_rgb: (u8, u8, u8),
 ) {
+    let &LiveBubble {
+        bx,
+        by,
+        base_rgb,
+        metric_val: avg_ms,
+        ..
+    } = b;
     let ms_str = fmt_bubble_ms(avg_ms);
 
     // Bubble color as fg on black bg — readable everywhere, no colored block.
@@ -580,13 +585,11 @@ fn bubble_bounds(bx: f64, by: f64, ry: f64, rx: f64) -> (i32, i32, i32, i32) {
 fn label_fits_inside(
     area_w: u16,
     max_row: i32,
-    bx: f64,
-    by: f64,
-    ry: f64,
-    rx: f64,
+    b: &LiveBubble,
     label_len: usize,
     ms_len: usize,
 ) -> bool {
+    let &LiveBubble { bx, by, ry, rx, .. } = b;
     let half_w = |dy: f64| -> f64 {
         if ry <= 0.0 {
             return 0.0;
@@ -622,18 +625,17 @@ fn label_fits_inside(
 /// edge to hold it - as a compact label placed outside the bubble and tied
 /// back to it with a dotted leader line, the same technique the scatter view
 /// uses for crowded/overlapping points.
-#[allow(clippy::too_many_arguments)]
 fn draw_bubble_labels(
     buf: &mut ratatui::buffer::Buffer,
     area: Rect,
     max_row: i32,
     states: &[TargetState],
     live: &[LiveBubble],
-    ascii: bool,
+    args: &crate::cli::Args,
     tags: bool,
-    theme: &super::theme::Theme,
 ) {
-    let leader_ch = if ascii { ":" } else { "\u{250a}" };
+    let theme = &args.theme;
+    let leader_ch = if args.ascii { ":" } else { "\u{250a}" };
 
     // Occupancy seeded with every bubble's bounding box, so external labels
     // and leader lines never get drawn over an unrelated bubble.
@@ -655,24 +657,11 @@ fn draw_bubble_labels(
         if label_fits_inside(
             area.width,
             max_row,
-            b.bx,
-            b.by,
-            b.ry,
-            b.rx,
+            b,
             tagged_len(&state.label, tag),
             ms_str.chars().count(),
         ) {
-            draw_bubble_label(
-                buf,
-                area,
-                b.bx,
-                b.by,
-                b.ry,
-                &state.label,
-                tag,
-                b.metric_val,
-                b.base_rgb,
-            );
+            draw_bubble_label(buf, area, b, &state.label, tag);
         } else {
             overflow.push(b);
         }
@@ -682,18 +671,16 @@ fn draw_bubble_labels(
     // label get a compact external label instead. Search outward from just
     // above the bubble, then just below it, for the nearest row with enough
     // free horizontal room.
+    let mut outside = OutsideLabels {
+        area,
+        max_row,
+        tags,
+        theme,
+        leader_ch,
+        row_occupied,
+    };
     for b in overflow {
-        draw_external_bubble_label(
-            buf,
-            area,
-            max_row,
-            &states[b.slot],
-            b,
-            tags,
-            theme,
-            leader_ch,
-            &mut row_occupied,
-        );
+        outside.draw(buf, &states[b.slot], b);
     }
 }
 
@@ -708,116 +695,125 @@ fn span_free(
         .is_none_or(|ivs| ivs.iter().all(|&(a, b)| end <= a || start >= b))
 }
 
-/// A compact label outside bubble `b` (one too small, or too close to the
-/// edge, for an in-bubble label), tied back to it with a dotted leader line.
-/// Searches outward from just above the bubble, then just below it, for the
-/// nearest row with enough free horizontal room in `row_occupied`, and
-/// claims it there.
-#[allow(clippy::too_many_arguments)]
-fn draw_external_bubble_label(
-    buf: &mut ratatui::buffer::Buffer,
+/// Labels drawn outside their bubbles, and the room they have left.
+struct OutsideLabels<'a> {
     area: Rect,
     max_row: i32,
-    state: &TargetState,
-    b: &LiveBubble,
     tags: bool,
-    theme: &super::theme::Theme,
-    leader_ch: &str,
-    row_occupied: &mut std::collections::HashMap<i32, Vec<(i32, i32)>>,
-) {
-    const REACH: i32 = 10;
-    let display = match state.label.rfind(" (") {
-        Some(pos) if state.label.ends_with(')') => &state.label[..pos],
-        _ => state.label.as_str(),
-    };
-    let ms_str = fmt_bubble_ms(b.metric_val);
-    let tag = slot_badge(b.slot, tags, theme);
-    let text = match tag {
-        Some((ch, _)) => format!(" {} {} {}", ch, display, ms_str),
-        None => format!(" {} {}", display, ms_str),
-    };
-    let text_len = text.chars().count() as i32;
-    if text_len > area.width as i32 {
-        return;
-    }
+    theme: &'a super::theme::Theme,
+    leader_ch: &'static str,
+    /// Per row, the column spans already taken (by bubbles and by labels).
+    row_occupied: std::collections::HashMap<i32, Vec<(i32, i32)>>,
+}
 
-    let anchor_col = b.bx.round() as i32;
-    let top_row = (b.by - b.ry).floor() as i32;
-    let bot_row = (b.by + b.ry).ceil() as i32;
-
-    let mut candidates: Vec<i32> = Vec::new();
-    for d in 0..=REACH {
-        candidates.push(top_row - 1 - d);
-    }
-    for d in 0..=REACH {
-        candidates.push(bot_row + 1 + d);
-    }
-
-    let half = text_len / 2;
-    let mut placed: Option<(i32, i32)> = None; // (row, start_col)
-    for &row in &candidates {
-        if row < 0 || row >= max_row {
-            continue;
+impl OutsideLabels<'_> {
+    /// A compact label outside bubble `b` (one too small, or too close to
+    /// the edge, for an in-bubble label), tied back to it with a dotted
+    /// leader line. Searches outward from just above the bubble, then just
+    /// below it, for the nearest row with enough free horizontal room in
+    /// `row_occupied`, and claims it there.
+    fn draw(&mut self, buf: &mut ratatui::buffer::Buffer, state: &TargetState, b: &LiveBubble) {
+        let OutsideLabels {
+            area,
+            max_row,
+            tags,
+            theme,
+            leader_ch,
+            ref mut row_occupied,
+        } = *self;
+        const REACH: i32 = 10;
+        let display = match state.label.rfind(" (") {
+            Some(pos) if state.label.ends_with(')') => &state.label[..pos],
+            _ => state.label.as_str(),
+        };
+        let ms_str = fmt_bubble_ms(b.metric_val);
+        let tag = slot_badge(b.slot, tags, theme);
+        let text = match tag {
+            Some((ch, _)) => format!(" {} {} {}", ch, display, ms_str),
+            None => format!(" {} {}", display, ms_str),
+        };
+        let text_len = text.chars().count() as i32;
+        if text_len > area.width as i32 {
+            return;
         }
-        let start = (anchor_col - half).clamp(0, (area.width as i32 - text_len).max(0));
-        let end = start + text_len;
-        if end > area.width as i32 {
-            continue;
-        }
-        if span_free(row_occupied, row, start, end) {
-            placed = Some((row, start));
-            break;
-        }
-    }
-    let Some((row, start)) = placed else {
-        return;
-    };
-    row_occupied
-        .entry(row)
-        .or_default()
-        .push((start, start + text_len));
 
-    // Leader: dotted vertical line from the bubble edge to the label row.
-    let (lr, lg, lb) = lerp_rgb(b.base_rgb.0, b.base_rgb.1, b.base_rgb.2, 0, 0, 0, 0.45);
-    let leader_style = Style::default().fg(Color::Rgb(lr, lg, lb)).bg(Color::Black);
-    let (lo, hi) = if row < top_row {
-        (row + 1, top_row - 1)
-    } else {
-        (bot_row + 1, row - 1)
-    };
-    if lo <= hi && anchor_col >= 0 && anchor_col < area.width as i32 {
-        for r in lo..=hi {
-            if r < 0 || r >= area.height as i32 {
+        let anchor_col = b.bx.round() as i32;
+        let top_row = (b.by - b.ry).floor() as i32;
+        let bot_row = (b.by + b.ry).ceil() as i32;
+
+        let mut candidates: Vec<i32> = Vec::new();
+        for d in 0..=REACH {
+            candidates.push(top_row - 1 - d);
+        }
+        for d in 0..=REACH {
+            candidates.push(bot_row + 1 + d);
+        }
+
+        let half = text_len / 2;
+        let mut placed: Option<(i32, i32)> = None; // (row, start_col)
+        for &row in &candidates {
+            if row < 0 || row >= max_row {
                 continue;
             }
-            let cell = &mut buf[(area.x + anchor_col as u16, area.y + r as u16)];
-            if cell.symbol() == " " {
-                cell.set_symbol(leader_ch);
-                cell.set_style(leader_style);
+            let start = (anchor_col - half).clamp(0, (area.width as i32 - text_len).max(0));
+            let end = start + text_len;
+            if end > area.width as i32 {
+                continue;
+            }
+            if span_free(row_occupied, row, start, end) {
+                placed = Some((row, start));
+                break;
             }
         }
-    }
+        let Some((row, start)) = placed else {
+            return;
+        };
+        row_occupied
+            .entry(row)
+            .or_default()
+            .push((start, start + text_len));
 
-    let text_style = Style::default()
-        .fg(Color::Rgb(b.base_rgb.0, b.base_rgb.1, b.base_rgb.2))
-        .bg(Color::Black);
-    for (i, ch) in text.chars().enumerate() {
-        let c = start + i as i32;
-        if c < 0 || c >= area.width as i32 {
-            continue;
+        // Leader: dotted vertical line from the bubble edge to the label row.
+        let (lr, lg, lb) = lerp_rgb(b.base_rgb.0, b.base_rgb.1, b.base_rgb.2, 0, 0, 0, 0.45);
+        let leader_style = Style::default().fg(Color::Rgb(lr, lg, lb)).bg(Color::Black);
+        let (lo, hi) = if row < top_row {
+            (row + 1, top_row - 1)
+        } else {
+            (bot_row + 1, row - 1)
+        };
+        if lo <= hi && anchor_col >= 0 && anchor_col < area.width as i32 {
+            for r in lo..=hi {
+                if r < 0 || r >= area.height as i32 {
+                    continue;
+                }
+                let cell = &mut buf[(area.x + anchor_col as u16, area.y + r as u16)];
+                if cell.symbol() == " " {
+                    cell.set_symbol(leader_ch);
+                    cell.set_style(leader_style);
+                }
+            }
         }
-        let cell = &mut buf[(area.x + c as u16, area.y + row as u16)];
-        cell.set_symbol(&ch.to_string());
-        cell.set_style(match tag {
-            Some((_, ts)) if i == 1 => ts,
-            _ => text_style,
-        });
+
+        let text_style = Style::default()
+            .fg(Color::Rgb(b.base_rgb.0, b.base_rgb.1, b.base_rgb.2))
+            .bg(Color::Black);
+        for (i, ch) in text.chars().enumerate() {
+            let c = start + i as i32;
+            if c < 0 || c >= area.width as i32 {
+                continue;
+            }
+            let cell = &mut buf[(area.x + c as u16, area.y + row as u16)];
+            cell.set_symbol(&ch.to_string());
+            cell.set_style(match tag {
+                Some((_, ts)) if i == 1 => ts,
+                _ => text_style,
+            });
+        }
     }
 }
 
 // ── public draw entry point ───────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 pub fn draw_bubble(frame: &mut Frame, states: &[TargetState], bs: &BubbleState, ctx: &ViewCtx) {
     let &ViewCtx {
         args,
@@ -846,9 +842,8 @@ pub fn draw_bubble(frame: &mut Frame, states: &[TargetState], bs: &BubbleState, 
         labels_max_row,
         states,
         &live,
-        args.ascii,
+        args,
         show_headers,
-        &args.theme,
     );
 
     // ── dialog overlay ────────────────────────────────────────────────────────
@@ -1017,18 +1012,7 @@ fn draw_bubble_ovals(
         let norm = (metric_val / global_max_metric).clamp(0.0, 1.0);
         let base_rgb = args.theme.gradient_color(norm);
 
-        draw_oval(
-            buf,
-            bubble_area,
-            bubble.x,
-            bubble.y,
-            bubble.display_ry,
-            base_rgb,
-            drop_rgb,
-            state.drop_flash,
-        );
-
-        live.push(LiveBubble {
+        let b = LiveBubble {
             slot: i,
             bx: bubble.x,
             by: bubble.y,
@@ -1036,7 +1020,9 @@ fn draw_bubble_ovals(
             rx: bubble.display_ry * ASPECT,
             base_rgb,
             metric_val,
-        });
+        };
+        draw_oval(buf, bubble_area, &b, drop_rgb, state.drop_flash);
+        live.push(b);
     }
     live
 }

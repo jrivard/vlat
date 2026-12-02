@@ -264,15 +264,15 @@ impl App {
             print!("\x07");
         }
         if let Some(file) = &mut self.output_file {
-            file.write_row(
+            file.write_row(&crate::output::ProbeEvent {
                 state,
-                target.hostname.as_deref(),
-                target.port,
-                &target.mode,
+                host: target.hostname.as_deref(),
+                port: target.port,
+                mode: &target.mode,
                 seq,
                 dup,
                 outcome,
-            );
+            });
         }
         if let (Ok(rtt_ms), Some(threshold)) = (outcome, self.args.warn_rtt) {
             if rtt_ms >= threshold {

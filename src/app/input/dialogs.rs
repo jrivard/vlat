@@ -19,8 +19,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::{move_cursor, Action};
 use crate::cli::OutputFormat;
-use crate::ui::dialogs::{stat_toggle_id, STAT_TOGGLE_COUNT};
-use crate::ui::DialogMode;
+use crate::ui::dialogs::{stat_toggle_id, SaveDefaultsDialog, STAT_TOGGLE_COUNT};
 
 /// `max` is the furthest it can scroll.
 pub fn explain_key(scroll: &mut u16, max: u16, code: KeyCode) -> Action {
@@ -97,25 +96,15 @@ pub fn columns_key(cursor: &mut usize, identity: &mut [bool; 5], code: KeyCode) 
     }
 }
 
-/// `dialog` must be `SaveDefaults`.
-pub fn save_defaults_key(dialog: &mut DialogMode, code: KeyCode) -> Action {
+pub fn save_defaults_key(dialog: &mut SaveDefaultsDialog, code: KeyCode) -> Action {
     const SAVE_ROW: usize = 8;
-    let DialogMode::SaveDefaults {
-        view_name,
-        save_view,
-        save_theme,
-        save_sort,
-        save_keys,
-        save_window,
-        save_scale,
-        save_span,
-        save_cols,
+    let SaveDefaultsDialog {
+        current,
+        save,
         cursor,
         ..
-    } = dialog
-    else {
-        return Action::None;
-    };
+    } = dialog;
+    let view_name = current.view;
     // Without a view to save, its row (the first) is skipped.
     let first_row = usize::from(view_name.is_none());
     match code {
@@ -135,14 +124,14 @@ pub fn save_defaults_key(dialog: &mut DialogMode, code: KeyCode) -> Action {
         }
         KeyCode::Char(' ') | KeyCode::Enter => {
             let choice = match *cursor {
-                0 if view_name.is_some() => save_view,
-                1 => save_theme,
-                2 => save_sort,
-                3 => save_keys,
-                4 => save_window,
-                5 => save_scale,
-                6 => save_span,
-                7 => save_cols,
+                0 if view_name.is_some() => &mut save.view,
+                1 => &mut save.theme,
+                2 => &mut save.sort,
+                3 => &mut save.keys,
+                4 => &mut save.window,
+                5 => &mut save.scale,
+                6 => &mut save.span,
+                7 => &mut save.cols,
                 SAVE_ROW => return Action::WriteDefaults,
                 _ => return Action::None,
             };
@@ -161,6 +150,8 @@ pub fn save_defaults_key(dialog: &mut DialogMode, code: KeyCode) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::DialogMode;
+    use clap::Parser;
 
     const NONE: KeyModifiers = KeyModifiers::NONE;
 
@@ -246,20 +237,13 @@ mod tests {
     #[test]
     fn save_defaults_moves_and_cycles_choices() {
         for (view, first) in [(Some("list"), 0), (None, 1)] {
-            let mut dialog = crate::app::defaults::make_save_defaults_dialog(
-                view,
-                "nord",
-                "none",
-                false,
-                60,
-                None,
-                None,
-                &[],
-            );
-            let row = |dialog: &DialogMode| match dialog {
-                DialogMode::SaveDefaults { cursor, .. } => *cursor,
-                _ => unreachable!(),
+            let args = crate::cli::Args::parse_from(["vlat", "--theme", "nord", "x"]);
+            let DialogMode::SaveDefaults(mut dialog) =
+                crate::app::defaults::make_save_defaults_dialog(view, "none", false, &args)
+            else {
+                unreachable!()
             };
+            let row = |dialog: &SaveDefaultsDialog| dialog.cursor;
             while row(&dialog) != first {
                 save_defaults_key(&mut dialog, KeyCode::Down);
             }
@@ -271,10 +255,7 @@ mod tests {
             save_defaults_key(&mut dialog, KeyCode::Up);
             save_defaults_key(&mut dialog, KeyCode::Up);
             assert_eq!(row(&dialog), 7, "columns");
-            let choice = |dialog: &DialogMode| match dialog {
-                DialogMode::SaveDefaults { save_cols, .. } => *save_cols,
-                _ => unreachable!(),
-            };
+            let choice = |dialog: &SaveDefaultsDialog| dialog.save.cols;
             let start = choice(&dialog);
             let mut seen = Vec::new();
             for _ in 0..3 {

@@ -153,6 +153,17 @@ impl Stats {
     }
 }
 
+/// One probe result, as written to the --csv / --json log.
+pub struct ProbeEvent<'a> {
+    pub state: &'a TargetState,
+    pub host: Option<&'a str>,
+    pub port: u16,
+    pub mode: &'a PingMode,
+    pub seq: usize,
+    pub dup: bool,
+    pub outcome: Result<f64, ()>,
+}
+
 pub enum OutputFile {
     // Boxed: `csv::Writer` carries its own internal write buffer, making it
     // much larger than the `BufWriter<File>` in the Json variant.
@@ -161,20 +172,10 @@ pub enum OutputFile {
 }
 
 impl OutputFile {
-    #[allow(clippy::too_many_arguments)]
-    pub fn write_row(
-        &mut self,
-        state: &TargetState,
-        host: Option<&str>,
-        port: u16,
-        mode: &PingMode,
-        seq: usize,
-        dup: bool,
-        outcome: Result<f64, ()>,
-    ) {
+    pub fn write_row(&mut self, ev: &ProbeEvent) {
         match self {
-            OutputFile::Csv(w) => write_csv_row(w, state, host, port, mode, seq, dup, outcome),
-            OutputFile::Json(w) => write_json_row(w, state, host, port, mode, seq, dup, outcome),
+            OutputFile::Csv(w) => write_csv_row(w, ev),
+            OutputFile::Json(w) => write_json_row(w, ev),
         }
     }
     pub fn format_name(&self) -> &'static str {
@@ -237,17 +238,16 @@ pub fn open_csv(path: &str) -> io::Result<CsvWriter<File>> {
         .from_writer(file))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn write_csv_row(
-    w: &mut CsvWriter<File>,
-    state: &TargetState,
-    host: Option<&str>,
-    port: u16,
-    mode: &PingMode,
-    seq: usize,
-    dup: bool,
-    outcome: Result<f64, ()>,
-) {
+pub fn write_csv_row(w: &mut CsvWriter<File>, ev: &ProbeEvent) {
+    let &ProbeEvent {
+        state,
+        host,
+        port,
+        mode,
+        seq,
+        dup,
+        outcome,
+    } = ev;
     let ts = iso_timestamp();
     let label = &state.label;
     let label_s = if let Some(pos) = label.find(" (") {
@@ -340,17 +340,16 @@ struct ProbeRow<'a> {
     max_drop_streak: u32,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn write_json_row(
-    w: &mut BufWriter<File>,
-    state: &TargetState,
-    host: Option<&str>,
-    port: u16,
-    mode: &PingMode,
-    seq: usize,
-    dup: bool,
-    outcome: Result<f64, ()>,
-) {
+pub fn write_json_row(w: &mut BufWriter<File>, ev: &ProbeEvent) {
+    let &ProbeEvent {
+        state,
+        host,
+        port,
+        mode,
+        seq,
+        dup,
+        outcome,
+    } = ev;
     let ts = iso_timestamp();
     let label = &state.label;
     let label_raw = if let Some(pos) = label.find(" (") {

@@ -235,20 +235,19 @@ fn exit_head_line(
         s.threshold_flash = 0;
         s.resolving = false;
         let show_badge = super::mode_badge_visible(args.column_vis.mode, &[mode_label.to_string()]);
-        let header = build_header_line(
-            &s,
-            args,
-            false,
+        let opts = super::widgets::HeaderLineOpts {
+            is_multi: false,
             mode_label,
-            "",
-            0,
-            None,
-            show_badge,
-            mode_label.len(),
-            term_w.saturating_sub(INDENT) as u16,
-            None,
-            false,
-        );
+            log_fmt: "",
+            tick_count: 0,
+            label_color: None,
+            show_mode_badge: show_badge,
+            badge_pad_w: mode_label.len(),
+            max_width: term_w.saturating_sub(INDENT) as u16,
+            sort_arrow: None,
+            show_trailing_trend: false,
+        };
+        let header = build_header_line(&s, args, &opts);
         // Drop the sort-arrow slot it leads with (the wordmark's space already
         // separates) and the `↻N` IP-change counter, which line 3 says in words.
         // It's the ip_change-colored span opening with the counter's glyph.

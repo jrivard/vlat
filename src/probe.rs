@@ -577,24 +577,41 @@ async fn udp_once(
     }
 }
 
+/// Everything needed to run one synthetic target's probe loop.
+pub struct DemoTask {
+    pub task_id: usize,
+    pub profile: crate::demo::Profile,
+    pub script: crate::demo::Script,
+    pub interval: u64,
+    pub tx: mpsc::UnboundedSender<ProbeResult>,
+    pub start_tx: mpsc::UnboundedSender<ProbeStarted>,
+    pub cancel: watch::Receiver<bool>,
+    pub start_delay: Duration,
+    /// Stop sending after this many probes (`--count`).
+    pub max_probes: Option<u64>,
+    /// Stop sending at this instant (`--duration`).
+    pub stop_at: Option<time::Instant>,
+}
+
 /// Synthetic stand-in for `spawn_probe_task`: no sockets, no DNS - just the
 /// shared `crate::demo` model deciding each probe's outcome on the same
 /// interval/cancel/channel contract real probe tasks use, so nothing
 /// downstream of the channels needs to know or care that the data isn't
 /// real. Each task gets its own RNG (seeded from `task_id`) so targets
 /// decorrelate instead of spiking/dropping in lockstep.
-pub fn spawn_demo_task(
-    task_id: usize,
-    profile: crate::demo::Profile,
-    script: crate::demo::Script,
-    interval: u64,
-    tx: mpsc::UnboundedSender<ProbeResult>,
-    start_tx: mpsc::UnboundedSender<ProbeStarted>,
-    mut cancel: watch::Receiver<bool>,
-    start_delay: Duration,
-    max_probes: Option<u64>,
-    stop_at: Option<time::Instant>,
-) {
+pub fn spawn_demo_task(task: DemoTask) {
+    let DemoTask {
+        task_id,
+        profile,
+        script,
+        interval,
+        tx,
+        start_tx,
+        mut cancel,
+        start_delay,
+        max_probes,
+        stop_at,
+    } = task;
     tokio::spawn(async move {
         let rng = crate::demo::Rng::seeded_with(task_id as u64);
         let mut model = crate::demo::DemoModel::new(profile, script, interval, rng);

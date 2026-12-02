@@ -374,11 +374,10 @@ fn render_two_row_headers(
             frame,
             areas,
             states,
-            args,
+            ctx,
             &effective_cw,
             widths,
             (show_drp, show_dup),
-            shared_scale,
         );
     }
 
@@ -399,20 +398,19 @@ fn render_two_row_headers(
             col_keys.is_some(),
         );
         // ── Header row ────────────────────────────────────────────────────────
-        let header = widgets::build_header_line(
-            state,
-            args,
-            true,
-            &mode_labels[slot],
-            if row == 0 { log_fmt } else { "" },
-            tick,
-            Some(color),
-            show_badges,
+        let opts = widgets::HeaderLineOpts {
+            is_multi: true,
+            mode_label: &mode_labels[slot],
+            log_fmt: if row == 0 { log_fmt } else { "" },
+            tick_count: tick,
+            label_color: Some(color),
+            show_mode_badge: show_badges,
             badge_pad_w,
-            chunks[row * 2].width,
-            None,
-            false,
-        );
+            max_width: chunks[row * 2].width,
+            sort_arrow: None,
+            show_trailing_trend: false,
+        };
+        let header = widgets::build_header_line(state, args, &opts);
         let header = Line::from(tag_row_spans(header.spans, slot, args));
         let hdr_w = chunks[row * 2].width as usize;
         frame.render_widget(
@@ -463,41 +461,42 @@ fn two_row_stats_line(
         args.ascii,
     ));
     spans.extend(post_badge);
-    let tail = widgets::build_stats_line(
-        state,
-        args.ascii,
-        args.is_window(),
+    let opts = widgets::StatsLineOpts {
+        ascii: args.ascii,
+        stats_window: args.is_window(),
         shared_scale,
-        effective_cw,
-        false,
-        false,
-        false,
-        &args.theme,
+        cw: effective_cw,
+        show_range: false,
+        show_status_badge: false,
+        show_current_rtt: false,
+        theme: &args.theme,
         show_drp,
         show_dup,
         tick,
         gap,
-        false,
-        args.interval,
-        args.graph_interval,
-    );
+        verbose_labels: false,
+        interval_ms: args.interval,
+        graph_interval_ms: args.graph_interval,
+    };
+    let tail = widgets::build_stats_line(state, &opts);
     spans.extend(tail.spans);
     Line::from(spans)
 }
 
 /// Column keys over a two-row screensaver header's stats rows, which start at
 /// the status badge.
-#[allow(clippy::too_many_arguments)]
 fn render_two_row_keys(
     frame: &mut Frame,
     (hdr_area, rule_area): (Rect, Rect),
     states: &[TargetState],
-    args: &Args,
+    ctx: &ViewCtx,
     effective_cw: &ColWidths,
     (circles_w, bar_w, gap): (usize, usize, usize),
     (show_drp, show_dup): (bool, bool),
-    shared_scale: f64,
 ) {
+    let &ViewCtx {
+        args, shared_scale, ..
+    } = ctx;
     let anim_state = states.iter().find(|s| s.scale_anim.is_some());
     let (inline_range_label, inline_range_spans) =
         widgets::inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme);
@@ -523,7 +522,6 @@ fn render_two_row_keys(
         show_drp,
         show_dup,
         args.ascii,
-        &args.theme,
     );
     widgets::render_col_key_rule(frame, hdr, hdr_area, rule_area, args.ascii, &args.theme);
 }

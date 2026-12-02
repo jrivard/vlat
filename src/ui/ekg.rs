@@ -279,7 +279,6 @@ impl EkgState {
 
 // ── rendering ─────────────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, ctx: &ViewCtx) {
     let &ViewCtx {
         args,

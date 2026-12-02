@@ -271,12 +271,12 @@ pub fn print_saved_summary(sess: &crate::session::SessionFile, args: &Args) {
     // exit") is where the live exit summary sends people for what it had to
     // leave out, so it never leaves anything out: every column, full width.
     let widest = print_summary(
-        &states,
-        &mode_labels,
-        &exec_cmds,
-        &[],
-        &[],
-        &[],
+        SummaryTargets {
+            states: &states,
+            mode_labels: &mode_labels,
+            exec_cmds: &exec_cmds,
+        },
+        SummaryTargets::default(),
         args,
         elapsed_secs,
         &SummaryOpts {
@@ -378,58 +378,49 @@ pub(super) struct SummaryOpts<'a> {
     pub(super) more_cmd: Option<&'a str>,
 }
 
+/// Targets for the summary, with each one's mode label and exec command.
+/// Deleted targets may have fewer exec commands than states (missing = none).
+#[derive(Clone, Copy, Default)]
+pub(super) struct SummaryTargets<'a> {
+    pub(super) states: &'a [TargetState],
+    pub(super) mode_labels: &'a [String],
+    pub(super) exec_cmds: &'a [String],
+}
+
 /// Prints the end-of-session summary: one target as three lines shaped like
 /// the single view, otherwise a table of the identity + delivery columns plus
 /// the number columns the user enabled (widgets like `bar`/`recent` and the
 /// live status make no sense in a console dump). A table too wide for
 /// `opts.width` leaves columns out and says which. Returns the width of the
 /// widest row printed.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn print_summary(
-    states: &[TargetState],
-    mode_labels: &[String],
-    exec_cmds: &[String],
-    deleted: &[TargetState],
-    deleted_mode_labels: &[String],
-    deleted_exec_cmds: &[String],
+    live: SummaryTargets,
+    deleted: SummaryTargets,
     args: &Args,
     elapsed_secs: u64,
     opts: &SummaryOpts,
 ) -> usize {
+    let SummaryTargets {
+        states,
+        mode_labels,
+        ..
+    } = live;
+    let any_deleted = !deleted.states.is_empty();
     // One target (and none deleted along the way), in any view: three lines
     // shaped like the single view instead of a one-row table. These leave
     // nothing out - they only flow onto more lines - so they fit the terminal
     // even when `opts.width` asks for full width.
-    if states.len() == 1 && deleted.is_empty() {
+    if states.len() == 1 && !any_deleted {
         return print_single_summary(&states[0], mode_labels, args, elapsed_secs, opts);
     }
     let ansi = Ansi(args.no_color);
 
-    // Build a combined list: (state_ref, mode_label, was_deleted, exec_cmd)
-    let empty_exec = String::new();
-    let all: Vec<SummaryRow> = states
-        .iter()
-        .zip(mode_labels.iter())
-        .zip(exec_cmds.iter())
-        .map(|((s, m), ec)| (s, m.as_str(), false, ec.as_str()))
-        .chain(
-            deleted
-                .iter()
-                .zip(deleted_mode_labels.iter())
-                .zip(
-                    deleted_exec_cmds
-                        .iter()
-                        .chain(std::iter::repeat(&empty_exec)),
-                )
-                .map(|((s, m), ec)| (s, m.as_str(), true, ec.as_str())),
-        )
-        .collect();
+    let all = summary_rows(live, deleted);
 
     if all.is_empty() {
         return 0;
     }
 
-    let any_deleted = !deleted.is_empty();
     let term_w = opts.width.unwrap_or(usize::MAX);
     let rule_char = if args.ascii { "-" } else { "\u{2500}" };
 
@@ -546,6 +537,30 @@ fn print_single_summary(
 
 /// One summary row: (state, mode label, was deleted, exec command).
 type SummaryRow<'a> = (&'a TargetState, &'a str, bool, &'a str);
+
+/// The summary's rows, live targets then deleted ones: (state, mode label,
+/// was deleted, exec command).
+fn summary_rows<'a>(live: SummaryTargets<'a>, deleted: SummaryTargets<'a>) -> Vec<SummaryRow<'a>> {
+    let live_rows = live
+        .states
+        .iter()
+        .zip(live.mode_labels)
+        .zip(live.exec_cmds)
+        .map(|((s, m), ec)| (s, m.as_str(), false, ec.as_str()));
+    // Deleted targets missing an exec command get an empty one.
+    let deleted_execs = deleted
+        .exec_cmds
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::repeat(""));
+    let deleted_rows = deleted
+        .states
+        .iter()
+        .zip(deleted.mode_labels)
+        .zip(deleted_execs)
+        .map(|((s, m), ec)| (s, m.as_str(), true, ec));
+    live_rows.chain(deleted_rows).collect()
+}
 
 /// ANSI styling for the summary; every method returns the text unstyled when
 /// colour is off (the flag).

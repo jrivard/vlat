@@ -334,7 +334,6 @@ impl PongState {
 
 // ── rendering ─────────────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState, ctx: &ViewCtx) {
     let &ViewCtx {
         args,

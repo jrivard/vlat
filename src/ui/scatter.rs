@@ -346,7 +346,6 @@ fn fmt_axis_tick(v: f64) -> String {
 
 // ── Draw ──────────────────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 pub fn draw_scatter(frame: &mut Frame, states: &[TargetState], ss: &ScatterState, ctx: &ViewCtx) {
     let &ViewCtx {
         args,
@@ -391,6 +390,7 @@ pub fn draw_scatter(frame: &mut Frame, states: &[TargetState], ss: &ScatterState
     plot.x_range = axis_scale_max(max_x, ss.x_axis);
     plot.y_range = axis_scale_max(max_y, ss.y_axis);
     plot.log_x = ss.log_x;
+    plot.has_down = !down_slots.is_empty();
 
     // ── Draw axes and dots (via direct buffer access) ─────────────────────────
     let glyphs = ScatterGlyphs::new(args.ascii);
@@ -400,16 +400,7 @@ pub fn draw_scatter(frame: &mut Frame, states: &[TargetState], ss: &ScatterState
         draw_scatter_x_axis(buf, &plot, ss, &glyphs);
         let data_area = plot.data_area;
         if data_area.width > 0 && data_area.height > 0 {
-            draw_scatter_points(
-                buf,
-                &plot,
-                ss,
-                states,
-                ctx,
-                &active,
-                &glyphs,
-                !down_slots.is_empty(),
-            );
+            draw_scatter_points(buf, &plot, ss, states, ctx, &active, &glyphs);
         }
         if !down_slots.is_empty() && data_area.width > 0 && data_area.height > 0 {
             draw_scatter_down(buf, data_area, states, ctx, &down_slots, glyphs.bubble);
@@ -447,17 +438,12 @@ pub fn draw_scatter(frame: &mut Frame, states: &[TargetState], ss: &ScatterState
     // shared render_dialogs() helper doesn't carry - draw it directly here and
     // fall through to the shared path for every other dialog.
     if let DialogMode::AxisPicker { cursor, field } = dialog {
-        draw_axis_picker_dialog(
-            frame,
-            area,
-            args.ascii,
-            &args.theme,
-            *cursor,
-            *field,
-            ss.x_axis,
-            ss.y_axis,
-            ss.log_x,
-        );
+        let axes = super::dialogs::ScatterAxes {
+            x: ss.x_axis,
+            y: ss.y_axis,
+            log_x: ss.log_x,
+        };
+        draw_axis_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, *field, axes);
     } else {
         super::layout::render_view_dialogs(frame, states, ctx, "scatter", 0);
     }
@@ -574,6 +560,8 @@ struct ScatterPlot {
     x_range: f64,
     y_range: f64,
     log_x: bool,
+    /// Some targets are down: the bottom row is kept for their half-bubbles.
+    has_down: bool,
 }
 
 impl ScatterPlot {
@@ -616,6 +604,7 @@ impl ScatterPlot {
             x_range: 1.0,
             y_range: 1.0,
             log_x: false,
+            has_down: false,
         })
     }
 
@@ -813,9 +802,8 @@ fn draw_scatter_x_axis(
 /// A plotted target: (slot, x value, y value, screen column, screen row).
 type ScatterPoint = (usize, f64, f64, u16, u16);
 
-/// Trails, dots and labels for the targets with values. `has_down` keeps the
-/// bottom row free for the down targets' half-bubbles.
-#[allow(clippy::too_many_arguments)]
+/// Trails, dots and labels for the targets with values. With down targets
+/// (`plot.has_down`) the bottom row is kept free for their half-bubbles.
 fn draw_scatter_points(
     buf: &mut ratatui::buffer::Buffer,
     plot: &ScatterPlot,
@@ -824,10 +812,10 @@ fn draw_scatter_points(
     ctx: &ViewCtx,
     active: &[(usize, f64, f64)],
     g: &ScatterGlyphs,
-    has_down: bool,
 ) {
     let args = ctx.args;
     let (data_area, data_h, y_range) = (plot.data_area, plot.data_h, plot.y_range);
+    let has_down = plot.has_down;
     let (data_h_f, data_w_f) = (plot.data_h_f(), plot.data_w_f());
     // When there are down targets, keep the bottom row exclusively
     // theirs so a legitimate 0-value dot can't land on top of a

@@ -273,21 +273,35 @@ fn update_col_cache(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_header_line<'a>(
-    s: &TargetState,
-    args: &Args,
-    is_multi: bool,
-    mode_label: &str,
-    log_fmt: &str,
-    tick_count: u64,
-    label_color: Option<Color>,
-    show_mode_badge: bool,
-    badge_pad_w: usize,
-    max_width: u16,
-    sort_arrow: Option<bool>,
-    show_trailing_trend: bool,
-) -> Line<'a> {
+/// How `build_header_line` draws a target's header.
+pub struct HeaderLineOpts<'a> {
+    /// One of several targets' headers: without `label_color`, the name is
+    /// bold but not colored.
+    pub is_multi: bool,
+    pub mode_label: &'a str,
+    pub log_fmt: &'a str,
+    pub tick_count: u64,
+    pub label_color: Option<Color>,
+    pub show_mode_badge: bool,
+    pub badge_pad_w: usize,
+    pub max_width: u16,
+    pub sort_arrow: Option<bool>,
+    pub show_trailing_trend: bool,
+}
+
+pub fn build_header_line<'a>(s: &TargetState, args: &Args, opts: &HeaderLineOpts) -> Line<'a> {
+    let &HeaderLineOpts {
+        is_multi,
+        mode_label,
+        log_fmt,
+        tick_count,
+        label_color,
+        show_mode_badge,
+        badge_pad_w,
+        max_width,
+        sort_arrow,
+        show_trailing_trend,
+    } = opts;
     let label_style = if s.threshold_flash > 0 && s.threshold_flash % 2 == 1 {
         Style::default()
             .fg(args.theme.hostname_flash_fg)
@@ -696,7 +710,6 @@ pub struct KeysPrefix {
 }
 
 /// Builds a dim column-name header line whose labels align with the live stats row.
-#[allow(clippy::too_many_arguments)]
 pub fn build_stats_keys_line(
     pfx: &KeysPrefix,
     cw: &ColWidths,
@@ -705,9 +718,7 @@ pub fn build_stats_keys_line(
     show_drp: bool,
     show_dup: bool,
     ascii: bool,
-    theme: &Theme,
 ) -> Line<'static> {
-    let _ = theme;
     let k = KeyLabels::default();
     let mut spans = keys_prefix_spans(pfx, &k);
 
@@ -864,25 +875,45 @@ pub fn render_col_key_rule(
     frame.render_widget(Paragraph::new(rule), rule_area);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_stats_line<'a>(
-    s: &TargetState,
-    ascii: bool,
-    stats_window: bool,
-    shared_scale: f64,
-    cw: &ColWidths,
-    show_range: bool,
-    show_status_badge: bool,
-    show_current_rtt: bool,
-    theme: &Theme,
-    show_drp: bool,
-    show_dup: bool,
-    tick: u64,
-    gap: usize,
-    verbose_labels: bool,
-    interval_ms: u64,
-    graph_interval_ms: u64,
-) -> Line<'a> {
+/// How `build_stats_line` lays out a target's stats.
+pub struct StatsLineOpts<'a> {
+    pub ascii: bool,
+    /// The window's stats rather than the whole run's.
+    pub stats_window: bool,
+    pub shared_scale: f64,
+    pub cw: &'a ColWidths,
+    pub show_range: bool,
+    pub show_status_badge: bool,
+    pub show_current_rtt: bool,
+    pub theme: &'a Theme,
+    pub show_drp: bool,
+    pub show_dup: bool,
+    pub tick: u64,
+    pub gap: usize,
+    /// Full-word labels ("jitter ") instead of glyphs.
+    pub verbose_labels: bool,
+    pub interval_ms: u64,
+    pub graph_interval_ms: u64,
+}
+
+pub fn build_stats_line<'a>(s: &TargetState, opts: &StatsLineOpts) -> Line<'a> {
+    let &StatsLineOpts {
+        ascii,
+        stats_window,
+        shared_scale,
+        cw,
+        show_range,
+        show_status_badge,
+        show_current_rtt,
+        theme,
+        show_drp,
+        show_dup,
+        tick,
+        gap,
+        verbose_labels,
+        interval_ms,
+        graph_interval_ms,
+    } = opts;
     let is_drop = s
         .history
         .iter()
@@ -1591,29 +1622,59 @@ impl StatsLine<'_> {
 
 /// One-row combined line for multi-target fullscreen (used when width >= 120):
 ///   [label padded]  [stats]  [mode  spinner/changes]
-#[allow(clippy::too_many_arguments)]
+/// How list-style rows are laid out; the same for every row.
+pub struct RowLayout<'a> {
+    pub col_widths: &'a ColWidths,
+    /// Some(m) when all targets share mode m → suppress badge if this target matches
+    pub global_mode: Option<&'a str>,
+    pub badge_pad_w: usize,
+    /// fixed width of ip-changes slot (0 = no target has changes > 1)
+    pub ip_changes_slot_w: usize,
+    pub show_drp: bool,
+    pub show_dup: bool,
+    pub gap: usize,
+    pub addr_gap: usize,
+}
+
+/// One list-style row's own parts.
+pub struct CombinedRow<'a> {
+    pub mode_label: &'a str,
+    pub label_color: Color,
+    pub sort_arrow: Option<bool>,
+    pub show_inline_trend: bool,
+    pub post_badge_spans: Vec<Span<'static>>,
+    pub trailing_indicators: bool,
+    pub skip_current_rtt: bool,
+}
+
 pub fn build_combined_row_line<'a>(
     s: &TargetState,
     args: &Args,
-    mode_label: &str,
-    col_widths: &ColWidths,
-    label_color: Color,
+    row: CombinedRow,
+    layout: &RowLayout,
     shared_scale: f64,
     tick: u64,
     log_fmt: &str,
-    global_mode: Option<&str>, // Some(m) when all targets share mode m → suppress badge if this target matches
-    badge_pad_w: usize,
-    ip_changes_slot_w: usize, // fixed width of ip-changes slot (0 = no target has changes > 1)
-    sort_arrow: Option<bool>,
-    show_drp: bool,
-    show_dup: bool,
-    show_inline_trend: bool,
-    post_badge_spans: Vec<Span<'static>>,
-    trailing_indicators: bool,
-    skip_current_rtt: bool,
-    gap: usize,
-    addr_gap: usize,
 ) -> Line<'a> {
+    let CombinedRow {
+        mode_label,
+        label_color,
+        sort_arrow,
+        show_inline_trend,
+        post_badge_spans,
+        trailing_indicators,
+        skip_current_rtt,
+    } = row;
+    let &RowLayout {
+        col_widths,
+        global_mode,
+        badge_pad_w,
+        ip_changes_slot_w,
+        show_drp,
+        show_dup,
+        gap,
+        addr_gap,
+    } = layout;
     // ── Label (with mode badge prefix when targets have mixed modes) ─────────
     let label_style = if s.threshold_flash > 0 && s.threshold_flash % 2 == 1 {
         Style::default()
@@ -1669,21 +1730,23 @@ pub fn build_combined_row_line<'a>(
     spans.extend(
         build_stats_line(
             s,
-            args.ascii,
-            args.is_window(),
-            shared_scale,
-            col_widths,
-            false,
-            false,
-            !skip_current_rtt,
-            &args.theme,
-            show_drp,
-            show_dup,
-            tick,
-            gap,
-            false,
-            args.interval,
-            args.graph_interval,
+            &StatsLineOpts {
+                ascii: args.ascii,
+                stats_window: args.is_window(),
+                shared_scale,
+                cw: col_widths,
+                show_range: false,
+                show_status_badge: false,
+                show_current_rtt: !skip_current_rtt,
+                theme: &args.theme,
+                show_drp,
+                show_dup,
+                tick,
+                gap,
+                verbose_labels: false,
+                interval_ms: args.interval,
+                graph_interval_ms: args.graph_interval,
+            },
         )
         .spans,
     );
@@ -1692,20 +1755,31 @@ pub fn build_combined_row_line<'a>(
         spans.push(log_badge_span(log_fmt, args));
     }
     if trailing_indicators {
-        if s.resolving {
-            spans.push(Span::raw("  "));
-            spans.push(resolving_span(tick, args));
-        }
-        if s.ip_changes > 1 {
-            let arrow = if args.ascii { "~" } else { "\u{21bb}" };
-            spans.push(Span::styled(
-                format!("  {}{}", arrow, s.ip_changes),
-                Style::default().fg(args.theme.ip_change),
-            ));
-        }
+        push_trailing_indicators(&mut spans, s, tick, args);
     }
 
     Line::from(spans)
+}
+
+/// The resolve spinner and IP-change count, when a combined row puts them at
+/// its end instead of in their slots.
+fn push_trailing_indicators(
+    spans: &mut Vec<Span<'static>>,
+    s: &TargetState,
+    tick: u64,
+    args: &Args,
+) {
+    if s.resolving {
+        spans.push(Span::raw("  "));
+        spans.push(resolving_span(tick, args));
+    }
+    if s.ip_changes > 1 {
+        let arrow = if args.ascii { "~" } else { "\u{21bb}" };
+        spans.push(Span::styled(
+            format!("  {}{}", arrow, s.ip_changes),
+            Style::default().fg(args.theme.ip_change),
+        ));
+    }
 }
 
 /// ▲/▼ (then `pad`) when the target just moved up or down in the sort, else
@@ -3854,31 +3928,17 @@ pub fn render_area_graph_multi(
         if captions {
             let origin = (area.x + y_label_w, area.y + c.blank_top_rows as u16);
             let geometry = (area, c.graph_h, cache_key_scale);
-            render_left_captions(
-                f,
-                origin,
-                states,
-                &targets,
-                &paint_order,
-                &c.col_heights,
-                c.graph_h,
-                c.sub_rows,
+            let lines = PlottedLines {
+                targets: &targets,
+                paint_order: &paint_order,
+                col_heights: &c.col_heights,
+                graph_h: c.graph_h,
+                sub_rows: c.sub_rows,
                 total_cols,
-                geometry,
-                label_col,
-                args,
-            );
+            };
+            render_left_captions(f, origin, states, &lines, geometry, label_col, args);
             if label_col {
-                render_line_end_labels(
-                    f,
-                    origin,
-                    &targets,
-                    &paint_order,
-                    &c.col_heights,
-                    c.graph_h,
-                    c.sub_rows,
-                    args,
-                );
+                render_line_end_labels(f, origin, &lines, args);
             }
         }
     });
@@ -4092,21 +4152,30 @@ fn multi_graph_lines(
     lines
 }
 
+/// The multi-target graph's lines as drawn this frame, for labelling them.
+struct PlottedLines<'a> {
+    targets: &'a [MultiTargetInfo],
+    paint_order: &'a [usize],
+    /// Per column, each target's height in sub-rows (None: no point there).
+    col_heights: &'a [Vec<Option<usize>>],
+    graph_h: usize,
+    sub_rows: usize,
+    total_cols: usize,
+}
+
 /// Writes each target's tag letter one column right of its newest point, on
 /// that point's row (`origin` is the top-left graph cell, right of the y-axis).
 /// A drop at the newest column labels the bottom row, where its marker sits.
 /// Colliding labels are spread out by `place_line_labels`, front-most first.
-#[allow(clippy::too_many_arguments)]
-fn render_line_end_labels(
-    f: &mut Frame,
-    origin: (u16, u16),
-    targets: &[MultiTargetInfo],
-    paint_order: &[usize],
-    col_heights: &[Vec<Option<usize>>],
-    graph_h: usize,
-    sub_rows: usize,
-    args: &Args,
-) {
+fn render_line_end_labels(f: &mut Frame, origin: (u16, u16), lines: &PlottedLines, args: &Args) {
+    let &PlottedLines {
+        targets,
+        paint_order,
+        col_heights,
+        graph_h,
+        sub_rows,
+        ..
+    } = lines;
     if graph_h == 0 {
         return;
     }
@@ -4341,21 +4410,23 @@ fn place_captions(
 /// caption just above its line. The line row is the median of the line's rows
 /// under the caption, settled over time so the caption doesn't hop as data
 /// scrolls. Front-most targets are placed first.
-#[allow(clippy::too_many_arguments)]
 fn render_left_captions(
     f: &mut Frame,
     origin: (u16, u16),
     states: &[TargetState],
-    targets: &[MultiTargetInfo],
-    paint_order: &[usize],
-    col_heights: &[Vec<Option<usize>>],
-    graph_h: usize,
-    sub_rows: usize,
-    total_cols: usize,
+    lines: &PlottedLines,
     geometry: (Rect, usize, u64),
     show_tags: bool,
     args: &Args,
 ) {
+    let &PlottedLines {
+        targets,
+        paint_order,
+        col_heights,
+        graph_h,
+        sub_rows,
+        total_cols,
+    } = lines;
     if graph_h < 2 {
         return;
     }
@@ -4547,6 +4618,27 @@ mod quality_column_tests {
     use super::*;
     use crate::cli::ExtraStat;
 
+    /// Stats line options for tests: no extras, gap 2, 1 s intervals.
+    fn test_stats_opts<'a>(cw: &'a ColWidths, theme: &'a Theme) -> StatsLineOpts<'a> {
+        StatsLineOpts {
+            ascii: false,
+            stats_window: false,
+            shared_scale: 50.0,
+            cw,
+            show_range: false,
+            show_status_badge: false,
+            show_current_rtt: false,
+            theme,
+            show_drp: false,
+            show_dup: false,
+            tick: 0,
+            gap: 2,
+            verbose_labels: false,
+            interval_ms: 1_000,
+            graph_interval_ms: 1_000,
+        }
+    }
+
     fn text(line: &Line) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
     }
@@ -4585,12 +4677,9 @@ mod quality_column_tests {
             inline_range_spans: vec![],
         };
         let hdr = text(&build_stats_keys_line(
-            &pfx, &cw, 2, false, false, false, false, &theme,
+            &pfx, &cw, 2, false, false, false, false,
         ));
-        let row = text(&build_stats_line(
-            &states[0], false, false, 50.0, &cw, false, false, false, &theme, false, false, 0, 2,
-            false, 1_000, 1_000,
-        ));
+        let row = text(&build_stats_line(&states[0], &test_stats_opts(&cw, &theme)));
         // Last match: the status text before it may contain the same word.
         let col = |s: &str, needle: &str| {
             s.chars()
@@ -4646,12 +4735,9 @@ mod quality_column_tests {
             inline_range_spans: vec![],
         };
         let hdr = text(&build_stats_keys_line(
-            &pfx, &cw, 2, false, false, false, false, &theme,
+            &pfx, &cw, 2, false, false, false, false,
         ));
-        let row = text(&build_stats_line(
-            &states[0], false, false, 50.0, &cw, false, false, false, &theme, false, false, 0, 2,
-            false, 1_000, 1_000,
-        ));
+        let row = text(&build_stats_line(&states[0], &test_stats_opts(&cw, &theme)));
         let col = |s: &str, needle: &str| {
             s.chars()
                 .collect::<Vec<_>>()

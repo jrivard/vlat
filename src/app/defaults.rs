@@ -16,6 +16,10 @@
 //! The defaults file: reading it, writing it, and the "save defaults" dialog
 //! built from its current contents.
 
+use crate::ui::dialogs::{
+    DefaultsFileValues, DefaultsValues, DialogMode, SaveChoices, SaveDefaultsDialog,
+};
+
 fn writable_config_path() -> std::path::PathBuf {
     if let Ok(p) = std::env::var("VLAT_CONFIG") {
         return std::path::PathBuf::from(p);
@@ -23,43 +27,12 @@ fn writable_config_path() -> std::path::PathBuf {
     crate::paths::xdg_config_dir().join("vlat").join("defaults")
 }
 
-struct DefaultsFileData {
-    view: Option<String>,
-    theme: Option<String>,
-    sort: Option<String>,
-    keys: Option<String>,
-    window: Option<String>,
-    scale: Option<f64>,
-    span: Option<u64>,
-    columns: Option<String>,
-}
-
-fn read_defaults_file(path: &std::path::Path) -> DefaultsFileData {
+fn read_defaults_file(path: &std::path::Path) -> DefaultsFileValues {
     let content = match std::fs::read_to_string(path) {
         Ok(s) => s,
-        Err(_) => {
-            return DefaultsFileData {
-                view: None,
-                theme: None,
-                sort: None,
-                keys: None,
-                window: None,
-                scale: None,
-                span: None,
-                columns: None,
-            }
-        }
+        Err(_) => return DefaultsFileValues::default(),
     };
-    let mut d = DefaultsFileData {
-        view: None,
-        theme: None,
-        sort: None,
-        keys: None,
-        window: None,
-        scale: None,
-        span: None,
-        columns: None,
-    };
+    let mut d = DefaultsFileValues::default();
     for line in content.lines() {
         let trimmed = line.trim();
         let mut parts = trimmed.splitn(2, |c: char| c.is_whitespace() || c == '=');
@@ -90,7 +63,7 @@ fn read_defaults_file(path: &std::path::Path) -> DefaultsFileData {
                     .map(|ms| ms / 1000);
             }
             "--columns" => {
-                d.columns = Some(val);
+                d.cols = Some(val);
             }
             _ => {}
         }
@@ -98,36 +71,31 @@ fn read_defaults_file(path: &std::path::Path) -> DefaultsFileData {
     d
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn write_defaults_file(
     path: &std::path::Path,
-    view: Option<&str>,
-    theme: &str,
-    sort: &str,
-    keys: bool,
-    window: u64,
-    scale: Option<f64>,
-    span: Option<u64>,
-    cols: &str,
-    save_view: Option<bool>,
-    save_theme: Option<bool>,
-    save_sort: Option<bool>,
-    save_keys: Option<bool>,
-    save_window: Option<bool>,
-    save_scale: Option<bool>,
-    save_span: Option<bool>,
-    save_cols: Option<bool>,
+    current: &DefaultsValues,
+    save: SaveChoices,
 ) -> Result<(), String> {
+    let DefaultsValues {
+        view,
+        theme,
+        sort,
+        keys,
+        window,
+        scale,
+        span,
+        ref cols,
+    } = *current;
     // Auto is the default for --max-range and --span: saving it means taking the key out.
-    let save_scale = if save_scale == Some(true) && scale.is_none() {
+    let save_scale = if save.scale == Some(true) && scale.is_none() {
         Some(false)
     } else {
-        save_scale
+        save.scale
     };
-    let save_span = if save_span == Some(true) && span.is_none() {
+    let save_span = if save.span == Some(true) && span.is_none() {
         Some(false)
     } else {
-        save_span
+        save.span
     };
     let span_line = |v: u64| format!("--span={}", crate::cli::format_window_hms(v));
     let scale_line = |v: f64| {
@@ -149,16 +117,16 @@ pub(super) fn write_defaults_file(
     let keys = [
         key(
             "--view",
-            save_view,
+            save.view,
             format!("--view={}", view.unwrap_or("")),
             view.is_some(),
         ),
-        key("--theme", save_theme, format!("--theme={}", theme), true),
-        key("--sort", save_sort, format!("--sort={}", sort), true),
-        key("--keys", save_keys, format!("--keys={}", keys), true),
+        key("--theme", save.theme, format!("--theme={}", theme), true),
+        key("--sort", save.sort, format!("--sort={}", sort), true),
+        key("--keys", save.keys, format!("--keys={}", keys), true),
         key(
             "--window",
-            save_window,
+            save.window,
             format!("--window={}", crate::cli::format_window_hms(window)),
             true,
         ),
@@ -174,7 +142,7 @@ pub(super) fn write_defaults_file(
             span_line(span.unwrap_or(0)),
             span.is_some(),
         ),
-        key("--columns", save_cols, format!("--columns={}", cols), true),
+        key("--columns", save.cols, format!("--columns={}", cols), true),
     ];
 
     let existing = if path.exists() {
@@ -272,16 +240,12 @@ fn extra_stat_cli_name(stat: &crate::cli::ExtraStat) -> &'static str {
 
 pub(super) fn make_save_defaults_dialog(
     view_cli: Option<&'static str>,
-    theme_name: &'static str,
     sort_cli: &'static str,
     show_col_keys: bool,
-    window_secs: u64,
-    max_range: Option<f64>,
-    span_secs: Option<u64>,
-    extra_stats: &[crate::cli::ExtraStat],
-) -> crate::ui::dialogs::DialogMode {
+    args: &crate::cli::Args,
+) -> DialogMode {
+    let extra_stats = &args.extra_stats;
     let config_path = writable_config_path();
-    let f = read_defaults_file(&config_path);
     let has_view = view_cli.is_some();
 
     // Build CLI string for current extra_stats
@@ -314,40 +278,42 @@ pub(super) fn make_save_defaults_dialog(
         delta_parts.join(" ")
     };
 
-    crate::ui::dialogs::DialogMode::SaveDefaults {
-        view_name: view_cli,
-        theme_name,
-        sort_name: sort_cli,
+    DialogMode::SaveDefaults(SaveDefaultsDialog {
         config_path: config_path.display().to_string(),
-        save_view: None,
-        save_theme: None,
-        save_sort: None,
-        save_keys: None,
-        save_window: None,
-        save_scale: None,
-        save_span: None,
-        save_cols: None,
         cursor: if has_view { 0 } else { 1 },
-        keys_current: show_col_keys,
-        window_current: window_secs,
-        scale_current: max_range,
-        span_current: span_secs,
+        current: DefaultsValues {
+            view: view_cli,
+            theme: args.theme.name,
+            sort: sort_cli,
+            keys: show_col_keys,
+            window: args.window,
+            scale: args.max_range,
+            span: args.span,
+            cols: cols_cli,
+        },
         cols_delta,
-        cols_cli,
-        file_view: f.view,
-        file_theme: f.theme,
-        file_sort: f.sort,
-        file_keys: f.keys,
-        file_window: f.window,
-        file_scale: f.scale,
-        file_span: f.span,
-        file_cols: f.columns,
-    }
+        save: SaveChoices::default(),
+        file: read_defaults_file(&config_path),
+    })
 }
 
 #[cfg(test)]
 mod defaults_file_scale_tests {
     use super::*;
+
+    /// Current values with neither a max range nor a span.
+    fn test_values() -> DefaultsValues {
+        DefaultsValues {
+            view: Some("graph"),
+            theme: "nord",
+            sort: "none",
+            keys: true,
+            window: 3600,
+            scale: None,
+            span: None,
+            cols: "none".to_string(),
+        }
+    }
 
     fn write(
         dir: &std::path::Path,
@@ -357,26 +323,15 @@ mod defaults_file_scale_tests {
     ) -> String {
         let path = dir.join("defaults");
         std::fs::write(&path, existing).unwrap();
-        write_defaults_file(
-            &path,
-            Some("graph"),
-            "nord",
-            "none",
-            true,
-            3600,
+        let current = DefaultsValues {
             scale,
-            None,
-            "none",
-            None,
-            None,
-            None,
-            None,
-            None,
-            save_scale,
-            None,
-            None,
-        )
-        .unwrap();
+            ..test_values()
+        };
+        let save = SaveChoices {
+            scale: save_scale,
+            ..SaveChoices::default()
+        };
+        write_defaults_file(&path, &current, save).unwrap();
         std::fs::read_to_string(&path).unwrap()
     }
 
@@ -387,26 +342,15 @@ mod defaults_file_scale_tests {
         let path = dir.join("defaults");
         let write = |existing: &str, span: Option<u64>, save_span: Option<bool>| {
             std::fs::write(&path, existing).unwrap();
-            write_defaults_file(
-                &path,
-                Some("graph"),
-                "nord",
-                "none",
-                true,
-                3600,
-                None,
+            let current = DefaultsValues {
                 span,
-                "none",
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                save_span,
-                None,
-            )
-            .unwrap();
+                ..test_values()
+            };
+            let save = SaveChoices {
+                span: save_span,
+                ..SaveChoices::default()
+            };
+            write_defaults_file(&path, &current, save).unwrap();
             std::fs::read_to_string(&path).unwrap()
         };
         assert_eq!(

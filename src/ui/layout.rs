@@ -21,14 +21,15 @@ use super::{
         draw_frozen_notice, draw_help_dialog, draw_save_defaults_dialog, draw_sort_notice_dialog,
         draw_sort_picker_dialog, draw_stat_column_toggle_dialog, draw_theme_notice_dialog,
         draw_theme_picker_dialog, draw_view_notice_dialog, draw_view_picker_dialog,
-        draw_warning_dialog, DialogMode,
+        draw_warning_dialog, DialogMode, HelpDialog,
     },
     show_dups_any, trim_range_bar,
     widgets::{
         build_combined_row_line, build_current_rtt_spans, build_header_line, build_range_bar_spans,
         build_stats_keys_line, build_stats_line, build_status_badge_spans,
         build_target_sparkline_spans, inline_range_key, render_area_graph, render_area_graph_multi,
-        render_col_key_rule, KeysPrefix, SINGLE_RECENT_MAX_W, TARGET_SPARK_MIN,
+        render_col_key_rule, CombinedRow, KeysPrefix, RowLayout, SINGLE_RECENT_MAX_W,
+        TARGET_SPARK_MIN,
     },
     Theme,
 };
@@ -201,7 +202,6 @@ fn sort_tag(sort_mode: &SortMode) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn render_window_label(
     f: &mut Frame,
     area: Rect,
@@ -272,24 +272,61 @@ fn render_theme_label(f: &mut Frame, area: Rect, theme: &Theme, theme_changed: O
     );
 }
 
+/// What the dialogs drawn over a view need to know about it.
+pub struct DialogCtx<'a> {
+    pub args: &'a Args,
+    pub dialog: &'a DialogMode,
+    pub frozen: bool,
+    pub sort_mode: &'a SortMode,
+    pub tick: u64,
+    pub is_logging: bool,
+    /// The view's name, as the help and column dialogs know it.
+    pub view: &'a str,
+    pub target_count: usize,
+    /// Columns the view had no room for.
+    pub space_hidden: u32,
+    /// Columns hidden for having no data yet.
+    pub no_data: u32,
+    pub show_col_keys: bool,
+    pub show_headers: bool,
+}
+
+impl<'a> DialogCtx<'a> {
+    /// The dialog context for `view` showing `states`, as `ctx` has it.
+    pub fn for_view(
+        ctx: &ViewCtx<'a>,
+        states: &[TargetState],
+        view: &'a str,
+        space_hidden: u32,
+    ) -> Self {
+        let args = ctx.args;
+        DialogCtx {
+            args,
+            dialog: ctx.dialog,
+            frozen: ctx.frozen,
+            sort_mode: ctx.sort_mode,
+            tick: ctx.tick,
+            is_logging: !ctx.log_fmt.is_empty(),
+            view,
+            target_count: states.len(),
+            space_hidden,
+            no_data: compute_no_data(states, &args.extra_stats, &args.hidden_base_stats),
+            show_col_keys: ctx.show_col_keys,
+            show_headers: ctx.show_headers,
+        }
+    }
+}
+
 /// Helper to render floating dialogs (warning, help, explain, filename, freeze notice).
-#[allow(clippy::too_many_arguments)]
-pub fn render_dialogs(
-    f: &mut Frame,
-    area: Rect,
-    args: &Args,
-    dialog: &DialogMode,
-    frozen: bool,
-    sort_mode: &SortMode,
-    target_count: usize,
-    current_view: &str,
-    tick: u64,
-    is_logging: bool,
-    space_hidden: u32,
-    no_data: u32,
-    show_col_keys: bool,
-    show_headers: bool,
-) {
+pub fn render_dialogs(f: &mut Frame, area: Rect, dc: &DialogCtx) {
+    let &DialogCtx {
+        args,
+        dialog,
+        frozen,
+        tick,
+        target_count,
+        ..
+    } = dc;
     match dialog {
         DialogMode::None => {}
         DialogMode::Warning { .. }
@@ -298,19 +335,7 @@ pub fn render_dialogs(
         | DialogMode::AxisNotice { .. }
         | DialogMode::ThemeNotice { .. }
         | DialogMode::ViewNotice { .. } => render_notice(f, area, args, dialog),
-        DialogMode::Help { .. } => render_help(
-            f,
-            area,
-            args,
-            dialog,
-            frozen,
-            sort_mode,
-            target_count,
-            current_view,
-            is_logging,
-            show_col_keys,
-            show_headers,
-        ),
+        DialogMode::Help { .. } => render_help(f, area, dc),
         DialogMode::Explain { scroll } => {
             draw_explain_dialog(f, area, *scroll, args.ascii, &args.theme);
         }
@@ -337,16 +362,12 @@ pub fn render_dialogs(
         DialogMode::SpanPicker(p) => {
             super::dialogs::draw_span_picker_dialog(f, area, args.ascii, &args.theme, p);
         }
-        DialogMode::SaveDefaults { .. } => render_save_defaults(f, area, args, dialog),
-        DialogMode::StatColumnToggle { cursor, identity } => render_stat_toggle(
-            f,
-            area,
-            args,
-            (*cursor, identity),
-            (space_hidden, no_data),
-            current_view,
-            show_headers,
-        ),
+        DialogMode::SaveDefaults(d) => {
+            draw_save_defaults_dialog(f, area, args.ascii, &args.theme, d);
+        }
+        DialogMode::StatColumnToggle { cursor, identity } => {
+            render_stat_toggle(f, area, dc, *cursor, identity);
+        }
         DialogMode::SortPicker { cursor, .. } => {
             draw_sort_picker_dialog(f, area, args.ascii, &args.theme, *cursor, args.reverse_sort);
         }
@@ -432,28 +453,26 @@ fn secs_left(dismiss_at: &crate::time::Instant) -> u64 {
         .as_secs()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_help(
-    f: &mut Frame,
-    area: Rect,
-    args: &Args,
-    dialog: &DialogMode,
-    frozen: bool,
-    sort_mode: &SortMode,
-    target_count: usize,
-    current_view: &str,
-    is_logging: bool,
-    show_col_keys: bool,
-    show_headers: bool,
-) {
+fn render_help(f: &mut Frame, area: Rect, dc: &DialogCtx) {
+    let &DialogCtx {
+        args,
+        dialog,
+        frozen,
+        sort_mode,
+        is_logging,
+        view: current_view,
+        target_count,
+        show_col_keys,
+        show_headers,
+        ..
+    } = dc;
     let DialogMode::Help {
-        page,
-        scroll,
         dismiss_at,
         logo,
         cursor,
         sub_menu,
         collapsed,
+        ..
     } = dialog
     else {
         return;
@@ -465,97 +484,25 @@ fn render_help(
         sort_mode.as_str()
     };
     let extra_cols_on = !args.extra_stats.is_empty();
-    draw_help_dialog(
-        f,
-        area,
-        *page,
-        *scroll,
-        args.ascii,
-        &args.theme,
+    let help = HelpDialog {
+        logo,
+        cursor: *cursor,
+        sub_menu: sub_menu.as_ref(),
+        collapsed,
         secs_left,
+        current_view,
         sort_name,
         frozen,
-        current_view,
-        logo,
-        args.window,
-        *cursor,
-        sub_menu.as_ref(),
+        window_secs: args.window,
         is_logging,
         show_col_keys,
         show_headers,
         extra_cols_on,
-        collapsed,
         target_count,
-        args.max_range,
-        args.span,
-    );
-}
-
-fn render_save_defaults(f: &mut Frame, area: Rect, args: &Args, dialog: &DialogMode) {
-    let DialogMode::SaveDefaults {
-        view_name,
-        theme_name,
-        sort_name,
-        config_path,
-        save_view,
-        save_theme,
-        save_sort,
-        save_keys,
-        save_window,
-        save_scale,
-        save_span,
-        save_cols,
-        cursor,
-        keys_current,
-        window_current,
-        scale_current,
-        span_current,
-        cols_delta,
-        file_view,
-        file_theme,
-        file_sort,
-        file_keys,
-        file_window,
-        file_scale,
-        file_span,
-        file_cols,
-        ..
-    } = dialog
-    else {
-        return;
+        max_range: args.max_range,
+        span_secs: args.span,
     };
-    draw_save_defaults_dialog(
-        f,
-        area,
-        *view_name,
-        theme_name,
-        sort_name,
-        config_path,
-        *save_view,
-        *save_theme,
-        *save_sort,
-        *save_keys,
-        *save_window,
-        *save_scale,
-        *save_span,
-        *save_cols,
-        *cursor,
-        *keys_current,
-        *window_current,
-        *scale_current,
-        *span_current,
-        cols_delta,
-        file_view.as_deref(),
-        file_theme.as_deref(),
-        file_sort.as_deref(),
-        file_keys.as_deref(),
-        file_window.as_deref(),
-        *file_scale,
-        *file_span,
-        file_cols.as_deref(),
-        args.ascii,
-        &args.theme,
-    );
+    draw_help_dialog(f, area, args.ascii, &args.theme, &help);
 }
 
 /// The column toggle dialog; the single view's 'status' row reflects its own
@@ -563,12 +510,18 @@ fn render_save_defaults(f: &mut Frame, area: Rect, args: &Args, dialog: &DialogM
 fn render_stat_toggle(
     f: &mut Frame,
     area: Rect,
-    args: &Args,
-    (cursor, identity): (usize, &[bool; 5]),
-    (space_hidden, no_data): (u32, u32),
-    current_view: &str,
-    show_headers: bool,
+    dc: &DialogCtx,
+    cursor: usize,
+    identity: &[bool; 5],
 ) {
+    let &DialogCtx {
+        args,
+        view: current_view,
+        space_hidden,
+        no_data,
+        show_headers,
+        ..
+    } = dc;
     // The single view's 'status' row reflects its own flag, not the list column.
     let single_extra: Vec<ExtraStat>;
     let extra_stats: &[ExtraStat] = if current_view == "single" {
@@ -583,20 +536,18 @@ fn render_stat_toggle(
     } else {
         &args.extra_stats
     };
-    draw_stat_column_toggle_dialog(
-        f,
-        area,
-        cursor,
+    let on = super::dialogs::ColumnsOn {
         identity,
         extra_stats,
-        &args.hidden_base_stats,
-        space_hidden,
+        hidden_base: &args.hidden_base_stats,
+    };
+    let hidden = super::dialogs::ColumnsHidden {
+        space: space_hidden,
         no_data,
-        super::dialogs::stat_toggles_not_in_view(current_view),
-        super::dialogs::columns_hidden_by_headers(current_view, show_headers),
-        args.ascii,
-        &args.theme,
-    );
+        not_in_view: super::dialogs::stat_toggles_not_in_view(current_view),
+        by_headers: super::dialogs::columns_hidden_by_headers(current_view, show_headers),
+    };
+    draw_stat_column_toggle_dialog(f, area, cursor, &on, hidden, args.ascii, &args.theme);
 }
 
 /// The dialog (if any) and freeze notice over a full-screen view, with
@@ -608,24 +559,8 @@ pub fn render_view_dialogs(
     view: &str,
     space_hidden: u32,
 ) {
-    let args = ctx.args;
-    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(
-        frame,
-        frame.area(),
-        args,
-        ctx.dialog,
-        ctx.frozen,
-        ctx.sort_mode,
-        states.len(),
-        view,
-        ctx.tick,
-        !ctx.log_fmt.is_empty(),
-        space_hidden,
-        no_data,
-        ctx.show_col_keys,
-        ctx.show_headers,
-    );
+    let dc = DialogCtx::for_view(ctx, states, view, space_hidden);
+    render_dialogs(frame, frame.area(), &dc);
 }
 
 /// Draws the "terminal too small" notice when the frame is smaller than
@@ -750,22 +685,23 @@ fn dim_color(color: Color, factor: f64) -> Color {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The single view's recent-history rows, one per sample, into the first
+/// `n_hist` of `chunks`.
 fn render_single_target_history(
     f: &mut Frame,
     chunks: &[Rect],
-    offset: usize,
     n_hist: usize,
-    since: usize,
     max_bar_w: usize,
     state: &TargetState,
     args: &Args,
     shared_scale: f64,
 ) {
-    // `since` (the first successful reply's index) keeps a long pre-success drop
-    // backlog out of the block: with `n_hist` now reserved at its final size (see
-    // draw_single_ui), taking the last `n_hist` non-pending samples unrestricted
-    // would reach back past the first success into that backlog to pad itself out.
+    // Starting at `since` (the first successful reply's index) keeps a long
+    // pre-success drop backlog out of the block: with `n_hist` now reserved at
+    // its final size (see draw_single_ui), taking the last `n_hist`
+    // non-pending samples unrestricted would reach back past the first success
+    // into that backlog to pad itself out.
+    let since = state.first_success_idx.unwrap_or(0);
     let mut recent: Vec<(Sample, u8)> = state
         .history
         .iter()
@@ -778,7 +714,7 @@ fn render_single_target_history(
     recent.reverse(); // oldest at index 0
 
     for row in 0..n_hist {
-        let chunk = chunks[offset + row];
+        let chunk = chunks[row];
 
         if row >= recent.len() {
             continue;
@@ -1016,11 +952,7 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         col_widths,
         shared_scale,
         log_fmt,
-        dialog,
-        tick,
-        frozen,
         sort_order,
-        sort_mode,
         show_col_keys,
         ..
     } = ctx;
@@ -1091,23 +1023,12 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         f.render_widget(Paragraph::new(line), content_area);
     }
 
-    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(
-        f,
-        area,
-        args,
-        dialog,
-        frozen,
-        sort_mode,
-        states.len(),
-        "list",
-        tick,
-        !log_fmt.is_empty(),
-        fit.space_hidden,
-        no_data,
-        show_col_keys,
-        false,
-    );
+    // The list view has no per-target statistics rows to hide.
+    let dc = DialogCtx {
+        show_headers: false,
+        ..DialogCtx::for_view(ctx, states, "list", fit.space_hidden)
+    };
+    render_dialogs(f, area, &dc);
 }
 
 /// One target's row as the list and graph views lay it out: `color` for its
@@ -1135,28 +1056,26 @@ pub(super) fn fit_row_line(
         shared_scale,
         fit.range_keys,
     );
-    build_combined_row_line(
-        state,
-        args,
+    let row = CombinedRow {
         mode_label,
-        &fit.cw,
-        color,
-        shared_scale,
-        tick,
-        log_fmt,
-        fit.global_mode,
-        fit.badge_pad_w,
-        fit.ip_changes_slot_w,
+        label_color: color,
         sort_arrow,
-        fit.show_drp,
-        fit.show_dup,
-        false,
-        post_badge,
-        false,
-        true,
-        fit.gap,
-        fit.addr_gap,
-    )
+        show_inline_trend: false,
+        post_badge_spans: post_badge,
+        trailing_indicators: false,
+        skip_current_rtt: true,
+    };
+    let layout = RowLayout {
+        col_widths: &fit.cw,
+        global_mode: fit.global_mode,
+        badge_pad_w: fit.badge_pad_w,
+        ip_changes_slot_w: fit.ip_changes_slot_w,
+        show_drp: fit.show_drp,
+        show_dup: fit.show_dup,
+        gap: fit.gap,
+        addr_gap: fit.addr_gap,
+    };
+    build_combined_row_line(state, args, row, &layout, shared_scale, tick, log_fmt)
 }
 
 /// Column fit shared by a list-style key header and the rows under it (the
@@ -1289,7 +1208,6 @@ pub(super) fn render_list_keys(
         fit.show_drp,
         fit.show_dup,
         args.ascii,
-        &args.theme,
     );
     render_col_key_rule(f, hdr, hdr_area, rule_area, args.ascii, &args.theme);
 }
@@ -1505,12 +1423,7 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         args,
         mode_labels,
         col_widths,
-        log_fmt,
-        dialog,
-        tick,
-        frozen,
         sort_order,
-        sort_mode,
         ..
     } = ctx;
     let area = f.area();
@@ -1546,23 +1459,13 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         layout.show_drp,
         layout.show_dup,
     );
-    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(
-        f,
-        area,
-        args,
-        dialog,
-        frozen,
-        sort_mode,
-        states.len(),
-        "single",
-        tick,
-        !log_fmt.is_empty(),
-        space_hidden,
-        no_data,
-        false,
-        false,
-    );
+    // The single view has neither column keys nor statistics rows.
+    let dc = DialogCtx {
+        show_col_keys: false,
+        show_headers: false,
+        ..DialogCtx::for_view(ctx, states, "single", space_hidden)
+    };
+    render_dialogs(f, area, &dc);
 }
 
 /// The single view's name/address line, `width` wide.
@@ -1576,20 +1479,19 @@ fn single_header_line(
     let show_mode_badge =
         super::mode_badge_visible(args.column_vis.mode, &[mode_label.to_string()]);
     let badge_pad_w = if show_mode_badge { mode_label.len() } else { 0 };
-    build_header_line(
-        state,
-        args,
-        false,
+    let opts = super::widgets::HeaderLineOpts {
+        is_multi: false,
         mode_label,
-        ctx.log_fmt,
-        ctx.tick,
-        None,
+        log_fmt: ctx.log_fmt,
+        tick_count: ctx.tick,
+        label_color: None,
         show_mode_badge,
         badge_pad_w,
-        width,
-        None,
-        false,
-    )
+        max_width: width,
+        sort_arrow: None,
+        show_trailing_trend: false,
+    };
+    build_header_line(state, args, &opts)
 }
 
 /// The one line shown before the first successful reply.
@@ -1740,13 +1642,10 @@ fn render_single_nominal(
         const HIST_LINE_MAX_W: usize = 80; // RTT label + gap + bar
         let hist_content_w = content_w.min(HIST_LINE_MAX_W);
         let hist_max_bar_w = hist_content_w.saturating_sub(6); // 5 RTT label + 1 gap
-        let since = state.first_success_idx.unwrap_or(0);
         render_single_target_history(
             f,
             &chunks,
-            0,
             n_hist,
-            since,
             hist_max_bar_w,
             state,
             args,
@@ -1883,44 +1782,41 @@ fn single_stat_page_line(
     let mut page_cw = layout.effective_cw.clone();
     page_cw.hidden_base_stats = page_hidden;
     page_cw.stat_order = page_stat_order;
-    build_stats_line(
-        state,
-        args.ascii,
-        args.is_window(),
+    let opts = super::widgets::StatsLineOpts {
+        ascii: args.ascii,
+        stats_window: args.is_window(),
         shared_scale,
-        &page_cw,
-        false,
-        false,
-        false,
-        &args.theme,
-        page_show_drp,
-        page_show_dup,
+        cw: &page_cw,
+        show_range: false,
+        show_status_badge: false,
+        show_current_rtt: false,
+        theme: &args.theme,
+        show_drp: page_show_drp,
+        show_dup: page_show_dup,
         tick,
         gap,
-        true,
-        args.interval,
-        args.graph_interval,
-    )
+        verbose_labels: true,
+        interval_ms: args.interval,
+        graph_interval_ms: args.graph_interval,
+    };
+    build_stats_line(state, &opts)
 }
 
 /// Helper to render common fullscreen overlays (dialogs, window span, theme labels, freeze notice).
-#[allow(clippy::too_many_arguments)]
 fn render_fullscreen_overlays(
     f: &mut Frame,
     area: Rect,
     states: &[TargetState],
-    args: &Args,
-    dialog: &DialogMode,
-    frozen: bool,
-    sort_mode: &SortMode,
+    ctx: &ViewCtx,
     sort_mode_changed: Option<Instant>,
-    _show_legend: bool,
-    tick: u64,
-    is_logging: bool,
     space_hidden: u32,
-    show_col_keys: bool,
-    show_headers: bool,
 ) {
+    let &ViewCtx {
+        args,
+        sort_mode,
+        show_headers,
+        ..
+    } = ctx;
     // Window span - bottom-right corner overlay (suppressed in fullscreen when showing lifetime stats)
     if args.is_window() {
         let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("graph", show_headers);
@@ -1936,23 +1832,8 @@ fn render_fullscreen_overlays(
     }
     render_theme_label(f, area, &args.theme, args.theme_changed);
 
-    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(
-        f,
-        area,
-        args,
-        dialog,
-        frozen,
-        sort_mode,
-        states.len(),
-        "graph",
-        tick,
-        is_logging,
-        space_hidden,
-        no_data,
-        show_col_keys,
-        show_headers,
-    );
+    let dc = DialogCtx::for_view(ctx, states, "graph", space_hidden);
+    render_dialogs(f, area, &dc);
 }
 
 pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx: &ViewCtx) {
@@ -1961,10 +1842,7 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
         col_widths,
         shared_scale,
         log_fmt,
-        dialog,
         tick,
-        frozen,
-        sort_mode,
         show_headers,
         show_col_keys,
         ..
@@ -2043,17 +1921,9 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
         f,
         area,
         std::slice::from_ref(s),
-        args,
-        dialog,
-        frozen,
-        sort_mode,
+        ctx,
         None,
-        false,
-        tick,
-        !log_fmt.is_empty(),
         fit.space_hidden,
-        show_col_keys,
-        show_headers,
     );
 }
 
@@ -2091,12 +1961,7 @@ pub fn draw_fullscreen_multi_ui(
         mode_labels,
         col_widths,
         shared_scale,
-        log_fmt,
-        dialog,
-        tick,
-        sort_mode,
         sort_mode_changed,
-        frozen,
         show_headers,
         show_col_keys,
         ..
@@ -2180,22 +2045,7 @@ pub fn draw_fullscreen_multi_ui(
         ctx,
     );
 
-    render_fullscreen_overlays(
-        f,
-        area,
-        states,
-        args,
-        dialog,
-        frozen,
-        sort_mode,
-        sort_mode_changed,
-        true,
-        tick,
-        !log_fmt.is_empty(),
-        fit.space_hidden,
-        show_col_keys,
-        show_headers,
-    );
+    render_fullscreen_overlays(f, area, states, ctx, sort_mode_changed, fit.space_hidden);
 }
 
 /// One header-and-stats row per target, in sort order, into `row_areas`.

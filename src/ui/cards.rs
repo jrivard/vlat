@@ -452,7 +452,6 @@ fn panel_rtt_line(state: &TargetState, args: &Args, target_color: Color) -> Line
 
 // ── public draw entry point ───────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 pub fn draw_cards(
     frame: &mut Frame,
     states: &[TargetState],

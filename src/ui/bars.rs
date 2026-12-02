@@ -154,18 +154,21 @@ fn dim(r: u8, g: u8, b: u8, f: f64) -> Color {
 
 // ── buffer-only chart renderer ────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 fn render_bars_chart(
     buf: &mut ratatui::buffer::Buffer,
     body: Rect,
     states: &[TargetState],
     bars: &mut BarsState,
-    shared_scale: f64,
-    sort_order: &[usize],
-    args: &Args,
+    ctx: &ViewCtx,
     chart_h: u16,
     col_w: u16,
 ) {
+    let &ViewCtx {
+        args,
+        shared_scale,
+        sort_order,
+        ..
+    } = ctx;
     let n = states.len();
     let ascii = args.ascii;
     let clip_x = body.x + body.width;
@@ -474,12 +477,10 @@ fn draw_ghost(
 
 // ── public draw entry point ───────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 pub fn draw_bars(frame: &mut Frame, states: &[TargetState], bars: &mut BarsState, ctx: &ViewCtx) {
     let &ViewCtx {
         args,
         mode_labels,
-        shared_scale,
         sort_order,
         sort_mode,
         sort_mode_changed,
@@ -552,17 +553,7 @@ pub fn draw_bars(frame: &mut Frame, states: &[TargetState], bars: &mut BarsState
     // Buffer pass: Y-axis, scale labels, bar columns, ghost trails, avg lines.
     {
         let buf = frame.buffer_mut();
-        render_bars_chart(
-            buf,
-            body,
-            states,
-            bars,
-            shared_scale,
-            sort_order,
-            args,
-            chart_h,
-            col_w,
-        );
+        render_bars_chart(buf, body, states, bars, ctx, chart_h, col_w);
     }
 
     // Widget pass: per-column footer (bold label + current RTT / avg line).

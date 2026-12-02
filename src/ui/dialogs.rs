@@ -303,6 +303,59 @@ pub enum AxisField {
     Y,
 }
 
+/// The settings the defaults file can save, as the session has them now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefaultsValues {
+    pub view: Option<&'static str>,
+    pub theme: &'static str,
+    pub sort: &'static str,
+    pub keys: bool,
+    pub window: u64,
+    pub scale: Option<f64>,
+    pub span: Option<u64>,
+    /// The columns as a --columns value.
+    pub cols: String,
+}
+
+/// What to do with each setting the defaults file can save: Some(true) =
+/// save the current value, Some(false) = clear the key, None = leave it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SaveChoices {
+    pub view: Option<bool>,
+    pub theme: Option<bool>,
+    pub sort: Option<bool>,
+    pub keys: Option<bool>,
+    pub window: Option<bool>,
+    pub scale: Option<bool>,
+    pub span: Option<bool>,
+    pub cols: Option<bool>,
+}
+
+/// The settings as the defaults file has them; None where it doesn't set one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DefaultsFileValues {
+    pub view: Option<String>,
+    pub theme: Option<String>,
+    pub sort: Option<String>,
+    pub keys: Option<String>,
+    pub window: Option<String>,
+    pub scale: Option<f64>,
+    pub span: Option<u64>,
+    pub cols: Option<String>,
+}
+
+/// The "save defaults" dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaveDefaultsDialog {
+    pub config_path: String,
+    pub cursor: usize,
+    pub current: DefaultsValues,
+    /// The current columns as a change from the default set, for display.
+    pub cols_delta: String,
+    pub save: SaveChoices,
+    pub file: DefaultsFileValues,
+}
+
 // Only one dialog exists at a time, so the size of SaveDefaults doesn't matter.
 #[allow(clippy::large_enum_variant)]
 #[derive(PartialEq)]
@@ -394,35 +447,7 @@ pub enum DialogMode {
         cursor: usize,
         identity: [bool; 5],
     },
-    SaveDefaults {
-        view_name: Option<&'static str>,
-        theme_name: &'static str,
-        sort_name: &'static str,
-        config_path: String,
-        save_view: Option<bool>,
-        save_theme: Option<bool>,
-        save_sort: Option<bool>,
-        save_keys: Option<bool>,
-        save_window: Option<bool>,
-        save_scale: Option<bool>,
-        save_span: Option<bool>,
-        save_cols: Option<bool>,
-        cursor: usize,
-        keys_current: bool,
-        window_current: u64,
-        scale_current: Option<f64>,
-        span_current: Option<u64>,
-        cols_delta: String,
-        cols_cli: String,
-        file_view: Option<String>,
-        file_theme: Option<String>,
-        file_sort: Option<String>,
-        file_keys: Option<String>,
-        file_window: Option<String>,
-        file_scale: Option<f64>,
-        file_span: Option<u64>,
-        file_cols: Option<String>,
-    },
+    SaveDefaults(SaveDefaultsDialog),
 }
 
 /// Returns the ideal height (content lines + 2 border rows) for the help dialog.
@@ -640,17 +665,14 @@ pub fn draw_theme_notice_dialog(
     theme_name: &str,
     secs_left: u64,
 ) {
-    draw_value_notice(
-        f,
-        area,
-        theme,
-        " t \u{2014} theme changed ",
-        "theme",
-        theme_name,
-        "",
-        None,
-        secs_left,
-    );
+    let notice = ValueNotice {
+        title: " t \u{2014} theme changed ",
+        name: "theme",
+        value: theme_name,
+        note: "",
+        key: None,
+    };
+    draw_value_notice(f, area, theme, &notice, secs_left);
 }
 
 pub fn draw_axis_notice_dialog(
@@ -660,33 +682,41 @@ pub fn draw_axis_notice_dialog(
     n: &AxisNotice,
     secs_left: u64,
 ) {
-    draw_value_notice(
-        f,
-        area,
-        theme,
-        n.title,
-        n.name,
-        &n.value,
-        n.limit,
-        Some(n.key),
-        secs_left,
-    );
+    let notice = ValueNotice {
+        title: n.title,
+        name: n.name,
+        value: &n.value,
+        note: n.limit,
+        key: Some(n.key),
+    };
+    draw_value_notice(f, area, theme, &notice, secs_left);
 }
 
-/// Auto-dismissing notice showing one setting's new value, then an optional
-/// note. `key` adds a line naming the hotkey that opens the full dialog.
-#[allow(clippy::too_many_arguments)]
+/// What a value notice says: one setting's new value, then an optional note.
+/// `key` adds a line naming the hotkey that opens the full dialog.
+struct ValueNotice<'a> {
+    title: &'static str,
+    name: &'a str,
+    value: &'a str,
+    note: &'static str,
+    key: Option<&'static str>,
+}
+
+/// Auto-dismissing notice showing one setting's new value.
 fn draw_value_notice(
     f: &mut Frame,
     area: Rect,
     theme: &Theme,
-    title: &'static str,
-    name: &str,
-    value: &str,
-    note: &'static str,
-    key: Option<&'static str>,
+    notice: &ValueNotice,
     secs_left: u64,
 ) {
+    let &ValueNotice {
+        title,
+        name,
+        value,
+        note,
+        key,
+    } = notice;
     let timer_str = if secs_left > 0 {
         format!(" {}s ", secs_left)
     } else {
@@ -1170,7 +1200,6 @@ pub fn draw_view_picker_dialog(
 /// Scatter-view axis picker: two side-by-side columns of metrics (X, Y) plus
 /// a log-scale toggle for the X axis. Selection applies live as the cursor
 /// moves - see `axis_key` in app/input/pickers.rs.
-#[allow(clippy::too_many_arguments)]
 pub fn draw_axis_picker_dialog(
     f: &mut Frame,
     area: Rect,
@@ -1178,10 +1207,13 @@ pub fn draw_axis_picker_dialog(
     theme: &Theme,
     cursor: usize,
     field: AxisField,
-    x_axis: AxisMetric,
-    y_axis: AxisMetric,
-    log_x: bool,
+    axes: ScatterAxes,
 ) {
+    let ScatterAxes {
+        x: x_axis,
+        y: y_axis,
+        log_x,
+    } = axes;
     let key = Style::default()
         .fg(theme.dlg_help_key)
         .add_modifier(Modifier::BOLD);
@@ -1245,6 +1277,14 @@ pub fn draw_axis_picker_dialog(
 
     let title = dialog_title(" a \u{2014} select scatter axes ", theme);
     render_dialog_box(f, area, body, 56, title, theme);
+}
+
+/// The scatter view's axes, as the axis picker shows them.
+#[derive(Clone, Copy)]
+pub struct ScatterAxes {
+    pub x: AxisMetric,
+    pub y: AxisMetric,
+    pub log_x: bool,
 }
 
 /// Width of the axis picker's X column.
@@ -1653,44 +1693,48 @@ struct HelpMenuState<'a> {
     span_secs: Option<u64>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw_help_dialog(
-    f: &mut Frame,
-    area: Rect,
-    _page: usize,
-    _scroll: u16,
-    ascii: bool,
-    theme: &Theme,
-    secs_left: u64,
-    sort_name: &str,
-    frozen: bool,
-    current_view: &str,
-    logo: &LogoAnim,
-    window_secs: u64,
-    cursor: usize,
-    sub_menu: Option<&HelpSubMenu>,
-    is_logging: bool,
-    show_col_keys: bool,
-    show_headers: bool,
-    extra_cols_on: bool,
-    collapsed: &[bool; 3],
-    target_count: usize,
-    max_range: Option<f64>,
-    span_secs: Option<u64>,
-) {
+/// What the help dialog shows: its own state, then the live settings its
+/// main menu reports.
+pub struct HelpDialog<'a> {
+    pub logo: &'a LogoAnim,
+    pub cursor: usize,
+    pub sub_menu: Option<&'a HelpSubMenu>,
+    pub collapsed: &'a [bool; 3],
+    pub secs_left: u64,
+    pub current_view: &'a str,
+    /// "n/a" when there's nothing to sort (one target).
+    pub sort_name: &'a str,
+    pub frozen: bool,
+    pub window_secs: u64,
+    pub is_logging: bool,
+    pub show_col_keys: bool,
+    pub show_headers: bool,
+    pub extra_cols_on: bool,
+    pub target_count: usize,
+    pub max_range: Option<f64>,
+    pub span_secs: Option<u64>,
+}
+
+pub fn draw_help_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, help: &HelpDialog) {
+    let &HelpDialog {
+        cursor,
+        sub_menu,
+        collapsed,
+        current_view,
+        sort_name,
+        frozen,
+        window_secs,
+        is_logging,
+        show_col_keys,
+        show_headers,
+        extra_cols_on,
+        max_range,
+        span_secs,
+        ..
+    } = help;
     let st = HelpStyles::new(ascii, theme);
     if let Some(sub) = sub_menu {
-        draw_help_submenu(
-            f,
-            area,
-            sub,
-            ascii,
-            theme,
-            logo,
-            is_logging,
-            target_count,
-            st,
-        );
+        draw_help_submenu(f, area, sub, help, ascii, theme, st);
         return;
     }
 
@@ -1723,10 +1767,8 @@ pub fn draw_help_dialog(
         max_range,
         span_secs,
     };
-    let (body, sel_row) = help_menu_body(&items, cursor, collapsed, &menu, ascii, theme, st);
-    render_help_menu(
-        f, area, body, sel_row, secs_left, ascii, logo, theme, st.hint,
-    );
+    let body = help_menu_body(&items, cursor, collapsed, &menu, ascii, theme, st);
+    render_help_menu(f, area, body, help, ascii, theme, st.hint);
 }
 
 /// The logo and version line above a help dialog, when there's room for them
@@ -1755,18 +1797,21 @@ fn render_help_logo(
 
 /// A help sub-menu: the view picker, or the generic list used for sort,
 /// theme and logging.
-#[allow(clippy::too_many_arguments)]
 fn draw_help_submenu(
     f: &mut Frame,
     area: Rect,
     sub: &HelpSubMenu,
+    help: &HelpDialog,
     ascii: bool,
     theme: &Theme,
-    logo: &LogoAnim,
-    is_logging: bool,
-    target_count: usize,
     st: HelpStyles,
 ) {
+    let &HelpDialog {
+        logo,
+        is_logging,
+        target_count,
+        ..
+    } = help;
     let nav_str = if ascii {
         "  Up/Down   Enter select   Esc back"
     } else {
@@ -1907,7 +1952,7 @@ fn help_menu_body(
     ascii: bool,
     theme: &Theme,
     st: HelpStyles,
-) -> (Vec<Line<'static>>, Option<u16>) {
+) -> HelpMenuBody {
     let mut sel_row: Option<u16> = None;
     let mut body: Vec<Line<'static>> = Vec::new();
     for (i, item) in items.iter().enumerate() {
@@ -1918,16 +1963,10 @@ fn help_menu_body(
             if is_sel && sec_collapsed {
                 sel_row = Some(body.len() as u16);
             }
+            // A collapsed header hints at how many items it's hiding.
+            let hidden = sec_collapsed.then(|| section_len(items, i));
             body.push(help_separator_line(
-                items,
-                i,
-                label,
-                *sec,
-                sec_collapsed,
-                is_sel,
-                ascii,
-                theme,
-                st,
+                label, *sec, hidden, is_sel, ascii, theme, st,
             ));
             continue;
         }
@@ -1943,17 +1982,33 @@ fn help_menu_body(
         let line = st.row(is_sel, help_item_row(item, menu, ascii));
         body.push(if is_sel { line.style(st.sel_bg) } else { line });
     }
-    (body, sel_row)
+    HelpMenuBody {
+        lines: body,
+        sel_row,
+    }
 }
 
-/// A separator / section header row of the main menu.
-#[allow(clippy::too_many_arguments)]
+/// The help main menu's rows, and the row the cursor is on (if any is).
+struct HelpMenuBody {
+    lines: Vec<Line<'static>>,
+    sel_row: Option<u16>,
+}
+
+/// How many items follow the separator at `i`, up to the next separator.
+fn section_len(items: &[HelpItem], i: usize) -> usize {
+    items
+        .iter()
+        .skip(i + 1)
+        .take_while(|it| !matches!(it, HelpItem::Separator { .. }))
+        .count()
+}
+
+/// A separator / section header row of the main menu. `hidden`: how many
+/// items a collapsed section hides; None when it's open.
 fn help_separator_line(
-    items: &[HelpItem],
-    i: usize,
     label: &str,
     sec: Option<u8>,
-    sec_collapsed: bool,
+    hidden: Option<usize>,
     is_sel: bool,
     ascii: bool,
     theme: &Theme,
@@ -1971,16 +2026,9 @@ fn help_separator_line(
         };
         return Line::from(Span::styled(format!("  {}", fill), rule_sty));
     }
-    if !sec_collapsed {
+    let Some(count) = hidden else {
         return dialog_section_sep(label, ascii, theme);
-    }
-    // Count the (visible) items this section is hiding, so
-    // a collapsed header hints at what's inside it.
-    let count = items
-        .iter()
-        .skip(i + 1)
-        .take_while(|it| !matches!(it, HelpItem::Separator { .. }))
-        .count();
+    };
     let open_icon = if ascii { "> " } else { "\u{25b8} " };
     let expand_hint = if ascii {
         format!("  [+{}]", count)
@@ -2084,18 +2132,22 @@ fn help_item_row(item: &HelpItem, menu: &HelpMenuState, ascii: bool) -> HelpRow 
 
 /// The main help menu box: title with countdown and nav hints, logo above,
 /// body scrolled to keep `sel_row` in view, and a scrollbar when it doesn't fit.
-#[allow(clippy::too_many_arguments)]
 fn render_help_menu(
     f: &mut Frame,
     area: Rect,
-    body: Vec<Line<'static>>,
-    sel_row: Option<u16>,
-    secs_left: u64,
+    body: HelpMenuBody,
+    help: &HelpDialog,
     ascii: bool,
-    logo: &LogoAnim,
     theme: &Theme,
     hint: Style,
 ) {
+    let HelpMenuBody {
+        lines: body,
+        sel_row,
+    } = body;
+    let &HelpDialog {
+        logo, secs_left, ..
+    } = help;
     let content_h = body.len() as u16;
     let ideal_h = content_h + 2;
     let dialog_h = ideal_h.min(area.height);
@@ -3232,39 +3284,22 @@ impl SaveDefaultsStyles {
 
 const SAVE_DEFAULTS_NOT_SET: &str = "(not set)";
 
-#[allow(clippy::too_many_arguments)]
 pub fn draw_save_defaults_dialog(
     f: &mut Frame,
     area: Rect,
-    view_name: Option<&str>,
-    theme_name: &str,
-    sort_name: &str,
-    config_path: &str,
-    save_view: Option<bool>,
-    save_theme: Option<bool>,
-    save_sort: Option<bool>,
-    save_keys: Option<bool>,
-    save_window: Option<bool>,
-    save_scale: Option<bool>,
-    save_span: Option<bool>,
-    save_cols: Option<bool>,
-    cursor: usize,
-    keys_current: bool,
-    window_current: u64,
-    scale_current: Option<f64>,
-    span_current: Option<u64>,
-    cols_delta: &str,
-    file_view: Option<&str>,
-    file_theme: Option<&str>,
-    file_sort: Option<&str>,
-    file_keys: Option<&str>,
-    file_window: Option<&str>,
-    file_scale: Option<f64>,
-    file_span: Option<u64>,
-    file_cols: Option<&str>,
     ascii: bool,
     theme: &Theme,
+    dialog: &SaveDefaultsDialog,
 ) {
+    let SaveDefaultsDialog {
+        config_path,
+        cursor,
+        current,
+        cols_delta,
+        save,
+        file,
+    } = dialog;
+    let cursor = *cursor;
     let st = SaveDefaultsStyles::new(ascii, theme);
 
     // Column layout (inside dialog borders):
@@ -3275,16 +3310,16 @@ pub fn draw_save_defaults_dialog(
     //   16  current value (right-padded to 16, truncated with ellipsis)
     //       saved value (remainder)
     // Total prefix before current column = 2 + 4 + 1 + 8 = 15
-    let keys_str = if keys_current { "on" } else { "off" };
-    let window_str = crate::cli::format_window_hms(window_current);
-    let scale_str = scale_setting_str(scale_current);
-    let span_str = span_setting_str(span_current);
-    let file_span = file_span.map(|v| span_setting_str(Some(v)));
-    let file_scale = file_scale.map(|v| scale_setting_str(Some(v)));
+    let keys_str = if current.keys { "on" } else { "off" };
+    let window_str = crate::cli::format_window_hms(current.window);
+    let scale_str = scale_setting_str(current.scale);
+    let span_str = span_setting_str(current.span);
+    let file_span = file.span.map(|v| span_setting_str(Some(v)));
+    let file_scale = file.scale.map(|v| scale_setting_str(Some(v)));
 
     let mut body = save_defaults_header(config_path, ascii, &st);
-    body.push(if let Some(vn) = view_name {
-        st.row("view", save_view, vn, file_view, cursor == 0)
+    body.push(if let Some(vn) = current.view {
+        st.row("view", save.view, vn, file.view.as_deref(), cursor == 0)
     } else {
         Line::from(vec![
             Span::styled(format!("  {} ", st.check_dis), st.dim),
@@ -3298,31 +3333,64 @@ pub fn draw_save_defaults_dialog(
                 st.dim,
             ),
             Span::styled(
-                file_view.unwrap_or(SAVE_DEFAULTS_NOT_SET).to_owned(),
+                file.view
+                    .as_deref()
+                    .unwrap_or(SAVE_DEFAULTS_NOT_SET)
+                    .to_owned(),
                 st.dim,
             ),
         ])
     });
     body.extend([
-        st.row("theme", save_theme, theme_name, file_theme, cursor == 1),
-        st.row("sort", save_sort, sort_name, file_sort, cursor == 2),
-        st.row("keys", save_keys, keys_str, file_keys, cursor == 3),
-        st.row("window", save_window, &window_str, file_window, cursor == 4),
+        st.row(
+            "theme",
+            save.theme,
+            current.theme,
+            file.theme.as_deref(),
+            cursor == 1,
+        ),
+        st.row(
+            "sort",
+            save.sort,
+            current.sort,
+            file.sort.as_deref(),
+            cursor == 2,
+        ),
+        st.row(
+            "keys",
+            save.keys,
+            keys_str,
+            file.keys.as_deref(),
+            cursor == 3,
+        ),
+        st.row(
+            "window",
+            save.window,
+            &window_str,
+            file.window.as_deref(),
+            cursor == 4,
+        ),
         st.row(
             "scale",
-            save_scale,
+            save.scale,
             &scale_str,
             file_scale.as_deref(),
             cursor == 5,
         ),
         st.row(
             "span",
-            save_span,
+            save.span,
             &span_str,
             file_span.as_deref(),
             cursor == 6,
         ),
-        st.row("columns", save_cols, cols_delta, file_cols, cursor == 7),
+        st.row(
+            "columns",
+            save.cols,
+            cols_delta,
+            file.cols.as_deref(),
+            cursor == 7,
+        ),
     ]);
     push_save_defaults_footer(&mut body, cursor == 8, ascii, theme, &st);
 
@@ -3561,7 +3629,6 @@ pub fn about_dialog_height(
     about_lines(command, files, about_dialog_w(area_w), ascii, theme).len() as u16 + 2
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn draw_about_dialog(
     f: &mut Frame,
     area: Rect,
@@ -3887,21 +3954,47 @@ impl ColToggleStyles {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Which columns the column dialog shows as switched on.
+pub struct ColumnsOn<'a> {
+    pub identity: &'a [bool; 5],
+    pub extra_stats: &'a [ExtraStat],
+    pub hidden_base: &'a [BaseStat],
+}
+
+/// Why columns that are on may not be on screen. In the masks, bit i stands
+/// for dialog row i.
+#[derive(Clone, Copy)]
+pub struct ColumnsHidden {
+    /// No room for them.
+    pub space: u32,
+    /// No data for them yet.
+    pub no_data: u32,
+    /// The view doesn't show them.
+    pub not_in_view: u32,
+    /// The per-target statistics rows are hidden ('i'), and every column with them.
+    pub by_headers: bool,
+}
+
 pub fn draw_stat_column_toggle_dialog(
     f: &mut Frame,
     area: Rect,
     cursor: usize,
-    identity: &[bool; 5],
-    extra_stats: &[ExtraStat],
-    hidden_base: &[BaseStat],
-    space_hidden: u32,
-    no_data: u32,
-    not_in_view: u32,
-    headers_hidden: bool,
+    on: &ColumnsOn,
+    hidden: ColumnsHidden,
     ascii: bool,
     theme: &Theme,
 ) {
+    let &ColumnsOn {
+        identity,
+        extra_stats,
+        hidden_base,
+    } = on;
+    let ColumnsHidden {
+        space: space_hidden,
+        no_data,
+        not_in_view,
+        by_headers: headers_hidden,
+    } = hidden;
     let title = dialog_title(" c \u{2014} columns ", theme);
 
     let nav_hint = if ascii {
@@ -6053,20 +6146,18 @@ mod stat_toggle_order_tests {
         let mut term = Terminal::new(TestBackend::new(80, 50)).unwrap();
         let theme = Theme::default();
         term.draw(|f| {
-            draw_stat_column_toggle_dialog(
-                f,
-                f.area(),
-                5,
-                &[true; 5],
-                &crate::cli::default_extra_stats(),
-                &[],
-                0,
-                0,
-                0,
-                false,
-                false,
-                &theme,
-            )
+            let on = ColumnsOn {
+                identity: &[true; 5],
+                extra_stats: &crate::cli::default_extra_stats(),
+                hidden_base: &[],
+            };
+            let hidden = ColumnsHidden {
+                space: 0,
+                no_data: 0,
+                not_in_view: 0,
+                by_headers: false,
+            };
+            draw_stat_column_toggle_dialog(f, f.area(), 5, &on, hidden, false, &theme)
         })
         .unwrap();
         let buf = term.backend().buffer();

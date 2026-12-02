@@ -30,7 +30,9 @@ use tokio::time;
 use super::exec_check::ExecClearance;
 use super::targets::TargetConfig;
 use crate::demo::DemoTarget;
-use crate::probe::{spawn_demo_task, spawn_probe_task, IcmpDupTracker, ProbeTask, TlsConfig};
+use crate::probe::{
+    spawn_demo_task, spawn_probe_task, DemoTask, IcmpDupTracker, ProbeTask, TlsConfig,
+};
 use crate::resolver::{fire_resolve, DnsResolver};
 use crate::state::TargetState;
 use crate::types::{ProbeResult, ProbeStarted, ResolveResult};
@@ -152,18 +154,18 @@ impl ProbeManager {
     /// would, so nothing downstream needs to know the data isn't real.
     pub fn start_demo(&mut self, slot: usize, demo: DemoTarget, interval: u64) {
         let (task_id, cancel) = self.register(slot);
-        spawn_demo_task(
+        spawn_demo_task(DemoTask {
             task_id,
-            demo.profile,
-            demo.script,
+            profile: demo.profile,
+            script: demo.script,
             interval,
-            self.result_tx.clone(),
-            self.started_tx.clone(),
+            tx: self.result_tx.clone(),
+            start_tx: self.started_tx.clone(),
             cancel,
-            self.stagger(slot),
-            self.shared.max_probes,
-            self.shared.stop_at,
-        );
+            start_delay: self.stagger(slot),
+            max_probes: self.shared.max_probes,
+            stop_at: self.shared.stop_at,
+        });
     }
 
     /// Cancel every task.
