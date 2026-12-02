@@ -843,6 +843,21 @@ mod target_setup_tests {
     }
 
     #[test]
+    fn bracketed_ipv6_literals_are_ready_and_have_no_hostname() {
+        let addr: IpAddr = "2001:db8::1".parse().unwrap();
+        for spec in [
+            "[2001:db8::1]",
+            "[2001:db8::1]:tcp:443",
+            "tcp://[2001:db8::1]:443",
+        ] {
+            let s = slot(spec, &[]);
+            assert!(!s.state.resolving && !s.target.uses_dns(), "{spec}");
+            assert_eq!((ip(&s), s.state.current_ip), (addr, Some(addr)), "{spec}");
+            assert_eq!(s.target.hostname, None, "{spec}");
+        }
+    }
+
+    #[test]
     fn hostnames_wait_for_dns_at_a_placeholder_address() {
         let s = slot("host.example:tcp:443", &[]);
         assert!(s.state.resolving);

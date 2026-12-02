@@ -596,7 +596,8 @@ fn split_uri_authority(remainder: &str) -> Result<(&str, Option<u16>, Option<&st
         let close = remainder
             .find(']')
             .ok_or_else(|| format!("unmatched '[' in '{}'", remainder))?;
-        let host = &remainder[..=close];
+        // Without the brackets, so that it parses as an IP address.
+        let host = &remainder[1..close];
         let mut rest = &remainder[close + 1..];
         let mut port = None;
         if let Some(r) = rest.strip_prefix(':') {
@@ -668,7 +669,13 @@ fn parse_base_spec<'a>(
     }
     if spec.starts_with('[') {
         let close = spec.find(']').unwrap_or(spec.len() - 1);
-        let host = &spec[..=close];
+        // Without the brackets, so that it parses as an IP address.  (With no
+        // ']' it's left whole, and fails as a hostname.)
+        let host = if spec.as_bytes()[close] == b']' {
+            &spec[1..close]
+        } else {
+            &spec[..=close]
+        };
         let rest = &spec[close + 1..];
         let (mode, port) = parse_mode_port(rest.trim_start_matches(':'), args)?;
         return Ok((host, mode, port, None));
@@ -940,7 +947,7 @@ mod tests {
     fn target_spec_ipv6_bracketed_no_mode() {
         let args = default_args();
         let p = parse_target_spec("[::1]", &args).unwrap();
-        assert_eq!(p.host, "[::1]");
+        assert_eq!(p.host, "::1");
         assert_eq!(p.mode, PingMode::Icmp);
     }
 
@@ -948,7 +955,7 @@ mod tests {
     fn target_spec_ipv6_bracketed_with_tcp() {
         let args = default_args();
         let p = parse_target_spec("[::1]:tcp:443", &args).unwrap();
-        assert_eq!(p.host, "[::1]");
+        assert_eq!(p.host, "::1");
         assert_eq!(p.mode, PingMode::Tcp);
         assert_eq!(p.port, 443);
     }
@@ -1060,7 +1067,7 @@ mod tests {
     fn uri_bracketed_ipv6_with_port_and_path() {
         let args = default_args();
         let p = parse_target_spec("https://[::1]:8443/health", &args).unwrap();
-        assert_eq!(p.host, "[::1]");
+        assert_eq!(p.host, "::1");
         assert_eq!(p.port, 8443);
         assert_eq!(p.overrides.http_path, Some("/health".to_string()));
     }
@@ -1069,7 +1076,7 @@ mod tests {
     fn uri_bracketed_ipv6_no_port_no_path() {
         let args = default_args();
         let p = parse_target_spec("tcp://[::1]", &args).unwrap();
-        assert_eq!(p.host, "[::1]");
+        assert_eq!(p.host, "::1");
         assert_eq!(p.mode, PingMode::Tcp);
     }
 
