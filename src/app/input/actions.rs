@@ -27,7 +27,7 @@ use crate::app::defaults::{make_save_defaults_dialog, write_defaults_file};
 use crate::app::events::Flow;
 use crate::app::screensaver::Screensaver;
 use crate::app::sorting::sort_idx;
-use crate::app::tui::{inline_height, term_size};
+use crate::app::tui::{inline_height, single_height, term_size};
 use crate::app::views::{view_cli_name, view_idx};
 use crate::app::{identity_column_states, mode_label_str, scale, App};
 use crate::cli::{
@@ -312,11 +312,8 @@ impl App {
             self.args.history_rows.saturating_sub(1)
         };
         if self.args.single {
-            self.tui.resize_inline(inline_height(
-                self.target_count,
-                self.show_col_keys,
-                self.args.history_rows,
-            ))?;
+            self.tui
+                .resize_inline(single_height(self.args.history_rows))?;
         }
         Ok(())
     }
@@ -441,8 +438,8 @@ impl App {
 
     fn toggle_col_keys(&mut self, resize: bool) -> io::Result<()> {
         self.show_col_keys = !self.show_col_keys;
-        if resize && (self.args.list || self.args.single) {
-            let height = inline_height(self.target_count, self.show_col_keys, 0);
+        if resize && self.args.list {
+            let height = inline_height(self.target_count, self.show_col_keys);
             self.tui.resize_inline(height)?;
         }
         Ok(())

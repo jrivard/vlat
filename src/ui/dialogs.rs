@@ -228,8 +228,15 @@ pub fn view_uses_span(view: &str) -> bool {
     matches!(view, "graph" | "ekg")
 }
 
+/// Views where 'k' toggles the column-key legend.  The single view never
+/// shows the legend: its stats are labelled with words instead.
+pub fn view_uses_col_keys(view: &str) -> bool {
+    view != "single"
+}
+
 pub fn help_menu_items(
     sort_available: bool,
+    show_col_keys: bool,
     has_headers: bool,
     show_axis_menu: bool,
     show_scale: bool,
@@ -243,9 +250,11 @@ pub fn help_menu_items(
             label: "toggles",
             sec: Some(0),
         },
-        HelpItem::ToggleColKeys,
-        HelpItem::ToggleExtraStats,
     ];
+    if show_col_keys {
+        items.push(HelpItem::ToggleColKeys);
+    }
+    items.push(HelpItem::ToggleExtraStats);
     if has_headers {
         items.push(HelpItem::ToggleHeaders);
     }
@@ -1731,6 +1740,7 @@ pub fn draw_help_dialog(
     let show_axis_menu = is_scatter || is_worm || is_radar;
     let items = help_menu_items(
         has_sort,
+        view_uses_col_keys(current_view),
         has_headers,
         show_axis_menu,
         view_uses_scale(current_view),

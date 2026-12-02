@@ -53,7 +53,7 @@ use screensaver::Screensaver;
 use sorting::SortController;
 use startup::{Slots, Startup};
 use targets::TargetConfig;
-use tui::{inline_height, term_size, Tui};
+use tui::{inline_height, single_height, term_size, Tui};
 use views::{view_cli_name, FullscreenView};
 
 fn mode_label_str(mode: &PingMode, port: u16, args: &Args) -> String {
@@ -235,9 +235,10 @@ impl App {
         // The inline viewport starts at content height and grows when a dialog
         // first needs the room, so there are no blank lines in normal operation.
         let content_rows = target_count as u16 * 4;
-        let start_h = if args.list || args.single {
-            let history_rows = if args.single { args.history_rows } else { 0 };
-            inline_height(target_count, args.keys, history_rows)
+        let start_h = if args.single {
+            single_height(args.history_rows)
+        } else if args.list {
+            inline_height(target_count, args.keys)
         } else {
             content_rows
         };

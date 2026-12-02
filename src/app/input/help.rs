@@ -27,7 +27,9 @@ use crate::app::sorting::{sort_idx, sort_mode_at_idx};
 use crate::app::views::{view_cli_name, view_idx, FullscreenView};
 use crate::cli::{OutputFormat, SortMode};
 use crate::constants::HELP_DISMISS_SECS;
-use crate::ui::dialogs::{item_section, nav_skip, view_uses_scale, view_uses_span};
+use crate::ui::dialogs::{
+    item_section, nav_skip, view_uses_col_keys, view_uses_scale, view_uses_span,
+};
 use crate::ui::{
     help_menu_items, HelpItem, HelpSubMenu, HELP_SORTS, HELP_THEMES, VIEW_PICKER_ORDER,
 };
@@ -145,7 +147,9 @@ impl HelpKeys<'_> {
             KeyCode::Char('t') => self.open_theme_menu(),
             KeyCode::Char(' ') => Action::ToggleFreezeWithToast { make_room: false },
             KeyCode::Char('i') if self.has_headers => Action::ToggleHeaders,
-            KeyCode::Char('k') => Action::ToggleColKeys { resize: false },
+            KeyCode::Char('k') if view_uses_col_keys(view_cli_name(self.view)) => {
+                Action::ToggleColKeys { resize: false }
+            }
             KeyCode::Char('w') => Action::OpenWindowPicker,
             KeyCode::Char('r') => Action::RefreshDns,
             KeyCode::Char('l') => Action::ToggleLogging,
@@ -245,6 +249,7 @@ impl HelpKeys<'_> {
         let name = view_cli_name(self.view);
         help_menu_items(
             self.n_targets > 1,
+            view_uses_col_keys(name),
             matches!(
                 self.view,
                 V::Graph | V::Worm | V::Radar | V::Ekg | V::Bars | V::Pong
@@ -314,6 +319,17 @@ mod tests {
             let items = self.keys().items();
             self.cursor = items.iter().position(|i| *i == item).unwrap();
         }
+    }
+
+    #[test]
+    fn single_view_help_has_no_column_keys() {
+        let mut help = Help::new();
+        help.view = FullscreenView::Single;
+        help.n_targets = 1;
+        assert!(!help.keys().items().contains(&HelpItem::ToggleColKeys));
+        assert_eq!(help.char('k').0, Action::None);
+        help.view = FullscreenView::List;
+        assert!(help.keys().items().contains(&HelpItem::ToggleColKeys));
     }
 
     #[test]

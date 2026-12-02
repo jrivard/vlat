@@ -18,7 +18,7 @@
 use std::io;
 
 use super::screensaver::Screensaver;
-use super::tui::{inline_height, term_size};
+use super::tui::{inline_height, single_height, term_size};
 use super::App;
 use crate::cli::ViewMode;
 use crate::ui::VIEW_PICKER_ORDER;
@@ -180,7 +180,7 @@ impl App {
         self.close_all_views();
         self.args.list = true;
         self.tui
-            .show_inline(inline_height(self.target_count, self.show_col_keys, 0))
+            .show_inline(inline_height(self.target_count, self.show_col_keys))
     }
 
     /// Switch to the inline single-target view.  Only meaningful with exactly
@@ -191,11 +191,7 @@ impl App {
         self.leave_graph();
         self.close_all_views();
         self.args.single = true;
-        self.tui.show_inline(inline_height(
-            self.target_count,
-            self.show_col_keys,
-            self.args.history_rows,
-        ))
+        self.tui.show_inline(single_height(self.args.history_rows))
     }
 
     fn leave_graph(&mut self) {

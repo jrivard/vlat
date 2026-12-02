@@ -242,7 +242,7 @@ While `vlat` is running, you can use the following keys:
 | `v` | Change view (picker): list/single → graph → ekg → bars → cards → scatter → radar → worm → bubble |
 | `0`-`8` | Jump to view directly: 0=list/single 1=graph 2=ekg 3=bars 4=cards 5=scatter 6=radar 7=worm 8=bubble |
 | `c` | Show / hide columns (dialog)                           |
-| `k` | Toggle column key header                               |
+| `k` | Toggle column key header (all views but single)        |
 | `s` | Cycle multi-target sort: mtr → avg → none → name       |
 | `t` | Change color theme (picker)                            |
 | `i` | Toggle target headers (graph / worm / radar / ekg / bubble / pong views); while hidden, their column keys and in-graph target letters are hidden too |

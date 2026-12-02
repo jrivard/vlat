@@ -56,11 +56,17 @@ pub fn term_size() -> (u16, u16) {
     terminal::size().unwrap_or((80, 24))
 }
 
-/// Height of the list/single inline view.  Only a lone target has history
-/// rows; list view has none, so it passes 0.
-pub fn inline_height(n_targets: usize, col_keys: bool, history_rows: u16) -> u16 {
-    let history = if n_targets == 1 { history_rows } else { 0 };
-    n_targets as u16 + if col_keys { 2 } else { 0 } + history
+/// Height of the inline list view: a row per target, under the column-key
+/// legend if it's on.
+pub fn inline_height(n_targets: usize, col_keys: bool) -> u16 {
+    n_targets as u16 + if col_keys { 2 } else { 0 }
+}
+
+/// Height of the inline single view: its history rows above the name/status,
+/// stats and recent-trend rows.  The column-key legend never shows there, so
+/// whether it's on makes no difference.
+pub fn single_height(history_rows: u16) -> u16 {
+    3 + history_rows
 }
 
 /// How long the terminal size must stay the same before an inline view is
@@ -334,11 +340,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inline_height_counts_targets_keys_and_single_target_history() {
-        assert_eq!(inline_height(1, false, 0), 1);
-        assert_eq!(inline_height(1, true, 0), 3);
-        assert_eq!(inline_height(1, true, 5), 8);
-        assert_eq!(inline_height(4, true, 5), 6, "no history for several");
+    fn list_height_counts_targets_and_keys() {
+        assert_eq!(inline_height(1, false), 1);
+        assert_eq!(inline_height(4, true), 6);
+    }
+
+    #[test]
+    fn single_height_counts_history_and_matches_the_old_default() {
+        assert_eq!(single_height(0), 3);
+        assert_eq!(single_height(5), 8);
     }
 
     #[test]

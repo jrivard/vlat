@@ -443,7 +443,8 @@ mod tests {
 
     #[test]
     fn normal_mode_makes_room_where_help_does_not() {
-        let app = App::for_test(&[], 1);
+        let mut app = App::for_test(&[], 1);
+        app.fullscreen_view = FullscreenView::List;
         for (ch, action) in [
             ('e', Action::OpenExplain { make_room: true }),
             ('k', Action::ToggleColKeys { resize: true }),
@@ -451,5 +452,12 @@ mod tests {
         ] {
             assert_eq!(app.normal_key(KeyCode::Char(ch)), action);
         }
+    }
+
+    #[test]
+    fn k_does_nothing_in_single_view() {
+        let mut app = App::for_test(&[], 1);
+        app.fullscreen_view = FullscreenView::Single;
+        assert_eq!(app.normal_key(KeyCode::Char('k')), Action::None);
     }
 }
