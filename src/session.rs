@@ -820,16 +820,15 @@ fn picker_rows(sessions: &[(PathBuf, SessionFile)]) -> Vec<PickerRow> {
 pub fn run_picker(
     theme_name: crate::cli::ThemeName,
 ) -> io::Result<Option<(PathBuf, SessionFile, PickerAction)>> {
+    use crate::app::tui::Tui;
     use crate::cli::ThemeName;
     use crate::ui::dialogs::centered_rect;
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use crossterm::terminal;
-    use ratatui::backend::CrosstermBackend;
     use ratatui::layout::{Alignment, Rect};
     use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::{Line, Span};
     use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-    use ratatui::{Terminal, TerminalOptions, Viewport};
     use std::time::Instant;
 
     // Live theme state - Shift+T cycles it while the picker is open, purely
@@ -852,45 +851,14 @@ pub fn run_picker(
     const FLASH_SECS: u64 = 3;
     let rows = picker_rows(&sessions).len().min(MAX_ROWS);
     // header + scroll-up hint + rows + scroll-down hint + command line + border/title + footer
-    let mut viewport_h = (rows + 6) as u16;
+    let viewport_h = (rows + 6) as u16;
 
     let (term_w, _) = terminal::size()?;
     let dialog_w: u16 = 74.min(term_w.saturating_sub(4)).max(20);
 
-    terminal::enable_raw_mode()?;
-    let backend = CrosstermBackend::new(io::stdout());
-    let mut term = Terminal::with_options(
-        backend,
-        TerminalOptions {
-            viewport: Viewport::Inline(viewport_h),
-        },
-    )?;
-
-    // Grow the inline viewport to fit `needed` rows. Never shrinks back -
-    // same convention as `Tui::ensure_dialog_space`.
-    macro_rules! ensure_space {
-        ($needed:expr) => {
-            let needed: u16 = $needed;
-            if needed > viewport_h {
-                let current_h = viewport_h;
-                viewport_h = needed;
-                drop(term);
-                if current_h > 0 {
-                    use std::io::Write;
-                    let mut out = io::stdout();
-                    write!(out, "\x1b[{}A\x1b[J", current_h)?;
-                    out.flush()?;
-                }
-                let backend = CrosstermBackend::new(io::stdout());
-                term = Terminal::with_options(
-                    backend,
-                    TerminalOptions {
-                        viewport: Viewport::Inline(needed),
-                    },
-                )?;
-            }
-        };
-    }
+    // Opens an inline viewport, which grows to fit dialogs, never shrinks
+    // back, and copes with resizes (see `Tui::finish_resize`).
+    let mut tui = Tui::start(false, viewport_h, 0)?;
 
     // Default to the most recent named session, if one exists - `sessions` is
     // already newest-first, so that's just the first named entry. Falls back
@@ -926,7 +894,7 @@ pub fn run_picker(
         // and unnamed groups, changing whether headers are shown at all.
         let prows = picker_rows(&sessions);
         let rows = prows.len().min(MAX_ROWS);
-        ensure_space!((rows as u16) + 6);
+        tui.ensure_dialog_space((rows as u16) + 6)?;
         let sel_row = prows
             .iter()
             .position(|r| matches!(r, PickerRow::Item(i) if *i == selected))
@@ -944,7 +912,7 @@ pub fn run_picker(
         }
 
         // Precompute the details dialog body so its height is known before
-        // drawing - the viewport must be grown (if needed) before term.draw.
+        // drawing - the viewport must be grown (if needed) before drawing.
         let detail_body: Option<Vec<Line<'static>>> = if detail {
             Some(build_detail_lines(
                 &sessions[selected].1,
@@ -960,16 +928,16 @@ pub fn run_picker(
         // +2 extra to leave room for the outer list block's own border, since
         // overlays are centered within its `inner` rect, not the full frame.
         if help {
-            ensure_space!(HELP_DIALOG_H + 2);
+            tui.ensure_dialog_space(HELP_DIALOG_H + 2)?;
         } else if let Some(body) = &detail_body {
-            ensure_space!(body.len() as u16 + 2 + 2);
+            tui.ensure_dialog_space(body.len() as u16 + 2 + 2)?;
         } else if rename.is_some() {
-            ensure_space!(RENAME_DIALOG_H + 2);
+            tui.ensure_dialog_space(RENAME_DIALOG_H + 2)?;
         } else if confirm_delete {
-            ensure_space!(DELETE_DIALOG_H + 2);
+            tui.ensure_dialog_space(DELETE_DIALOG_H + 2)?;
         }
 
-        term.draw(|f| {
+        let draw = |f: &mut ratatui::Frame| {
             let area = f.area();
             let key =
                 |s: &str| Span::styled(s.to_string(), Style::default().fg(theme.dlg_help_key));
@@ -1321,13 +1289,22 @@ pub fn run_picker(
                     dialog_area,
                 );
             }
-        })?;
+        };
+        // Nothing is drawn until a resize has settled.
+        let settling = tui.check_resize() && !tui.resize_settled();
+        if !settling {
+            tui.finish_resize()?;
+            tui.draw(draw)?;
+        }
 
-        // Poll so a transient status message expires without a keypress.
-        if !event::poll(std::time::Duration::from_millis(250))? {
+        // Poll so a transient status message expires without a keypress, and
+        // more often while a resize settles.
+        let wait = if settling { 50 } else { 250 };
+        if !event::poll(std::time::Duration::from_millis(wait))? {
             continue;
         }
         match event::read()? {
+            Event::Resize(..) => tui.note_resize(),
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 if let Some(buf) = &mut rename {
                     match k.code {
@@ -1498,8 +1475,8 @@ pub fn run_picker(
     let emptied_by_delete = sessions.is_empty();
 
     // Clear the picker viewport so the app (or shell prompt) starts clean.
-    term.clear()?;
-    drop(term);
+    tui.clear()?;
+    tui.close();
     terminal::disable_raw_mode()?;
     if emptied_by_delete {
         eprintln!("vlat: no saved sessions remain");

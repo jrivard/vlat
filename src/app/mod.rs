@@ -41,7 +41,7 @@ mod sorting;
 mod startup;
 mod summary;
 mod targets;
-mod tui;
+pub(crate) mod tui;
 mod views;
 
 pub use summary::print_saved_summary;
