@@ -35,14 +35,16 @@ use crate::ui::DialogMode;
 
 /// What to do with what's on screen, so that the summary prints in the right
 /// place.
+///
+/// Inline cleanup goes by rows on screen, never by rows up from the cursor:
+/// drawing leaves the cursor anywhere in the view, so that would also erase
+/// what's above it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Cleanup {
     /// Inline: clear from this row down, and print there.
     ClearFrom(u16),
     /// Inline: leave the view on screen, and print from this row.
     KeepAbove(u16),
-    /// Inline: erase this many rows above the cursor, and print there.
-    EraseAbove(u16),
     /// Leave the alternate screen, which restores the main screen and where
     /// its cursor was.
     LeaveAlt(MainScreen),
@@ -122,10 +124,9 @@ impl App {
             rows => top + rows,
         };
 
+        // Where a row has scrolled off, this is only approximate: nothing can
+        // undo that.
         if self.single_view_only() {
-            // Going by the row on screen, rather than back from the cursor,
-            // means this can't erase anything above the view.  It's only
-            // approximate if that row has scrolled off: nothing can undo that.
             Cleanup::ClearFrom(if self.keep_display { below_view() } else { top })
         } else if self.tui.in_alt_screen() {
             Cleanup::LeaveAlt(if self.keep_display {
@@ -140,7 +141,7 @@ impl App {
         } else if self.keep_display {
             Cleanup::KeepAbove(below_view())
         } else {
-            Cleanup::EraseAbove(self.tui.viewport_h())
+            Cleanup::ClearFrom(top)
         }
     }
 
@@ -191,9 +192,6 @@ impl Cleanup {
             }
             Self::KeepAbove(row) => {
                 let _ = execute!(out, MoveTo(0, row));
-            }
-            Self::EraseAbove(rows) => {
-                let _ = write!(out, "\x1b[{rows}A\x1b[J");
             }
             Self::LeaveAlt(main_screen) => {
                 let _ = execute!(out, LeaveAlternateScreen);
@@ -258,14 +256,14 @@ mod tests {
     }
 
     #[test]
-    fn other_inline_views_are_erased_or_kept() {
+    fn other_inline_views_are_cleared_from_their_top_row_or_kept() {
         for (view, used_other_view) in [
             (FullscreenView::List, true),
             // Back in single view, after visiting another.
             (FullscreenView::Single, true),
         ] {
             let mut app = inline_app(view, used_other_view);
-            assert_eq!(app.cleanup(&frame(3)), Cleanup::EraseAbove(VIEWPORT_H));
+            assert_eq!(app.cleanup(&frame(3)), Cleanup::ClearFrom(TOP));
             app.keep_display = true;
             assert_eq!(app.cleanup(&frame(3)), Cleanup::KeepAbove(TOP + 3));
         }

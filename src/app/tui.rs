@@ -180,11 +180,7 @@ impl Tui {
         if self.in_alt_screen || needed <= self.viewport_h {
             return Ok(());
         }
-        let old_h = std::mem::replace(&mut self.viewport_h, needed);
-        self.close();
-        erase_rows_above(old_h)?;
-        self.open(Viewport::Inline(needed))?;
-        self.clear()
+        self.show_inline(needed)
     }
 
     /// Clean up after the terminal was resized to `new_w` columns.  The caller
