@@ -23,8 +23,8 @@
 
 use super::ViewCtx;
 use super::{
-    accent_color, compute_no_data, fmt_cv, fmt_loss, fmt_rtt, fmt_rtt_nodec, fmt_since,
-    layout::{render_dialogs, render_window_label, truncate_line},
+    accent_color, fmt_cv, fmt_loss, fmt_rtt, fmt_rtt_nodec, fmt_since,
+    layout::{render_window_label, truncate_line},
     probe_status_text, trim_range_bar, widgets,
 };
 use crate::cli::{Args, BaseStat, ExtraStat};
@@ -142,14 +142,12 @@ fn panel_height(args: &Args, panel_w: u16) -> u16 {
 /// the sparklines.  Mirrors the column system: visible base stats first (avg,
 /// range, jitter, loss), then the enabled `extra_stats` in display order.  The
 /// `Recent`/`Bar` extras are handled as dedicated rows by the caller, not here.
-#[expect(clippy::too_many_lines)]
 fn stat_cells(
     state: &TargetState,
     args: &Args,
     theme: &super::Theme,
 ) -> Vec<(&'static str, String, Style)> {
     let win = args.is_window();
-    let ascii = args.ascii;
     let val = Style::default().fg(Color::Gray);
     let hide = |b: BaseStat| args.hidden_base_stats.contains(&b);
     let mut v: Vec<(&'static str, String, Style)> = Vec::new();
@@ -198,127 +196,108 @@ fn stat_cells(
     }
 
     // ── Optional extra stats, in the user's column order ──────────────────────
-    for stat in &args.extra_stats {
-        match stat {
-            ExtraStat::Mtr => {
-                let m = if win {
-                    state.win_mtr()
-                } else {
-                    state.life_mtr()
-                };
-                v.push(("mtr", m.map(fmt_rtt).unwrap_or_else(|| "~".into()), val));
-            }
-            ExtraStat::Std => {
-                let s = if win {
-                    state.win_stddev()
-                } else {
-                    state.life_stddev()
-                };
-                v.push(("std", fmt_rtt(s), val));
-            }
-            ExtraStat::P01 => v.push((
-                "p01",
-                fmt_rtt(if win {
-                    state.win_p01()
-                } else {
-                    state.life_p01()
-                }),
-                val,
-            )),
-            ExtraStat::P10 => v.push((
-                "p10",
-                fmt_rtt(if win {
-                    state.win_p10()
-                } else {
-                    state.life_p10()
-                }),
-                val,
-            )),
-            ExtraStat::P50 => v.push((
-                "p50",
-                fmt_rtt(if win {
-                    state.win_median()
-                } else {
-                    state.life_median()
-                }),
-                val,
-            )),
-            ExtraStat::P95 => v.push((
-                "p95",
-                fmt_rtt(if win {
-                    state.win_p95()
-                } else {
-                    state.life_p95()
-                }),
-                val,
-            )),
-            ExtraStat::P99 => v.push((
-                "p99",
-                fmt_rtt(if win {
-                    state.win_p99()
-                } else {
-                    state.life_p99()
-                }),
-                val,
-            )),
-            ExtraStat::Cv => {
-                let cv = if win { state.win_cv() } else { state.life_cv() };
-                v.push(("cv", fmt_cv(cv), val));
-            }
-            ExtraStat::Srtt => v.push((
-                "srtt",
-                if state.srtt > 0.0 {
-                    fmt_rtt(state.srtt)
-                } else {
-                    "~".into()
-                },
-                val,
-            )),
-            ExtraStat::Seen => v.push(("seen", fmt_since(state.last_up, Instant::now()), val)),
-            ExtraStat::Lost => v.push(("lost", fmt_since(state.last_drop_at, Instant::now()), val)),
-            ExtraStat::Status => v.push((
-                "stat",
-                probe_status_text(state, Instant::now(), args.interval, win, args.ascii),
-                val,
-            )),
-            ExtraStat::Quality => v.push((
-                "qual",
-                super::probe_quality_cell(state).text(args.ascii),
-                val,
-            )),
-            ExtraStat::Jitpct => v.push(("jit%", super::fmt_jitpct(state.jitter_pct(win)), val)),
-            ExtraStat::Loss => {
-                let pct = state.loss_pct(win);
-                let style = if pct.is_some_and(|p| p > 0.0) {
-                    Style::default().fg(theme.drop_color)
-                } else {
-                    val
-                };
-                v.push(("los%", super::fmt_loss_col(pct), style));
-            }
-            ExtraStat::Events => {
-                let cell = super::events_cell::events_cell(
-                    state,
-                    Instant::now(),
-                    state.mtr_trend(args.graph_interval),
-                    ascii,
-                );
-                v.push((
-                    super::events_cell::events_header(ascii),
-                    cell.text(),
-                    cell.lead_style(theme),
-                ));
-            }
-            // Recent / Bar are dedicated rows; identity / meta variants never appear here.
-            _ => {}
-        }
-    }
+    v.extend(
+        args.extra_stats
+            .iter()
+            .filter_map(|stat| extra_stat_cell(stat, state, args, theme)),
+    );
 
     v
 }
 
+/// The cell for one of the optional extra stats, or `None` for those that
+/// aren't cells (`Recent` / `Bar` are dedicated rows; identity / meta
+/// variants never appear here).
+fn extra_stat_cell(
+    stat: &ExtraStat,
+    state: &TargetState,
+    args: &Args,
+    theme: &super::Theme,
+) -> Option<(&'static str, String, Style)> {
+    let win = args.is_window();
+    let ascii = args.ascii;
+    let val = Style::default().fg(Color::Gray);
+    // An RTT stat over the window, or the whole session.
+    let rtt = |w: fn(&TargetState) -> f64, l: fn(&TargetState) -> f64| {
+        fmt_rtt(if win { w(state) } else { l(state) })
+    };
+    let cell = match stat {
+        ExtraStat::Mtr => {
+            let m = if win {
+                state.win_mtr()
+            } else {
+                state.life_mtr()
+            };
+            ("mtr", m.map(fmt_rtt).unwrap_or_else(|| "~".into()), val)
+        }
+        ExtraStat::Std => (
+            "std",
+            rtt(TargetState::win_stddev, TargetState::life_stddev),
+            val,
+        ),
+        ExtraStat::P01 => ("p01", rtt(TargetState::win_p01, TargetState::life_p01), val),
+        ExtraStat::P10 => ("p10", rtt(TargetState::win_p10, TargetState::life_p10), val),
+        ExtraStat::P50 => (
+            "p50",
+            rtt(TargetState::win_median, TargetState::life_median),
+            val,
+        ),
+        ExtraStat::P95 => ("p95", rtt(TargetState::win_p95, TargetState::life_p95), val),
+        ExtraStat::P99 => ("p99", rtt(TargetState::win_p99, TargetState::life_p99), val),
+        ExtraStat::Cv => {
+            let cv = if win { state.win_cv() } else { state.life_cv() };
+            ("cv", fmt_cv(cv), val)
+        }
+        ExtraStat::Srtt => (
+            "srtt",
+            if state.srtt > 0.0 {
+                fmt_rtt(state.srtt)
+            } else {
+                "~".into()
+            },
+            val,
+        ),
+        ExtraStat::Seen => ("seen", fmt_since(state.last_up, Instant::now()), val),
+        ExtraStat::Lost => ("lost", fmt_since(state.last_drop_at, Instant::now()), val),
+        ExtraStat::Status => (
+            "stat",
+            probe_status_text(state, Instant::now(), args.interval, win, args.ascii),
+            val,
+        ),
+        ExtraStat::Quality => (
+            "qual",
+            super::probe_quality_cell(state).text(args.ascii),
+            val,
+        ),
+        ExtraStat::Jitpct => ("jit%", super::fmt_jitpct(state.jitter_pct(win)), val),
+        ExtraStat::Loss => {
+            let pct = state.loss_pct(win);
+            let style = if pct.is_some_and(|p| p > 0.0) {
+                Style::default().fg(theme.drop_color)
+            } else {
+                val
+            };
+            ("los%", super::fmt_loss_col(pct), style)
+        }
+        ExtraStat::Events => {
+            let cell = super::events_cell::events_cell(
+                state,
+                Instant::now(),
+                state.mtr_trend(args.graph_interval),
+                ascii,
+            );
+            (
+                super::events_cell::events_header(ascii),
+                cell.text(),
+                cell.lead_style(theme),
+            )
+        }
+        _ => return None,
+    };
+    Some(cell)
+}
+
 /// Render a single target panel into `rect`.
-#[expect(clippy::too_many_lines)]
 fn render_panel(
     frame: &mut Frame,
     rect: Rect,
@@ -373,45 +352,8 @@ fn render_panel(
     }
 
     // ── Current RTT + trend arrow (always shown) ──────────────────────────────
-    {
-        let is_drop = state
-            .history
-            .iter()
-            .rev()
-            .find(|h| !h.is_pending())
-            .map(|h| h.is_drop())
-            .unwrap_or(false);
-        let (rtt_str, rtt_style) = if state.waiting || state.resolve_error.is_some() {
-            ("…".to_string(), Style::default().fg(Color::DarkGray))
-        } else if is_drop {
-            (
-                "DROP".to_string(),
-                Style::default()
-                    .fg(args.theme.drop_color)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else if state.last_rtt > 0.0 {
-            (
-                fmt_rtt(state.last_rtt),
-                Style::default()
-                    .fg(accent_color(state, args, target_color))
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            ("~".to_string(), Style::default().fg(Color::DarkGray))
-        };
-        let mut spans = vec![Span::styled(rtt_str, rtt_style)];
-        spans.push(Span::raw("  "));
-        spans.push(widgets::trend_spark_span(
-            state.mtr_trend(args.graph_interval),
-            args.ascii,
-            &args.theme,
-        ));
-        frame.render_widget(
-            Paragraph::new(truncate_line(Line::from(spans), inner_w)),
-            row_rect!(),
-        );
-    }
+    let line = panel_rtt_line(state, args, target_color);
+    frame.render_widget(Paragraph::new(truncate_line(line, inner_w)), row_rect!());
 
     // ── Recent-history sparkline (gated on the `recent` column) ────────────────
     if args.extra_stats.contains(&ExtraStat::Recent) && row < inner_h {
@@ -469,6 +411,45 @@ fn render_panel(
     }
 }
 
+/// A panel's first row: the current RTT (or DROP / a placeholder) and the
+/// trend arrow.
+fn panel_rtt_line(state: &TargetState, args: &Args, target_color: Color) -> Line<'static> {
+    let is_drop = state
+        .history
+        .iter()
+        .rev()
+        .find(|h| !h.is_pending())
+        .map(|h| h.is_drop())
+        .unwrap_or(false);
+    let (rtt_str, rtt_style) = if state.waiting || state.resolve_error.is_some() {
+        ("…".to_string(), Style::default().fg(Color::DarkGray))
+    } else if is_drop {
+        (
+            "DROP".to_string(),
+            Style::default()
+                .fg(args.theme.drop_color)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else if state.last_rtt > 0.0 {
+        (
+            fmt_rtt(state.last_rtt),
+            Style::default()
+                .fg(accent_color(state, args, target_color))
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        ("~".to_string(), Style::default().fg(Color::DarkGray))
+    };
+    let mut spans = vec![Span::styled(rtt_str, rtt_style)];
+    spans.push(Span::raw("  "));
+    spans.push(widgets::trend_spark_span(
+        state.mtr_trend(args.graph_interval),
+        args.ascii,
+        &args.theme,
+    ));
+    Line::from(spans)
+}
+
 // ── public draw entry point ───────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
@@ -483,13 +464,9 @@ pub fn draw_cards(
         mode_labels,
         col_widths,
         shared_scale,
-        log_fmt,
-        tick,
-        dialog,
         sort_order,
         sort_mode,
         sort_mode_changed,
-        frozen,
         show_headers,
         show_col_keys,
         ..
@@ -562,21 +539,5 @@ pub fn draw_cards(
         sort_mode_changed,
         true,
     );
-    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(
-        frame,
-        area,
-        args,
-        dialog,
-        frozen,
-        sort_mode,
-        states.len(),
-        "cards",
-        tick,
-        !log_fmt.is_empty(),
-        0,
-        no_data,
-        show_col_keys,
-        show_headers,
-    );
+    super::layout::render_view_dialogs(frame, states, ctx, "cards", 0);
 }

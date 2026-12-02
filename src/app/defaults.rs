@@ -99,7 +99,6 @@ fn read_defaults_file(path: &std::path::Path) -> DefaultsFileData {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub(super) fn write_defaults_file(
     path: &std::path::Path,
     view: Option<&str>,
@@ -141,107 +140,50 @@ pub(super) fn write_defaults_file(
             }
         )
     };
-    // Some(true) = write current value, None = leave unchanged, Some(false) = delete key
+    let key = |key, action, line, has_value| DefaultsKey {
+        key,
+        action,
+        line,
+        has_value,
+    };
+    let keys = [
+        key(
+            "--view",
+            save_view,
+            format!("--view={}", view.unwrap_or("")),
+            view.is_some(),
+        ),
+        key("--theme", save_theme, format!("--theme={}", theme), true),
+        key("--sort", save_sort, format!("--sort={}", sort), true),
+        key("--keys", save_keys, format!("--keys={}", keys), true),
+        key(
+            "--window",
+            save_window,
+            format!("--window={}", crate::cli::format_window_hms(window)),
+            true,
+        ),
+        key(
+            "--max-range",
+            save_scale,
+            scale_line(scale.unwrap_or(0.0)),
+            scale.is_some(),
+        ),
+        key(
+            "--span",
+            save_span,
+            span_line(span.unwrap_or(0)),
+            span.is_some(),
+        ),
+        key("--columns", save_cols, format!("--columns={}", cols), true),
+    ];
+
     let existing = if path.exists() {
         std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read '{}': {}", path.display(), e))?
     } else {
         String::new()
     };
-
-    let mut new_lines: Vec<String> = Vec::new();
-    let mut view_written = false;
-    let mut theme_written = false;
-    let mut sort_written = false;
-    let mut keys_written = false;
-    let mut window_written = false;
-    let mut scale_written = false;
-    let mut span_written = false;
-    let mut cols_written = false;
-
-    for ln in existing.lines() {
-        let trimmed = ln.trim();
-        let key = trimmed
-            .split(|c: char| c.is_whitespace() || c == '=')
-            .next()
-            .unwrap_or("");
-        macro_rules! handle_key {
-            ($action:expr, $written:expr, $new_val:expr) => {
-                match $action {
-                    Some(true) => {
-                        if !$written {
-                            new_lines.push($new_val);
-                            $written = true;
-                        }
-                        // drop duplicates
-                    }
-                    None => {
-                        new_lines.push(ln.to_string());
-                    }
-                    Some(false) => { /* clear: drop the line */ }
-                }
-            };
-        }
-        match key {
-            "--view" => handle_key!(
-                save_view,
-                view_written,
-                format!("--view={}", view.unwrap_or(""))
-            ),
-            "--theme" => handle_key!(save_theme, theme_written, format!("--theme={}", theme)),
-            "--sort" => handle_key!(save_sort, sort_written, format!("--sort={}", sort)),
-            "--keys" => handle_key!(save_keys, keys_written, format!("--keys={}", keys)),
-            "--window" => handle_key!(
-                save_window,
-                window_written,
-                format!("--window={}", crate::cli::format_window_hms(window))
-            ),
-            "--max-range" => {
-                handle_key!(save_scale, scale_written, scale_line(scale.unwrap_or(0.0)))
-            }
-            "--span" => handle_key!(save_span, span_written, span_line(span.unwrap_or(0))),
-            "--columns" => handle_key!(save_cols, cols_written, format!("--columns={}", cols)),
-            _ => {
-                new_lines.push(ln.to_string());
-            }
-        }
-    }
-
-    if save_view == Some(true) {
-        if let Some(v) = view {
-            if !view_written {
-                new_lines.push(format!("--view={}", v));
-            }
-        }
-    }
-    if save_theme == Some(true) && !theme_written {
-        new_lines.push(format!("--theme={}", theme));
-    }
-    if save_sort == Some(true) && !sort_written {
-        new_lines.push(format!("--sort={}", sort));
-    }
-    if save_keys == Some(true) && !keys_written {
-        new_lines.push(format!("--keys={}", keys));
-    }
-    if save_window == Some(true) && !window_written {
-        new_lines.push(format!(
-            "--window={}",
-            crate::cli::format_window_hms(window)
-        ));
-    }
-    if save_scale == Some(true) && !scale_written {
-        if let Some(v) = scale {
-            new_lines.push(scale_line(v));
-        }
-    }
-    if save_span == Some(true) && !span_written {
-        if let Some(v) = span {
-            new_lines.push(span_line(v));
-        }
-    }
-    if save_cols == Some(true) && !cols_written {
-        new_lines.push(format!("--columns={}", cols));
-    }
+    let new_lines = merge_defaults(&existing, &keys);
 
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -252,6 +194,55 @@ pub(super) fn write_defaults_file(
 
     let content = new_lines.join("\n") + "\n";
     std::fs::write(path, &content).map_err(|e| format!("cannot write '{}': {}", path.display(), e))
+}
+
+/// One flag the defaults file can save.
+struct DefaultsKey {
+    key: &'static str,
+    /// Some(true) = write the current value, None = leave unchanged,
+    /// Some(false) = delete the key.
+    action: Option<bool>,
+    /// The line holding the current value.
+    line: String,
+    /// Whether there's a current value to add when the file lacks the key.
+    has_value: bool,
+}
+
+/// The defaults file's lines with `keys` applied to `existing`: saved keys
+/// replace the first line that sets them (dropping duplicates) or, when
+/// missing, go at the end in `keys` order; cleared keys are dropped; every
+/// other line is kept as it was.
+fn merge_defaults(existing: &str, keys: &[DefaultsKey]) -> Vec<String> {
+    let mut new_lines: Vec<String> = Vec::new();
+    let mut written = vec![false; keys.len()];
+    for ln in existing.lines() {
+        let key = ln
+            .trim()
+            .split(|c: char| c.is_whitespace() || c == '=')
+            .next()
+            .unwrap_or("");
+        let Some(i) = keys.iter().position(|k| k.key == key) else {
+            new_lines.push(ln.to_string());
+            continue;
+        };
+        match keys[i].action {
+            Some(true) => {
+                if !written[i] {
+                    new_lines.push(keys[i].line.clone());
+                    written[i] = true;
+                }
+                // drop duplicates
+            }
+            None => new_lines.push(ln.to_string()),
+            Some(false) => { /* clear: drop the line */ }
+        }
+    }
+    for (k, done) in keys.iter().zip(written) {
+        if k.action == Some(true) && k.has_value && !done {
+            new_lines.push(k.line.clone());
+        }
+    }
+    new_lines
 }
 
 fn extra_stat_cli_name(stat: &crate::cli::ExtraStat) -> &'static str {

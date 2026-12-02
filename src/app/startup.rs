@@ -663,7 +663,6 @@ fn print_icmp_unavailable_error(reason: &str, icmp_targets: &[(String, String)])
 /// word-wrapped with a hanging indent; commands are never split (they must stay
 /// copy-pasteable), and switch from `cmd   # note` columns to a stacked
 /// `# note` / `cmd` layout when the columns would not fit.
-#[expect(clippy::too_many_lines)]
 fn icmp_unavailable_lines(
     reason: &str,
     icmp_targets: &[(String, String)],
@@ -672,13 +671,7 @@ fn icmp_unavailable_lines(
     const MAX_LISTED: usize = 5;
     let mut out = Vec::new();
     let prose = |out: &mut Vec<String>, first: &str, rest: &str, text: &str| {
-        let avail = width.saturating_sub(first.chars().count()).max(20);
-        for (i, l) in crate::ui::labels::wrap_text(text, avail)
-            .into_iter()
-            .enumerate()
-        {
-            out.push(format!("{}{}", if i == 0 { first } else { rest }, l));
-        }
+        push_prose(out, width, first, rest, text)
     };
 
     let mut listed = icmp_targets
@@ -715,6 +708,51 @@ fn icmp_unavailable_lines(
     );
     prose(&mut out, "  target(s) using ICMP: ", "    ", &listed);
 
+    let (fixes, modes) = icmp_fix_commands(host, &url_host);
+    let commands = |out: &mut Vec<String>, rows: &[(String, &str)]| {
+        let all = fixes.iter().chain(modes.iter());
+        push_commands(out, rows, all, width)
+    };
+
+    out.push(String::new());
+    out.push("  to enable ICMP:".to_string());
+    commands(&mut out, &fixes);
+    out.push(String::new());
+    prose(
+        &mut out,
+        "  ",
+        "  ",
+        "or choose a probe mode that needs no privileges:",
+    );
+    commands(&mut out, &modes);
+    out.push(String::new());
+    prose(
+        &mut out,
+        "  more info: ",
+        "    ",
+        "vlat --explain (probe modes, ICMP permissions)",
+    );
+    out
+}
+
+/// `text` word-wrapped to `width`, behind `first` on its first line and
+/// `rest` on the others.
+fn push_prose(out: &mut Vec<String>, width: usize, first: &str, rest: &str, text: &str) {
+    let avail = width.saturating_sub(first.chars().count()).max(20);
+    for (i, l) in crate::ui::labels::wrap_text(text, avail)
+        .into_iter()
+        .enumerate()
+    {
+        out.push(format!("{}{}", if i == 0 { first } else { rest }, l));
+    }
+}
+
+/// The commands that enable ICMP, and the ones that probe `host` without it.
+#[allow(clippy::type_complexity)]
+fn icmp_fix_commands(
+    host: &str,
+    url_host: &str,
+) -> ([(String, &'static str); 3], [(String, &'static str); 3]) {
     let fixes = [
         (
             "sudo setcap cap_net_raw+ep $(which vlat)".to_string(),
@@ -737,52 +775,36 @@ fn icmp_unavailable_lines(
             "one target via TCP connect",
         ),
     ];
-    let cmd_w = fixes
-        .iter()
-        .chain(modes.iter())
+    (fixes, modes)
+}
+
+/// `rows` as `cmd   # note` columns sized to fit every command in `all`, or,
+/// when those columns don't fit `width`, as a wrapped `# note` above each
+/// command. Commands are never split: they must stay copy-pasteable.
+fn push_commands<'a>(
+    out: &mut Vec<String>,
+    rows: &[(String, &str)],
+    all: impl Iterator<Item = &'a (String, &'a str)> + Clone,
+    width: usize,
+) {
+    let cmd_w = all
+        .clone()
         .map(|(c, _)| c.chars().count())
         .max()
         .unwrap_or(0);
-    let note_w = fixes
-        .iter()
-        .chain(modes.iter())
-        .map(|(_, n)| n.chars().count())
-        .max()
-        .unwrap_or(0);
+    let note_w = all.map(|(_, n)| n.chars().count()).max().unwrap_or(0);
     let columns = 4 + cmd_w + 5 + note_w <= width;
-    let commands = |out: &mut Vec<String>, rows: &[(String, &str)]| {
-        for (cmd, note) in rows {
-            if columns {
-                out.push(format!("    {:<w$}   # {}", cmd, note, w = cmd_w));
-            } else {
-                let avail = width.saturating_sub(6).max(20);
-                for l in crate::ui::labels::wrap_text(note, avail) {
-                    out.push(format!("    # {}", l));
-                }
-                out.push(format!("    {}", cmd));
+    for (cmd, note) in rows {
+        if columns {
+            out.push(format!("    {:<w$}   # {}", cmd, note, w = cmd_w));
+        } else {
+            let avail = width.saturating_sub(6).max(20);
+            for l in crate::ui::labels::wrap_text(note, avail) {
+                out.push(format!("    # {}", l));
             }
+            out.push(format!("    {}", cmd));
         }
-    };
-
-    out.push(String::new());
-    out.push("  to enable ICMP:".to_string());
-    commands(&mut out, &fixes);
-    out.push(String::new());
-    prose(
-        &mut out,
-        "  ",
-        "  ",
-        "or choose a probe mode that needs no privileges:",
-    );
-    commands(&mut out, &modes);
-    out.push(String::new());
-    prose(
-        &mut out,
-        "  more info: ",
-        "    ",
-        "vlat --explain (probe modes, ICMP permissions)",
-    );
-    out
+    }
 }
 
 #[cfg(test)]

@@ -29,6 +29,24 @@ pub mod radar;
 pub mod scatter;
 pub mod status_text;
 pub mod theme;
+/// Whether `slot` just moved up (`Some(true)`) or down in the sort, while its
+/// arrow is still showing.
+pub(super) fn active_sort_arrow(
+    sort_arrows: &[Option<(crate::time::Instant, bool)>],
+    slot: usize,
+) -> Option<bool> {
+    sort_arrows
+        .get(slot)
+        .and_then(|&opt| opt)
+        .and_then(|(t, up)| {
+            if t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS {
+                Some(up)
+            } else {
+                None
+            }
+        })
+}
+
 #[cfg(test)]
 mod view_snapshots;
 pub mod widgets;
@@ -224,7 +242,6 @@ fn pick_gaps(total: usize, cw: &ColWidths, show_drp: bool, show_dup: bool) -> (u
 /// `chunks` is the full layout slice returned by `Layout::split`; header rows
 /// are always the first `n * rows_per_target` entries.  `one_row` controls
 /// whether each target gets one combined row or two separate rows.
-#[expect(clippy::too_many_lines)]
 pub fn render_screensaver_headers(
     frame: &mut Frame,
     states: &[TargetState],
@@ -239,185 +256,97 @@ pub fn render_screensaver_headers(
         col_widths,
         shared_scale,
         log_fmt,
-        tick,
         sort_order,
-        sort_arrows,
         show_headers,
         ..
     } = ctx;
     // Single-target: match draw_fullscreen_ui - one combined row with circles and inline sparkline.
-
     if states.len() == 1 {
         let slot = sort_order[0];
-        let state = &states[slot];
-        let mode_label = &mode_labels[slot];
-        let show_drp = true;
-        let show_dup = show_dups_any(std::slice::from_ref(state), args);
-        let ip_changes_slot_w = ip_changes_slot_width(args.column_vis.resolve, state.ip_changes);
+        let state = std::slice::from_ref(&states[slot]);
+        let mode_label = std::slice::from_ref(&mode_labels[slot]);
         let avail_w = if show_headers && !chunks.is_empty() {
             chunks[0].width as usize
         } else {
             col_keys.map(|(a, _)| a.width as usize).unwrap_or(80)
         };
-        let content_w = avail_w; // full row width
-        let show_badge = args.column_vis.mode.unwrap_or(mode_label != "icmp");
-        let global_mode: Option<&str> = if mode_label == "icmp" {
-            Some("icmp")
-        } else {
-            None
-        };
-        let badge_pad_w = if show_badge { mode_label.len() } else { 0 };
-        let badge_w = if show_badge { badge_pad_w + 3 } else { 0 };
-        let name_part_w = if col_widths.name_w > 0 {
-            col_widths.name_w + 2
-        } else {
-            0
-        };
-        let prefix_w_base = 2 + badge_w + name_part_w + col_widths.label + ip_changes_slot_w;
-        let prefix_w = prefix_w_base + 3;
-        let show_recent = args.extra_stats.contains(&crate::cli::ExtraStat::Recent);
-        let show_bar = args.extra_stats.contains(&crate::cli::ExtraStat::Bar);
-        let extra = content_w.saturating_sub(prefix_w);
-        let RowFit {
-            circles_w,
-            bar_w,
-            stats_avail,
-            cw: effective_cw,
-        } = fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
-        let (addr_gap, gap) = pick_gaps(stats_avail + 3, &effective_cw, show_drp, show_dup);
-
-        if let Some((hdr_area, rule_area)) = col_keys {
-            let anim_state = if state.scale_anim.is_some() {
-                Some(state)
-            } else {
-                None
-            };
-            let (inline_range_label, inline_range_spans) = if bar_w > 0 {
-                widgets::inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme)
-            } else {
-                (String::new(), vec![])
-            };
-            let pfx = widgets::KeysPrefix {
-                lead: 2,
-                probe: badge_w,
-                name: name_part_w,
-                addr: col_widths.label,
-                trailer: addr_gap,
-                resolve: ip_changes_slot_w,
-                status: STATUS_BADGE_W,
-                pings_gap: if circles_w > 0 { 1 } else { 0 },
-                pings: circles_w,
-                inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
-                inline_range_label,
-                inline_range_spans,
-            };
-            let hdr = widgets::build_stats_keys_line(
-                &pfx,
-                &effective_cw,
-                gap,
-                true,
-                show_drp,
-                show_dup,
-                args.ascii,
-                &args.theme,
-            );
-            widgets::render_col_key_rule(frame, hdr, hdr_area, rule_area, args.ascii, &args.theme);
-        }
-
-        if !show_headers {
-            return;
-        }
-
-        let mut post_badge = widgets::build_current_rtt_spans(
-            state,
-            &effective_cw,
-            args.ascii,
-            &args.theme,
-            args.graph_interval,
-        );
-        if circles_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(widgets::build_target_sparkline_spans(
-                state,
-                args,
-                circles_w,
-                shared_scale,
-            ));
-        }
-        if bar_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(trim_range_bar(widgets::build_range_bar_spans(
-                state,
-                args.ascii,
-                shared_scale,
-                &args.theme,
-                bar_w,
-                col_keys.is_some(),
-            )));
-        }
-        let combined = widgets::build_combined_row_line(
+        let fit = layout::ListFit::new(
             state,
             args,
             mode_label,
-            &effective_cw,
-            args.theme.hostname,
-            shared_scale,
-            tick,
-            log_fmt,
-            global_mode,
-            badge_pad_w,
-            ip_changes_slot_w,
-            None,
-            show_drp,
-            show_dup,
-            false,
-            post_badge,
-            false,
-            true,
-            gap,
-            addr_gap,
+            col_widths,
+            avail_w,
+            col_keys.is_some(),
         );
+        if let Some(areas) = col_keys {
+            layout::render_list_keys(frame, areas, state, args, col_widths, &fit, shared_scale);
+        }
         if show_headers && !chunks.is_empty() {
-            let spans = combined.spans;
-            let content_w_actual = chunks[0].width as usize;
-            frame.render_widget(
-                Paragraph::new(truncate_line(Line::from(spans), content_w_actual)),
-                chunks[0],
+            let hostname = args.theme.hostname;
+            let line = layout::fit_row_line(
+                &state[0],
+                &mode_label[0],
+                hostname,
+                None,
+                ctx,
+                &fit,
+                log_fmt,
             );
+            let line = truncate_line(line, chunks[0].width as usize);
+            frame.render_widget(Paragraph::new(line), chunks[0]);
         }
         return;
     }
 
-    let global_mode: Option<&str> = if mode_labels.iter().all(|m| m.as_str() == "icmp") {
-        Some("icmp")
-    } else {
-        None
-    };
-    let show_badges = mode_badge_visible(args.column_vis.mode, mode_labels);
-    let badge_pad_w = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
-    let max_ip_chg = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
-    let ip_changes_slot_w = ip_changes_slot_width(args.column_vis.resolve, max_ip_chg);
-    let show_drp = true;
-    let show_dup = show_dups_any(states, args);
     let terminal_w = col_keys
         .map(|(a, _)| a.width as usize)
         .or_else(|| chunks.first().map(|c| c.width as usize))
         .unwrap_or(80);
-    let name_part_w = if col_widths.name_w > 0 {
-        col_widths.name_w + 2
-    } else {
-        0
-    };
-    let badge_overhead = if show_badges { badge_pad_w + 3 } else { 0 };
-    // Budget after fixed prefix for this layout mode.
-    let content_w_row = terminal_w; // full row width
-    let prefix_w_base = 2 + badge_overhead + name_part_w + col_widths.label + ip_changes_slot_w;
-    let prefix_w = prefix_w_base + 3;
-    let extra = if one_row {
-        content_w_row.saturating_sub(prefix_w)
-    } else {
-        content_w_row
-    };
+    if !one_row {
+        render_two_row_headers(frame, states, ctx, chunks, terminal_w, col_keys);
+        return;
+    }
+    let fit = layout::ListFit::new(
+        states,
+        args,
+        mode_labels,
+        col_widths,
+        terminal_w,
+        col_keys.is_some(),
+    );
+    if let Some(areas) = col_keys {
+        layout::render_list_keys(frame, areas, states, args, col_widths, &fit, shared_scale);
+    }
+    if show_headers {
+        layout::render_multi_header_rows(frame, chunks, states, ctx, &fit);
+    }
+}
+
+/// Screensaver headers with two rows per target: the name/address line, then
+/// the status badge and stats under it, using the full width.
+fn render_two_row_headers(
+    frame: &mut Frame,
+    states: &[TargetState],
+    ctx: &ViewCtx,
+    chunks: &[Rect],
+    terminal_w: usize,
+    col_keys: Option<(Rect, Rect)>,
+) {
+    let &ViewCtx {
+        args,
+        mode_labels,
+        col_widths,
+        shared_scale,
+        log_fmt,
+        tick,
+        sort_order,
+        show_headers,
+        ..
+    } = ctx;
+    let show_badges = mode_badge_visible(args.column_vis.mode, mode_labels);
+    let badge_pad_w = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
+    let show_drp = true;
+    let show_dup = show_dups_any(states, args);
     let show_recent = args.extra_stats.contains(&crate::cli::ExtraStat::Recent);
     let show_bar = args.extra_stats.contains(&crate::cli::ExtraStat::Bar);
     let RowFit {
@@ -425,64 +354,32 @@ pub fn render_screensaver_headers(
         bar_w,
         stats_avail,
         cw: effective_cw,
-    } = fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
-    let (addr_gap, gap) = if one_row {
-        pick_gaps(stats_avail + 3, &effective_cw, show_drp, show_dup)
+    } = fit_row(
+        col_widths,
+        terminal_w,
+        show_recent,
+        show_bar,
+        show_drp,
+        show_dup,
+    );
+    let gap = if effective_cw.stats_width_with_gap(2, show_drp, show_dup) <= stats_avail {
+        2
     } else {
-        let g = if effective_cw.stats_width_with_gap(2, show_drp, show_dup) <= stats_avail {
-            2
-        } else {
-            1
-        };
-        (3, g)
+        1
     };
 
-    if let Some((hdr_area, rule_area)) = col_keys {
-        let anim_state = states.iter().find(|s| s.scale_anim.is_some());
-        let (inline_range_label, inline_range_spans) =
-            widgets::inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme);
-        let pfx = if one_row {
-            widgets::KeysPrefix {
-                lead: 2,
-                probe: badge_overhead,
-                name: name_part_w,
-                addr: col_widths.label,
-                trailer: addr_gap,
-                resolve: ip_changes_slot_w,
-                status: STATUS_BADGE_W,
-                pings_gap: if circles_w > 0 { 1 } else { 0 },
-                pings: circles_w,
-                inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
-                inline_range_label,
-                inline_range_spans,
-            }
-        } else {
-            widgets::KeysPrefix {
-                lead: 0,
-                probe: 0,
-                name: 0,
-                addr: 0,
-                trailer: 0,
-                resolve: 0,
-                status: STATUS_BADGE_W,
-                pings_gap: if circles_w > 0 { 1 } else { 0 },
-                pings: circles_w,
-                inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
-                inline_range_label,
-                inline_range_spans,
-            }
-        };
-        let hdr = widgets::build_stats_keys_line(
-            &pfx,
+    if let Some(areas) = col_keys {
+        let widths = (circles_w, bar_w, gap);
+        render_two_row_keys(
+            frame,
+            areas,
+            states,
+            args,
             &effective_cw,
-            gap,
-            true,
-            show_drp,
-            show_dup,
-            args.ascii,
-            &args.theme,
+            widths,
+            (show_drp, show_dup),
+            shared_scale,
         );
-        widgets::render_col_key_rule(frame, hdr, hdr_area, rule_area, args.ascii, &args.theme);
     }
 
     if !show_headers {
@@ -493,139 +390,142 @@ pub fn render_screensaver_headers(
         let state = &states[slot];
         let (cr, cg, cb) = args.theme.target_color(slot);
         let color = Color::Rgb(cr, cg, cb);
-
-        let mut post_badge = widgets::build_current_rtt_spans(
+        let post_badge = layout::row_post_badge(
             state,
+            args,
             &effective_cw,
-            args.ascii,
-            &args.theme,
-            args.graph_interval,
+            (circles_w, bar_w),
+            shared_scale,
+            col_keys.is_some(),
         );
-        if circles_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(widgets::build_target_sparkline_spans(
-                state,
-                args,
-                circles_w,
-                shared_scale,
-            ));
-        }
-        if bar_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(trim_range_bar(widgets::build_range_bar_spans(
-                state,
-                args.ascii,
-                shared_scale,
-                &args.theme,
-                bar_w,
-                col_keys.is_some(),
-            )));
-        }
+        // ── Header row ────────────────────────────────────────────────────────
+        let header = widgets::build_header_line(
+            state,
+            args,
+            true,
+            &mode_labels[slot],
+            if row == 0 { log_fmt } else { "" },
+            tick,
+            Some(color),
+            show_badges,
+            badge_pad_w,
+            chunks[row * 2].width,
+            None,
+            false,
+        );
+        let header = Line::from(tag_row_spans(header.spans, slot, args));
+        let hdr_w = chunks[row * 2].width as usize;
+        frame.render_widget(
+            Paragraph::new(truncate_line(header, hdr_w)),
+            chunks[row * 2],
+        );
 
-        if one_row {
-            let sort_arrow = sort_arrows
-                .get(slot)
-                .and_then(|&opt| opt)
-                .and_then(|(t, up)| {
-                    if t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS {
-                        Some(up)
-                    } else {
-                        None
-                    }
-                });
-            let line = widgets::build_combined_row_line(
-                state,
-                args,
-                &mode_labels[slot],
-                &effective_cw,
-                color,
-                shared_scale,
-                tick,
-                if row == 0 { log_fmt } else { "" },
-                global_mode,
-                badge_pad_w,
-                ip_changes_slot_w,
-                sort_arrow,
-                show_drp,
-                show_dup,
-                false,
-                post_badge,
-                false,
-                true,
-                gap,
-                addr_gap,
-            );
-            let spans = tag_row_spans(line.spans, slot, args);
-            let content_w_actual = chunks[row].width as usize;
-            frame.render_widget(
-                Paragraph::new(truncate_line(Line::from(spans), content_w_actual)),
-                chunks[row],
-            );
-        } else {
-            // ── Header row ────────────────────────────────────────────────────────
-            let header = widgets::build_header_line(
-                state,
-                args,
-                true,
-                &mode_labels[slot],
-                if row == 0 { log_fmt } else { "" },
-                tick,
-                Some(color),
-                show_badges,
-                badge_pad_w,
-                chunks[row * 2].width,
-                None,
-                false,
-            );
-            let hdr_spans = tag_row_spans(header.spans, slot, args);
-            frame.render_widget(
-                Paragraph::new(truncate_line(
-                    Line::from(hdr_spans),
-                    chunks[row * 2].width as usize,
-                )),
-                chunks[row * 2],
-            );
-
-            // ── Stats row ─────────────────────────────────────────────────────────
-            let stats_line = {
-                let mut spans: Vec<Span<'static>> = Vec::new();
-                spans.extend(widgets::build_status_badge_spans(
-                    state,
-                    tick,
-                    &args.theme,
-                    args.ascii,
-                ));
-                spans.extend(post_badge);
-                let tail = widgets::build_stats_line(
-                    state,
-                    args.ascii,
-                    args.is_window(),
-                    shared_scale,
-                    &effective_cw,
-                    false,
-                    false,
-                    false,
-                    &args.theme,
-                    show_drp,
-                    show_dup,
-                    tick,
-                    gap,
-                    false,
-                    args.interval,
-                    args.graph_interval,
-                );
-                spans.extend(tail.spans);
-                Line::from(spans)
-            };
-            frame.render_widget(
-                Paragraph::new(truncate_line(
-                    stats_line,
-                    chunks[row * 2 + 1].width as usize,
-                )),
-                chunks[row * 2 + 1],
-            );
-        }
+        // ── Stats row ─────────────────────────────────────────────────────────
+        let stats_line = two_row_stats_line(
+            state,
+            post_badge,
+            &effective_cw,
+            gap,
+            (show_drp, show_dup),
+            ctx,
+        );
+        frame.render_widget(
+            Paragraph::new(truncate_line(
+                stats_line,
+                chunks[row * 2 + 1].width as usize,
+            )),
+            chunks[row * 2 + 1],
+        );
     }
+}
+
+/// The second row of a two-row screensaver header: status badge, then
+/// `post_badge`, then the stats.
+fn two_row_stats_line(
+    state: &TargetState,
+    post_badge: Vec<Span<'static>>,
+    effective_cw: &ColWidths,
+    gap: usize,
+    (show_drp, show_dup): (bool, bool),
+    ctx: &ViewCtx,
+) -> Line<'static> {
+    let &ViewCtx {
+        args,
+        shared_scale,
+        tick,
+        ..
+    } = ctx;
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    spans.extend(widgets::build_status_badge_spans(
+        state,
+        tick,
+        &args.theme,
+        args.ascii,
+    ));
+    spans.extend(post_badge);
+    let tail = widgets::build_stats_line(
+        state,
+        args.ascii,
+        args.is_window(),
+        shared_scale,
+        effective_cw,
+        false,
+        false,
+        false,
+        &args.theme,
+        show_drp,
+        show_dup,
+        tick,
+        gap,
+        false,
+        args.interval,
+        args.graph_interval,
+    );
+    spans.extend(tail.spans);
+    Line::from(spans)
+}
+
+/// Column keys over a two-row screensaver header's stats rows, which start at
+/// the status badge.
+#[allow(clippy::too_many_arguments)]
+fn render_two_row_keys(
+    frame: &mut Frame,
+    (hdr_area, rule_area): (Rect, Rect),
+    states: &[TargetState],
+    args: &Args,
+    effective_cw: &ColWidths,
+    (circles_w, bar_w, gap): (usize, usize, usize),
+    (show_drp, show_dup): (bool, bool),
+    shared_scale: f64,
+) {
+    let anim_state = states.iter().find(|s| s.scale_anim.is_some());
+    let (inline_range_label, inline_range_spans) =
+        widgets::inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme);
+    let pfx = widgets::KeysPrefix {
+        lead: 0,
+        probe: 0,
+        name: 0,
+        addr: 0,
+        trailer: 0,
+        resolve: 0,
+        status: STATUS_BADGE_W,
+        pings_gap: if circles_w > 0 { 1 } else { 0 },
+        pings: circles_w,
+        inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
+        inline_range_label,
+        inline_range_spans,
+    };
+    let hdr = widgets::build_stats_keys_line(
+        &pfx,
+        effective_cw,
+        gap,
+        true,
+        show_drp,
+        show_dup,
+        args.ascii,
+        &args.theme,
+    );
+    widgets::render_col_key_rule(frame, hdr, hdr_area, rule_area, args.ascii, &args.theme);
 }
 
 /// Per-column width info for an RTT-scale stat, supporting optional decimal alignment.
@@ -640,6 +540,23 @@ pub struct RttColWidth {
 }
 
 impl RttColWidth {
+    /// An empty column `compact` wide, one integer digit, no fraction.
+    fn at_least(compact: usize) -> Self {
+        RttColWidth {
+            compact,
+            int_w: 1,
+            frac_w: 0,
+        }
+    }
+
+    /// Widens the column to fit the formatted value `sv`.
+    fn fit(&mut self, sv: &str) {
+        self.compact = self.compact.max(sv.len());
+        let (i, f) = rtt_split(sv);
+        self.int_w = self.int_w.max(i);
+        self.frac_w = self.frac_w.max(f);
+    }
+
     /// Total rendered width under the current alignment mode.
     pub fn active_w(&self) -> usize {
         if self.frac_w > 0 {
@@ -1263,7 +1180,6 @@ pub fn compute_no_data(
     mask
 }
 
-#[expect(clippy::too_many_lines)]
 pub fn compute_col_widths(
     states: &[TargetState],
     stats_window: bool,
@@ -1274,34 +1190,156 @@ pub fn compute_col_widths(
     interval_ms: u64,
 ) -> ColWidths {
     let want = |e: &ExtraStat| extras.contains(e);
+    let w = stats_window;
+    let (name_w, label) = identity_col_widths(states, prefer_v6, vis);
+    // Waiting targets have no stats yet, so they don't widen the stat columns.
+    let live: Vec<&TargetState> = states.iter().filter(|s| !s.waiting).collect();
+
+    let (rtt, jitter, drp, dup, range_compact) = base_col_widths(&live, w);
+
+    // An RTT-scale extra column: the widest of its values, when it's enabled.
+    let rtt_extra = |stat: ExtraStat, value: &dyn Fn(&TargetState) -> Option<f64>| {
+        want(&stat).then(|| {
+            let mut col = RttColWidth::at_least(3);
+            for v in live.iter().filter_map(|s| value(s)) {
+                col.fit(&fmt_rtt(v));
+            }
+            col
+        })
+    };
+    // A percentile only has a value once there are samples to take it from.
+    let pct = |s: &TargetState, win: fn(&TargetState) -> f64, life: fn(&TargetState) -> f64| {
+        if w && !s.window.is_empty() {
+            Some(win(s))
+        } else if !w && s.has_life_rtts() {
+            Some(life(s))
+        } else {
+            None
+        }
+    };
+    // A text extra column: at least `min`, else its widest cell.
+    let text_extra = |stat: ExtraStat, min: usize, cell_w: &dyn Fn(&TargetState) -> usize| {
+        want(&stat).then(|| live.iter().map(|s| cell_w(s)).fold(min, usize::max))
+    };
+    let now = Instant::now();
+    ColWidths {
+        name_w,
+        label,
+        rtt,
+        jitter,
+        drp,
+        dup,
+        range_compact,
+        mtr: rtt_extra(ExtraStat::Mtr, &|s| {
+            if w {
+                s.win_mtr()
+            } else {
+                s.life_mtr()
+            }
+        }),
+        std: rtt_extra(ExtraStat::Std, &|s| {
+            Some(if w { s.win_stddev() } else { s.life_stddev() })
+        }),
+        p01: rtt_extra(ExtraStat::P01, &|s| {
+            pct(s, TargetState::win_p01, TargetState::life_p01)
+        }),
+        p10: rtt_extra(ExtraStat::P10, &|s| {
+            pct(s, TargetState::win_p10, TargetState::life_p10)
+        }),
+        p50: rtt_extra(ExtraStat::P50, &|s| {
+            pct(s, TargetState::win_median, TargetState::life_median)
+        }),
+        p95: rtt_extra(ExtraStat::P95, &|s| {
+            pct(s, TargetState::win_p95, TargetState::life_p95)
+        }),
+        p99: rtt_extra(ExtraStat::P99, &|s| {
+            pct(s, TargetState::win_p99, TargetState::life_p99)
+        }),
+        cv: text_extra(ExtraStat::Cv, 4, &|s| {
+            fmt_cv(if w { s.win_cv() } else { s.life_cv() }).len()
+        }), // min: "0.0%"
+        srtt: rtt_extra(ExtraStat::Srtt, &|s| (s.srtt > 0.0).then_some(s.srtt)),
+        // min: "~" placeholder
+        seen: text_extra(ExtraStat::Seen, 1, &|s| fmt_since(s.last_up, now).len()),
+        lost: text_extra(ExtraStat::Lost, 1, &|s| {
+            fmt_since(s.last_drop_at, now).len()
+        }),
+        // separator width is the same in --ascii
+        status: text_extra(ExtraStat::Status, 1, &|s| {
+            probe_status_text(s, now, interval_ms, w, false)
+                .chars()
+                .count()
+        }),
+        // the header label is the widest fixed text; arrows are 1 col in --ascii too
+        quality: text_extra(ExtraStat::Quality, "quality".len(), &|s| {
+            probe_quality_cell(s).text(false).chars().count()
+        }),
+        // min: header "jit%" = glyph slot + 3
+        jitpct: text_extra(ExtraStat::Jitpct, 3, &|s| fmt_jitpct(s.jitter_pct(w)).len()),
+        // min: header "loss%" = glyph slot + 4
+        loss: text_extra(ExtraStat::Loss, 4, &|s| fmt_loss_col(s.loss_pct(w)).len()),
+        // fixed: the cell never changes width (headers Δ / ev fit inside it)
+        events: want(&ExtraStat::Events).then(|| {
+            events_cell::EVENTS_CELL_W.max(events_cell::events_header(false).chars().count())
+        }),
+        stat_order: extras.to_vec(),
+        hidden_base_stats: hidden_base.to_vec(),
+        space_dropped: Vec::new(),
+    }
+}
+
+/// Widths of the always-on stat columns: rtt, jitter, loss, dup and range.
+fn base_col_widths(
+    live: &[&TargetState],
+    w: bool,
+) -> (RttColWidth, RttColWidth, usize, usize, usize) {
+    // rtt minimum of 4 ensures the "DROP" placeholder (4 chars) always fits.
+    let mut rtt = RttColWidth::at_least(4);
+    let mut jitter = RttColWidth::at_least(3);
+    let mut drp = 3usize; // minimum: "0/0"
+    let mut dup = 1usize;
+    let mut range_compact = 1usize; // min/max shown without decimals
+    for s in live {
+        // rtt column: current RTT and avg only (range uses range_compact)
+        rtt.fit(&fmt_rtt(s.last_rtt));
+        rtt.fit(&fmt_rtt(if w { s.win_avg() } else { s.avg_latency() }));
+        jitter.fit(&fmt_rtt(if w {
+            s.win_jitter_avg()
+        } else {
+            s.avg_jitter()
+        }));
+        let (min_v, max_v) = if w {
+            (s.win_min(), s.win_max())
+        } else {
+            (s.life_min(), s.life_max())
+        };
+        range_compact = range_compact
+            .max(fmt_rtt_nodec(min_v).len())
+            .max(fmt_rtt_nodec(max_v).len());
+        let (drop_n, drop_d) = if w {
+            (
+                s.win_drops as u64,
+                (s.win_drops as usize + s.window.len()) as u64,
+            )
+        } else {
+            (s.drops as u64, s.total_sent)
+        };
+        drp = drp.max(fmt_count(drop_n).len() + 1 + fmt_count(drop_d).len());
+        dup = dup.max(fmt_count(if w { s.win_dups as u64 } else { s.dups as u64 }).len());
+    }
+    (rtt, jitter, drp, dup, range_compact)
+}
+
+/// Widths of the name and address columns, waiting targets included.
+fn identity_col_widths(
+    states: &[TargetState],
+    prefer_v6: bool,
+    vis: &crate::cli::ColumnVis,
+) -> (usize, usize) {
     let show_name = vis.name != Some(false);
     let show_addr = vis.addr != Some(false);
     let mut name_w = 0usize;
     let mut label_w = 0usize;
-    // rtt_c minimum of 4 ensures the "DROP" placeholder (4 chars) always fits.
-    let (mut rtt_c, mut rtt_i, mut rtt_f) = (4usize, 1usize, 0usize);
-    let (mut jit_c, mut jit_i, mut jit_f) = (3usize, 1usize, 0usize);
-    let mut drp_w = 3usize; // minimum: "0/0"
-    let mut dup_w = 1usize;
-    let mut range_c = 1usize; // min/max shown without decimals
-    let (mut mtr_c, mut mtr_i, mut mtr_f) = (3usize, 1usize, 0usize);
-    let (mut std_c, mut std_i, mut std_f) = (3usize, 1usize, 0usize);
-    let (mut p01_c, mut p01_i, mut p01_f) = (3usize, 1usize, 0usize);
-    let (mut p10_c, mut p10_i, mut p10_f) = (3usize, 1usize, 0usize);
-    let (mut p50_c, mut p50_i, mut p50_f) = (3usize, 1usize, 0usize);
-    let (mut p95_c, mut p95_i, mut p95_f) = (3usize, 1usize, 0usize);
-    let (mut p99_c, mut p99_i, mut p99_f) = (3usize, 1usize, 0usize);
-    let (mut srt_c, mut srt_i, mut srt_f) = (3usize, 1usize, 0usize);
-    let mut cv_w = 4usize; // min: "0.0%"
-    let mut seen_w = 1usize; // min: "~" placeholder
-    let mut lost_w = 1usize; // min: "~" placeholder
-    let mut status_w = 1usize;
-    let mut quality_w = "quality".len(); // the header label is the widest fixed text
-    let mut jitpct_w = 3usize; // min: header "jit%" = glyph slot + 3
-    let mut loss_w = 4usize; // min: header "loss%" = glyph slot + 4
-    let events_w =
-        events_cell::EVENTS_CELL_W.max(events_cell::events_header(false).chars().count()); // fixed: the cell never changes width (headers Δ / ev fit inside it)
-    let now = Instant::now();
     for s in states {
         // name column: custom label, or hostname (non-IP host string), or blank for pure IP targets
         let name_len = if !show_name {
@@ -1333,319 +1371,8 @@ pub fn compute_col_widths(
                 });
             label_w = label_w.max(addr_len);
         }
-        if s.waiting {
-            continue;
-        }
-        // rtt column: current RTT and avg only (range uses range_compact)
-        let rtt_only: [f64; 2] = if stats_window {
-            [s.last_rtt, s.win_avg()]
-        } else {
-            [s.last_rtt, s.avg_latency()]
-        };
-        for val in rtt_only {
-            let sv = fmt_rtt(val);
-            rtt_c = rtt_c.max(sv.len());
-            let (i, f) = rtt_split(&sv);
-            rtt_i = rtt_i.max(i);
-            rtt_f = rtt_f.max(f);
-        }
-        // range column: min/max without decimals
-        let min_v = if stats_window {
-            s.win_min()
-        } else {
-            s.life_min()
-        };
-        let max_v = if stats_window {
-            s.win_max()
-        } else {
-            s.life_max()
-        };
-        range_c = range_c
-            .max(fmt_rtt_nodec(min_v).len())
-            .max(fmt_rtt_nodec(max_v).len());
-        let mtr_val = if stats_window {
-            s.win_mtr()
-        } else {
-            s.life_mtr()
-        };
-        if let Some(m) = mtr_val {
-            let sv = fmt_rtt(m);
-            mtr_c = mtr_c.max(sv.len());
-            let (i, f) = rtt_split(&sv);
-            mtr_i = mtr_i.max(i);
-            mtr_f = mtr_f.max(f);
-        }
-        {
-            let sv = if stats_window {
-                fmt_rtt(s.win_stddev())
-            } else {
-                fmt_rtt(s.life_stddev())
-            };
-            std_c = std_c.max(sv.len());
-            let (i, f) = rtt_split(&sv);
-            std_i = std_i.max(i);
-            std_f = std_f.max(f);
-        }
-        let drop_n = if stats_window {
-            s.win_drops as u64
-        } else {
-            s.drops as u64
-        };
-        let drop_d = if stats_window {
-            (s.win_drops as usize + s.window.len()) as u64
-        } else {
-            s.total_sent
-        };
-        drp_w = drp_w.max(fmt_count(drop_n).len() + 1 + fmt_count(drop_d).len());
-        dup_w = dup_w.max(
-            fmt_count(if stats_window {
-                s.win_dups as u64
-            } else {
-                s.dups as u64
-            })
-            .len(),
-        );
-
-        // Jitter: always a default column
-        macro_rules! upd {
-            ($sv:expr, $c:expr, $i:expr, $f:expr) => {{
-                let sv = $sv;
-                $c = $c.max(sv.len());
-                let (ii, ff) = rtt_split(&sv);
-                $i = $i.max(ii);
-                $f = $f.max(ff);
-            }};
-        }
-        {
-            let v = if stats_window {
-                s.win_jitter_avg()
-            } else {
-                s.avg_jitter()
-            };
-            upd!(fmt_rtt(v), jit_c, jit_i, jit_f);
-        }
-
-        // Optional extra stat column widths
-        if want(&ExtraStat::Mtr) {
-            let mtr_v = if stats_window {
-                s.win_mtr()
-            } else {
-                s.life_mtr()
-            };
-            if let Some(m) = mtr_v {
-                upd!(fmt_rtt(m), mtr_c, mtr_i, mtr_f);
-            }
-        }
-        if want(&ExtraStat::Std) {
-            let sv = if stats_window {
-                fmt_rtt(s.win_stddev())
-            } else {
-                fmt_rtt(s.life_stddev())
-            };
-            upd!(sv, std_c, std_i, std_f);
-        }
-        if want(&ExtraStat::P01) {
-            if stats_window && !s.window.is_empty() {
-                upd!(fmt_rtt(s.win_p01()), p01_c, p01_i, p01_f);
-            } else if !stats_window && s.has_life_rtts() {
-                upd!(fmt_rtt(s.life_p01()), p01_c, p01_i, p01_f);
-            }
-        }
-        if want(&ExtraStat::P10) {
-            if stats_window && !s.window.is_empty() {
-                upd!(fmt_rtt(s.win_p10()), p10_c, p10_i, p10_f);
-            } else if !stats_window && s.has_life_rtts() {
-                upd!(fmt_rtt(s.life_p10()), p10_c, p10_i, p10_f);
-            }
-        }
-        if want(&ExtraStat::P50) {
-            if stats_window && !s.window.is_empty() {
-                upd!(fmt_rtt(s.win_median()), p50_c, p50_i, p50_f);
-            } else if !stats_window && s.has_life_rtts() {
-                upd!(fmt_rtt(s.life_median()), p50_c, p50_i, p50_f);
-            }
-        }
-        if want(&ExtraStat::P95) {
-            if stats_window && !s.window.is_empty() {
-                upd!(fmt_rtt(s.win_p95()), p95_c, p95_i, p95_f);
-            } else if !stats_window && s.has_life_rtts() {
-                upd!(fmt_rtt(s.life_p95()), p95_c, p95_i, p95_f);
-            }
-        }
-        if want(&ExtraStat::P99) {
-            if stats_window && !s.window.is_empty() {
-                upd!(fmt_rtt(s.win_p99()), p99_c, p99_i, p99_f);
-            } else if !stats_window && s.has_life_rtts() {
-                upd!(fmt_rtt(s.life_p99()), p99_c, p99_i, p99_f);
-            }
-        }
-        if want(&ExtraStat::Srtt) && s.srtt > 0.0 {
-            upd!(fmt_rtt(s.srtt), srt_c, srt_i, srt_f);
-        }
-        if want(&ExtraStat::Cv) {
-            let cv = if stats_window {
-                s.win_cv()
-            } else {
-                s.life_cv()
-            };
-            cv_w = cv_w.max(fmt_cv(cv).len());
-        }
-        if want(&ExtraStat::Seen) {
-            seen_w = seen_w.max(fmt_since(s.last_up, now).len());
-        }
-        if want(&ExtraStat::Lost) {
-            lost_w = lost_w.max(fmt_since(s.last_drop_at, now).len());
-        }
-        if want(&ExtraStat::Status) {
-            status_w = status_w.max(
-                probe_status_text(s, now, interval_ms, stats_window, false)
-                    .chars()
-                    .count(),
-            ); // separator width is the same in --ascii
-        }
-        if want(&ExtraStat::Quality) {
-            quality_w = quality_w.max(probe_quality_cell(s).text(false).chars().count());
-            // arrows are 1 col in --ascii too
-        }
-        if want(&ExtraStat::Jitpct) {
-            jitpct_w = jitpct_w.max(fmt_jitpct(s.jitter_pct(stats_window)).len());
-        }
-        if want(&ExtraStat::Loss) {
-            loss_w = loss_w.max(fmt_loss_col(s.loss_pct(stats_window)).len());
-        }
     }
-    ColWidths {
-        name_w,
-        label: label_w,
-        rtt: RttColWidth {
-            compact: rtt_c,
-            int_w: rtt_i,
-            frac_w: rtt_f,
-        },
-        jitter: RttColWidth {
-            compact: jit_c,
-            int_w: jit_i,
-            frac_w: jit_f,
-        },
-        drp: drp_w,
-        dup: dup_w,
-        range_compact: range_c,
-        mtr: if want(&ExtraStat::Mtr) {
-            Some(RttColWidth {
-                compact: mtr_c,
-                int_w: mtr_i,
-                frac_w: mtr_f,
-            })
-        } else {
-            None
-        },
-        std: if want(&ExtraStat::Std) {
-            Some(RttColWidth {
-                compact: std_c,
-                int_w: std_i,
-                frac_w: std_f,
-            })
-        } else {
-            None
-        },
-        p01: if want(&ExtraStat::P01) {
-            Some(RttColWidth {
-                compact: p01_c,
-                int_w: p01_i,
-                frac_w: p01_f,
-            })
-        } else {
-            None
-        },
-        p10: if want(&ExtraStat::P10) {
-            Some(RttColWidth {
-                compact: p10_c,
-                int_w: p10_i,
-                frac_w: p10_f,
-            })
-        } else {
-            None
-        },
-        p50: if want(&ExtraStat::P50) {
-            Some(RttColWidth {
-                compact: p50_c,
-                int_w: p50_i,
-                frac_w: p50_f,
-            })
-        } else {
-            None
-        },
-        p95: if want(&ExtraStat::P95) {
-            Some(RttColWidth {
-                compact: p95_c,
-                int_w: p95_i,
-                frac_w: p95_f,
-            })
-        } else {
-            None
-        },
-        p99: if want(&ExtraStat::P99) {
-            Some(RttColWidth {
-                compact: p99_c,
-                int_w: p99_i,
-                frac_w: p99_f,
-            })
-        } else {
-            None
-        },
-        cv: if want(&ExtraStat::Cv) {
-            Some(cv_w)
-        } else {
-            None
-        },
-        srtt: if want(&ExtraStat::Srtt) {
-            Some(RttColWidth {
-                compact: srt_c,
-                int_w: srt_i,
-                frac_w: srt_f,
-            })
-        } else {
-            None
-        },
-        seen: if want(&ExtraStat::Seen) {
-            Some(seen_w)
-        } else {
-            None
-        },
-        lost: if want(&ExtraStat::Lost) {
-            Some(lost_w)
-        } else {
-            None
-        },
-        status: if want(&ExtraStat::Status) {
-            Some(status_w)
-        } else {
-            None
-        },
-        quality: if want(&ExtraStat::Quality) {
-            Some(quality_w)
-        } else {
-            None
-        },
-        jitpct: if want(&ExtraStat::Jitpct) {
-            Some(jitpct_w)
-        } else {
-            None
-        },
-        loss: if want(&ExtraStat::Loss) {
-            Some(loss_w)
-        } else {
-            None
-        },
-        events: if want(&ExtraStat::Events) {
-            Some(events_w)
-        } else {
-            None
-        },
-        stat_order: extras.to_vec(),
-        hidden_base_stats: hidden_base.to_vec(),
-        space_dropped: Vec::new(),
-    }
+    (name_w, label_w)
 }
 
 /// Returns the minimum terminal (width, height) needed to usefully render a given view.

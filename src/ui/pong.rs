@@ -33,14 +33,13 @@
 //! consistently slower targets sink toward the bottom of the field.
 //! A fading trail shows recent trajectory.  Drops flash a red ×.
 
+use super::layout::render_window_label;
 use super::ViewCtx;
-use super::{
-    compute_no_data,
-    layout::{draw_too_small, render_dialogs, render_window_label},
-};
+use crate::cli::Args;
 use crate::state::TargetState;
 use ratatui::{
-    layout::{Constraint, Direction, Layout},
+    buffer::Buffer,
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     widgets::Block,
     Frame,
@@ -336,20 +335,14 @@ impl PongState {
 // ── rendering ─────────────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState, ctx: &ViewCtx) {
     let &ViewCtx {
         args,
         mode_labels,
-        col_widths,
         shared_scale,
-        log_fmt,
-        tick,
-        dialog,
         sort_order,
         sort_mode,
         sort_mode_changed,
-        frozen,
         show_headers,
         show_col_keys,
         ..
@@ -359,20 +352,9 @@ pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState
     let area = frame.area();
     let n = states.len() as u16;
 
-    {
-        let (min_w, min_h) = super::min_size(
-            "pong",
-            states.len(),
-            show_col_keys,
-            show_headers,
-            col_widths,
-            mode_labels,
-            args.column_vis.mode,
-        );
-        if area.width < min_w || area.height < min_h {
-            draw_too_small(frame, area.width, area.height, min_w, min_h, &args.theme);
-            return;
-        }
+    let keys_headers = (show_col_keys, show_headers);
+    if super::layout::too_small_for(frame, "pong", states.len(), keys_headers, mode_labels, ctx) {
+        return;
     }
 
     let rows_per_target: u16 = if !show_headers { 0 } else { 1 };
@@ -439,192 +421,214 @@ pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState
     // Shared left margin: wide enough for the longest label across all targets.
     let left_margin = pong_left_margin(states);
 
-    // All balls share one field - no lane subdivision.
-    let draw_h = field_h;
-    let field_top = pong_area.y;
-
     let buf = frame.buffer_mut();
 
     for &slot in sort_order.iter() {
         if slot >= n_targets {
             break;
         }
-
-        let (tr, tg, tb) = args.theme.target_color(slot);
+        let color = args.theme.target_color(slot);
         let ball = &pong.balls[slot];
+        draw_ball_label(buf, pong_area, &states[slot], ball, color);
+        draw_ball_tail(buf, pong_area, left_margin, ball, color);
+        draw_ball_brick(buf, pong_area, left_margin, ball, color, args, shared_scale);
+    }
 
-        // ── label - tracks the ball's current y row ───────────────────────
-        let raw_label = &states[slot].label;
-        let label = if states[slot].custom_label {
-            raw_label.as_str()
-        } else {
-            raw_label
-                .split_once(" (")
-                .map_or(raw_label.as_str(), |(host, _)| host)
-        };
-        let label_row = (ball.y_frac * (draw_h as f64 - 1.0)).round() as u16;
-        let cy_label = (field_top + label_row).min(field_top + draw_h.saturating_sub(1));
-        let label_dim = 1.0f64;
-        for (i, ch) in label.chars().enumerate() {
-            let lx = pong_area.x + i as u16;
-            if lx >= pong_area.x + field_w {
-                break;
-            }
-            let cell = &mut buf[(lx, cy_label)];
-            let mut s = String::new();
-            s.push(ch);
-            cell.set_symbol(&s);
-            cell.set_style(Style::default().fg(Color::Rgb(
-                (tr as f64 * label_dim) as u8,
-                (tg as f64 * label_dim) as u8,
-                (tb as f64 * label_dim) as u8,
-            )));
+    super::layout::render_view_dialogs(frame, states, ctx, "pong", 0);
+}
+
+/// A ball's target name at the left edge, on the ball's current row.
+fn draw_ball_label(
+    buf: &mut Buffer,
+    pong_area: Rect,
+    state: &TargetState,
+    ball: &Ball,
+    color: (u8, u8, u8),
+) {
+    // All balls share one field - no lane subdivision.
+    let (field_w, draw_h, field_top) = (pong_area.width, pong_area.height, pong_area.y);
+    let (tr, tg, tb) = color;
+    // ── label - tracks the ball's current y row ───────────────────────
+    let raw_label = &state.label;
+    let label = if state.custom_label {
+        raw_label.as_str()
+    } else {
+        raw_label
+            .split_once(" (")
+            .map_or(raw_label.as_str(), |(host, _)| host)
+    };
+    let label_row = (ball.y_frac * (draw_h as f64 - 1.0)).round() as u16;
+    let cy_label = (field_top + label_row).min(field_top + draw_h.saturating_sub(1));
+    let label_dim = 1.0f64;
+    for (i, ch) in label.chars().enumerate() {
+        let lx = pong_area.x + i as u16;
+        if lx >= pong_area.x + field_w {
+            break;
+        }
+        let cell = &mut buf[(lx, cy_label)];
+        let mut s = String::new();
+        s.push(ch);
+        cell.set_symbol(&s);
+        cell.set_style(Style::default().fg(Color::Rgb(
+            (tr as f64 * label_dim) as u8,
+            (tg as f64 * label_dim) as u8,
+            (tb as f64 * label_dim) as u8,
+        )));
+    }
+}
+
+/// A ball's tail: braille bars along its recent path, fading with distance
+/// from the head.
+fn draw_ball_tail(
+    buf: &mut Buffer,
+    pong_area: Rect,
+    left_margin: u16,
+    ball: &Ball,
+    color: (u8, u8, u8),
+) {
+    // All balls share one field - no lane subdivision.
+    let (field_w, draw_h, field_top) = (pong_area.width, pong_area.height, pong_area.y);
+    let (tr, tg, tb) = color;
+    // ── tail (interpolated, distance-based fading) ────────────────────
+    let trail_vec: Vec<(f64, f64)> = ball.trail.iter().cloned().collect();
+    let n_trail = trail_vec.len();
+
+    if n_trail >= 2 {
+        let mut dist_from_head = vec![0.0f64; n_trail];
+        for i in (0..n_trail - 1).rev() {
+            let seg_dx = (trail_vec[i + 1].0 - trail_vec[i].0).abs();
+            dist_from_head[i] = dist_from_head[i + 1] + seg_dx;
         }
 
-        // ── tail (interpolated, distance-based fading) ────────────────────
-        let trail_vec: Vec<(f64, f64)> = ball.trail.iter().cloned().collect();
-        let n_trail = trail_vec.len();
-
-        if n_trail >= 2 {
-            let mut dist_from_head = vec![0.0f64; n_trail];
-            for i in (0..n_trail - 1).rev() {
-                let seg_dx = (trail_vec[i + 1].0 - trail_vec[i].0).abs();
-                dist_from_head[i] = dist_from_head[i + 1] + seg_dx;
+        for seg in 0..n_trail - 1 {
+            if dist_from_head[seg] > MAX_TAIL_DIST {
+                continue;
             }
 
-            for seg in 0..n_trail - 1 {
-                if dist_from_head[seg] > MAX_TAIL_DIST {
+            let (x0, y0) = trail_vec[seg];
+            let (x1, y1) = trail_vec[seg + 1];
+            let dx = x1 - x0;
+            let slen = dx.abs();
+            if slen < 0.5 {
+                continue;
+            }
+
+            let n_steps = slen.ceil() as usize;
+            for step in 0..n_steps {
+                let t = step as f64 / slen;
+                let dist = dist_from_head[seg + 1] + (1.0 - t) * slen;
+                if dist > MAX_TAIL_DIST {
                     continue;
                 }
 
-                let (x0, y0) = trail_vec[seg];
-                let (x1, y1) = trail_vec[seg + 1];
-                let dx = x1 - x0;
-                let slen = dx.abs();
-                if slen < 0.5 {
+                let brightness = tail_brightness(dist);
+                if brightness == 0.0 {
                     continue;
                 }
 
-                let n_steps = slen.ceil() as usize;
-                for step in 0..n_steps {
-                    let t = step as f64 / slen;
-                    let dist = dist_from_head[seg + 1] + (1.0 - t) * slen;
-                    if dist > MAX_TAIL_DIST {
-                        continue;
-                    }
+                let ix = x0 + dx * t;
+                let iy = y0 + (y1 - y0) * t;
+                let cx = pong_area.x
+                    + left_margin
+                    + (ix.round() as u16).min(field_w.saturating_sub(left_margin + 1));
 
-                    let brightness = tail_brightness(dist);
-                    if brightness == 0.0 {
-                        continue;
-                    }
+                // Sub-pixel row: floor gives the primary cell; frac selects which
+                // quarter of the cell the line is in (0=top, 3=bottom).
+                let exact_row = iy * (draw_h as f64 - 1.0);
+                let row0 = exact_row.floor() as i32;
+                let frac = exact_row - row0 as f64;
+                let fill_level = ((frac * 4.0) as usize).min(3);
 
-                    let ix = x0 + dx * t;
-                    let iy = y0 + (y1 - y0) * t;
-                    let cx = pong_area.x
-                        + left_margin
-                        + (ix.round() as u16).min(field_w.saturating_sub(left_margin + 1));
+                // Primary cell: braille bar growing from the bottom.
+                if row0 >= 0 && (row0 as u16) < draw_h {
+                    let cy = field_top + row0 as u16;
+                    let cell = &mut buf[(cx, cy)];
+                    cell.set_symbol(FILL_BOTTOM[fill_level]);
+                    cell.set_style(Style::default().fg(Color::Rgb(
+                        (tr as f64 * brightness) as u8,
+                        (tg as f64 * brightness) as u8,
+                        (tb as f64 * brightness) as u8,
+                    )));
+                }
 
-                    // Sub-pixel row: floor gives the primary cell; frac selects which
-                    // quarter of the cell the line is in (0=top, 3=bottom).
-                    let exact_row = iy * (draw_h as f64 - 1.0);
-                    let row0 = exact_row.floor() as i32;
-                    let frac = exact_row - row0 as f64;
-                    let fill_level = ((frac * 4.0) as usize).min(3);
-
-                    // Primary cell: braille bar growing from the bottom.
-                    if row0 >= 0 && (row0 as u16) < draw_h {
-                        let cy = field_top + row0 as u16;
+                // Secondary cell (one row above): complementary bar from the top,
+                // dimmer - bridges the gap to the previous row so transitions are
+                // smooth instead of abrupt steps.
+                if let Some(top_sym) = FILL_TOP[fill_level] {
+                    let row_above = row0 - 1;
+                    if row_above >= 0 && (row_above as u16) < draw_h {
+                        let cy = field_top + row_above as u16;
                         let cell = &mut buf[(cx, cy)];
-                        cell.set_symbol(FILL_BOTTOM[fill_level]);
+                        cell.set_symbol(top_sym);
+                        let dim = 0.55;
                         cell.set_style(Style::default().fg(Color::Rgb(
-                            (tr as f64 * brightness) as u8,
-                            (tg as f64 * brightness) as u8,
-                            (tb as f64 * brightness) as u8,
+                            (tr as f64 * brightness * dim) as u8,
+                            (tg as f64 * brightness * dim) as u8,
+                            (tb as f64 * brightness * dim) as u8,
                         )));
                     }
-
-                    // Secondary cell (one row above): complementary bar from the top,
-                    // dimmer - bridges the gap to the previous row so transitions are
-                    // smooth instead of abrupt steps.
-                    if let Some(top_sym) = FILL_TOP[fill_level] {
-                        let row_above = row0 - 1;
-                        if row_above >= 0 && (row_above as u16) < draw_h {
-                            let cy = field_top + row_above as u16;
-                            let cell = &mut buf[(cx, cy)];
-                            cell.set_symbol(top_sym);
-                            let dim = 0.55;
-                            cell.set_style(Style::default().fg(Color::Rgb(
-                                (tr as f64 * brightness * dim) as u8,
-                                (tg as f64 * brightness * dim) as u8,
-                                (tb as f64 * brightness * dim) as u8,
-                            )));
-                        }
-                    }
                 }
-            }
-        }
-
-        // ── brick head - flat front edge, tapered trailing edge ───────────
-        let moving_right = ball.vel_x >= 0.0;
-        let brick_chars: [&str; 3] = if moving_right {
-            ["▒", "▓", "█"]
-        } else {
-            ["█", "▓", "▒"]
-        };
-
-        let bx_col = ball.x.round() as u16;
-        let row_off = (ball.y_frac * (draw_h as f64 - 1.0)).round() as u16;
-        let by = field_top + row_off.min(draw_h.saturating_sub(1));
-
-        let norm_rtt = if shared_scale > 0.0 {
-            (ball.last_rtt / shared_scale).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (hr, hg, hb) = args.theme.gradient_color(norm_rtt);
-        let blend = 0.65f64;
-        let cr = (hr as f64 * blend + tr as f64 * (1.0 - blend)) as u8;
-        let cg = (hg as f64 * blend + tg as f64 * (1.0 - blend)) as u8;
-        let cb = (hb as f64 * blend + tb as f64 * (1.0 - blend)) as u8;
-
-        for dx in 0..BRICK_W {
-            let bx = pong_area.x
-                + left_margin
-                + (bx_col + dx).min(field_w.saturating_sub(left_margin + BRICK_W));
-            let cell = &mut buf[(bx, by)];
-            if ball.drop_flash > 0 {
-                cell.set_symbol(if dx == BRICK_W / 2 { "×" } else { "▓" });
-                cell.set_style(
-                    Style::default()
-                        .fg(Color::Rgb(220, 50, 50))
-                        .add_modifier(Modifier::BOLD),
-                );
-            } else {
-                cell.set_symbol(brick_chars[dx as usize]);
-                cell.set_style(
-                    Style::default()
-                        .fg(Color::Rgb(cr, cg, cb))
-                        .add_modifier(Modifier::BOLD),
-                );
             }
         }
     }
+}
 
-    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(
-        frame,
-        area,
-        args,
-        dialog,
-        frozen,
-        sort_mode,
-        states.len(),
-        "pong",
-        tick,
-        !log_fmt.is_empty(),
-        0,
-        no_data,
-        show_col_keys,
-        show_headers,
-    );
+/// A ball's head: a brick with a flat front edge and tapered trailing edge,
+/// tinted by its last RTT, or flashing red just after a drop.
+fn draw_ball_brick(
+    buf: &mut Buffer,
+    pong_area: Rect,
+    left_margin: u16,
+    ball: &Ball,
+    color: (u8, u8, u8),
+    args: &Args,
+    shared_scale: f64,
+) {
+    // All balls share one field - no lane subdivision.
+    let (field_w, draw_h, field_top) = (pong_area.width, pong_area.height, pong_area.y);
+    let (tr, tg, tb) = color;
+    // ── brick head - flat front edge, tapered trailing edge ───────────
+    let moving_right = ball.vel_x >= 0.0;
+    let brick_chars: [&str; 3] = if moving_right {
+        ["▒", "▓", "█"]
+    } else {
+        ["█", "▓", "▒"]
+    };
+
+    let bx_col = ball.x.round() as u16;
+    let row_off = (ball.y_frac * (draw_h as f64 - 1.0)).round() as u16;
+    let by = field_top + row_off.min(draw_h.saturating_sub(1));
+
+    let norm_rtt = if shared_scale > 0.0 {
+        (ball.last_rtt / shared_scale).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (hr, hg, hb) = args.theme.gradient_color(norm_rtt);
+    let blend = 0.65f64;
+    let cr = (hr as f64 * blend + tr as f64 * (1.0 - blend)) as u8;
+    let cg = (hg as f64 * blend + tg as f64 * (1.0 - blend)) as u8;
+    let cb = (hb as f64 * blend + tb as f64 * (1.0 - blend)) as u8;
+
+    for dx in 0..BRICK_W {
+        let bx = pong_area.x
+            + left_margin
+            + (bx_col + dx).min(field_w.saturating_sub(left_margin + BRICK_W));
+        let cell = &mut buf[(bx, by)];
+        if ball.drop_flash > 0 {
+            cell.set_symbol(if dx == BRICK_W / 2 { "×" } else { "▓" });
+            cell.set_style(
+                Style::default()
+                    .fg(Color::Rgb(220, 50, 50))
+                    .add_modifier(Modifier::BOLD),
+            );
+        } else {
+            cell.set_symbol(brick_chars[dx as usize]);
+            cell.set_style(
+                Style::default()
+                    .fg(Color::Rgb(cr, cg, cb))
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+    }
 }

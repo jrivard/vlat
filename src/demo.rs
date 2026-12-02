@@ -336,156 +336,154 @@ impl DemoModel {
 /// every view - home router (near-instant, near-perfect) down to a flaky
 /// branch relay (slow, lossy, frequent outages). Order matters: slicing the
 /// first N keeps a sensible spread for any target count.
-#[expect(clippy::too_many_lines)]
-fn curated() -> [(&'static str, &'static str, &'static str, Profile, Script); 5] {
-    [
-        (
-            "home-router",
-            "192.168.1.1",
-            "icmp",
-            Profile {
-                base: 1.2,
-                jitter: 0.4,
-                loss: 0.0005,
-                spike_chance: 0.005,
-                spike_mult: 4.0,
-                outage_chance: 0.0005,
-                outage_min: 2,
-                outage_max: 4,
-            },
-            Script::Random {
-                gap_secs: (240.0, 600.0),
-                mix: &[
-                    Effect::Jitter(5.0),
-                    Effect::Spikes {
-                        chance: 0.05,
-                        mult: 25.0,
-                    },
-                    Effect::Loss(0.02),
-                ],
-            },
-        ),
-        (
-            "dns-resolver",
-            "10.0.0.53",
-            "udp",
-            Profile {
-                base: 3.0,
-                jitter: 0.8,
-                loss: 0.001,
-                spike_chance: 0.01,
-                spike_mult: 3.0,
-                outage_chance: 0.001,
-                outage_min: 2,
-                outage_max: 5,
-            },
-            Script::Random {
-                gap_secs: (180.0, 480.0),
-                mix: &[
-                    Effect::Jitter(8.0),
-                    Effect::Latency(3.0),
-                    Effect::Loss(0.04),
-                    Effect::Spikes {
-                        chance: 0.04,
-                        mult: 12.0,
-                    },
-                ],
-            },
-        ),
-        (
-            "app-server",
-            "172.16.8.20",
-            "https",
-            Profile {
-                base: 34.0,
-                jitter: 6.0,
-                loss: 0.01,
-                spike_chance: 0.03,
-                spike_mult: 2.5,
-                outage_chance: 0.004,
-                outage_min: 3,
-                outage_max: 8,
-            },
-            Script::Random {
-                gap_secs: (120.0, 360.0),
-                mix: &[
-                    Effect::Latency(2.5),
-                    Effect::Loss(0.10),
-                    Effect::Outages {
-                        chance: 0.03,
-                        min: 3,
-                        max: 8,
-                    },
-                    Effect::Jitter(30.0),
-                ],
-            },
-        ),
-        (
-            "office-vpn",
-            "10.0.4.1",
-            "tcp",
-            Profile {
-                base: 118.0,
-                jitter: 20.0,
-                loss: 0.02,
-                spike_chance: 0.05,
-                spike_mult: 2.0,
-                outage_chance: 0.006,
-                outage_min: 4,
-                outage_max: 10,
-            },
-            Script::Random {
-                gap_secs: (120.0, 300.0),
-                mix: &[
-                    Effect::Latency(2.5),
-                    Effect::Loss(0.12),
-                    Effect::Outages {
-                        chance: 0.03,
-                        min: 4,
-                        max: 10,
-                    },
-                    Effect::Spikes {
-                        chance: 0.06,
-                        mult: 4.0,
-                    },
-                ],
-            },
-        ),
-        (
-            "branch-relay",
-            "172.31.255.1",
-            "udp",
-            Profile {
-                base: 260.0,
-                jitter: 45.0,
-                loss: 0.12,
-                spike_chance: 0.1,
-                spike_mult: 1.8,
-                outage_chance: 0.01,
-                outage_min: 5,
-                outage_max: 12,
-            },
-            Script::Random {
-                gap_secs: (90.0, 240.0),
-                mix: &[
-                    Effect::Calm,
-                    Effect::Calm,
-                    Effect::Loss(0.25),
-                    Effect::Outages {
-                        chance: 0.04,
-                        min: 5,
-                        max: 12,
-                    },
-                ],
-            },
-        ),
-    ]
-}
+#[allow(clippy::type_complexity)]
+const CURATED: [(&str, &str, &str, Profile, Script); 5] = [
+    (
+        "home-router",
+        "192.168.1.1",
+        "icmp",
+        Profile {
+            base: 1.2,
+            jitter: 0.4,
+            loss: 0.0005,
+            spike_chance: 0.005,
+            spike_mult: 4.0,
+            outage_chance: 0.0005,
+            outage_min: 2,
+            outage_max: 4,
+        },
+        Script::Random {
+            gap_secs: (240.0, 600.0),
+            mix: &[
+                Effect::Jitter(5.0),
+                Effect::Spikes {
+                    chance: 0.05,
+                    mult: 25.0,
+                },
+                Effect::Loss(0.02),
+            ],
+        },
+    ),
+    (
+        "dns-resolver",
+        "10.0.0.53",
+        "udp",
+        Profile {
+            base: 3.0,
+            jitter: 0.8,
+            loss: 0.001,
+            spike_chance: 0.01,
+            spike_mult: 3.0,
+            outage_chance: 0.001,
+            outage_min: 2,
+            outage_max: 5,
+        },
+        Script::Random {
+            gap_secs: (180.0, 480.0),
+            mix: &[
+                Effect::Jitter(8.0),
+                Effect::Latency(3.0),
+                Effect::Loss(0.04),
+                Effect::Spikes {
+                    chance: 0.04,
+                    mult: 12.0,
+                },
+            ],
+        },
+    ),
+    (
+        "app-server",
+        "172.16.8.20",
+        "https",
+        Profile {
+            base: 34.0,
+            jitter: 6.0,
+            loss: 0.01,
+            spike_chance: 0.03,
+            spike_mult: 2.5,
+            outage_chance: 0.004,
+            outage_min: 3,
+            outage_max: 8,
+        },
+        Script::Random {
+            gap_secs: (120.0, 360.0),
+            mix: &[
+                Effect::Latency(2.5),
+                Effect::Loss(0.10),
+                Effect::Outages {
+                    chance: 0.03,
+                    min: 3,
+                    max: 8,
+                },
+                Effect::Jitter(30.0),
+            ],
+        },
+    ),
+    (
+        "office-vpn",
+        "10.0.4.1",
+        "tcp",
+        Profile {
+            base: 118.0,
+            jitter: 20.0,
+            loss: 0.02,
+            spike_chance: 0.05,
+            spike_mult: 2.0,
+            outage_chance: 0.006,
+            outage_min: 4,
+            outage_max: 10,
+        },
+        Script::Random {
+            gap_secs: (120.0, 300.0),
+            mix: &[
+                Effect::Latency(2.5),
+                Effect::Loss(0.12),
+                Effect::Outages {
+                    chance: 0.03,
+                    min: 4,
+                    max: 10,
+                },
+                Effect::Spikes {
+                    chance: 0.06,
+                    mult: 4.0,
+                },
+            ],
+        },
+    ),
+    (
+        "branch-relay",
+        "172.31.255.1",
+        "udp",
+        Profile {
+            base: 260.0,
+            jitter: 45.0,
+            loss: 0.12,
+            spike_chance: 0.1,
+            spike_mult: 1.8,
+            outage_chance: 0.01,
+            outage_min: 5,
+            outage_max: 12,
+        },
+        Script::Random {
+            gap_secs: (90.0, 240.0),
+            mix: &[
+                Effect::Calm,
+                Effect::Calm,
+                Effect::Loss(0.25),
+                Effect::Outages {
+                    chance: 0.04,
+                    min: 5,
+                    max: 12,
+                },
+            ],
+        },
+    ),
+];
 
 /// Bump an IPv4 literal's last octet by `bump` (clamped away from .0/.255)
 /// so repeated cycles through the curated roster get visually distinct fake
 /// addresses instead of literal duplicates. Falls back to the input
-/// unchanged if it isn't a plain dotted-quad (shouldn't happen - `curated()`
+/// unchanged if it isn't a plain dotted-quad (shouldn't happen - `CURATED`
 /// only uses dotted-quads).
 fn bump_addr(addr: &str, bump: u8) -> String {
     let mut octets: Vec<u8> = addr.split('.').filter_map(|p| p.parse().ok()).collect();
@@ -520,7 +518,7 @@ pub fn demo_targets(n: usize) -> Vec<DemoTarget> {
             script: Script::Tour,
         }];
     }
-    let roster = curated();
+    let roster = CURATED;
     (0..n)
         .map(|i| {
             let (label, addr, mode_tag, profile, script) = roster[i % roster.len()];

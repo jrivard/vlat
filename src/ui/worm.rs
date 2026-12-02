@@ -14,14 +14,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use super::{
-    compute_no_data,
-    dialogs::{
-        draw_about_dialog, draw_explain_dialog, draw_filename_dialog, draw_freeze_notice_dialog,
-        draw_frozen_notice, draw_help_dialog, draw_metric_picker_dialog, draw_save_defaults_dialog,
-        draw_sort_notice_dialog, draw_sort_picker_dialog, draw_theme_notice_dialog,
-        draw_theme_picker_dialog, draw_view_notice_dialog, draw_view_picker_dialog,
-        draw_warning_dialog, DialogMode,
-    },
+    dialogs::{draw_frozen_notice, draw_metric_picker_dialog, DialogMode},
     layout::render_window_label,
 };
 use super::{AxisMetric, ViewCtx};
@@ -312,18 +305,83 @@ fn target_len(s: Option<&TargetState>, global_max: f64, metric: AxisMetric) -> u
 
 // ── public draw entry point ───────────────────────────────────────────────────
 
-#[expect(clippy::too_many_lines)]
 pub fn draw_worm(frame: &mut Frame, states: &[TargetState], nw: &WormState, ctx: &ViewCtx) {
+    let &ViewCtx {
+        args,
+        tick,
+        dialog,
+        frozen,
+        show_headers,
+        ..
+    } = ctx;
+    let area = frame.area();
+    let Some((worm_area, no_data_area)) = worm_frame(frame, states, ctx) else {
+        return;
+    };
+    let buf = frame.buffer_mut();
+    if let Some(no_data_area) = no_data_area {
+        let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("worm", show_headers);
+        let avoid =
+            super::layout::window_label_rect(area, states, args, ctx.sort_mode, stat_cols_shown);
+        super::no_data::render_no_data_row(
+            buf,
+            no_data_area,
+            states,
+            ctx.sort_order,
+            args,
+            tick,
+            Some(avoid),
+        );
+    }
+
+    // Wall-clock milliseconds, captured once per frame.
+    let now_ms = {
+        use crate::time::SystemTime;
+        SystemTime::now()
+            .duration_since(crate::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    };
+
+    draw_worm_bodies(buf, worm_area, states, nw, args, now_ms);
+    draw_worm_labels(buf, worm_area, states, nw, args, show_headers, now_ms);
+
+    // ── dialog overlay ────────────────────────────────────────────────────────
+    // The shared overlay draws the frozen banner itself, on top of its dialog.
+    match dialog {
+        DialogMode::MetricPicker { cursor } => {
+            draw_metric_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, "worm");
+        }
+        // Worm doesn't follow the chart scale, so 'y' never opens this here.
+        DialogMode::ScalePicker(_) => {}
+        // Graph-only dialogs; unreachable here.
+        DialogMode::SpanPicker(_) => {}
+        DialogMode::AxisNotice { .. } => {}
+        _ => {
+            super::layout::render_view_dialogs(frame, states, ctx, "worm", 0);
+            return;
+        }
+    }
+    // ── frozen scrolling banner (drawn last so it sits on top of any dialog) ──
+    if frozen {
+        draw_frozen_notice(frame, area, args.ascii, &args.theme, tick);
+    }
+}
+
+/// Draws the too-small notice, or else the background, per-target header rows
+/// and window label; returns the worm area and the no-data strip's area, if
+/// it has one.
+fn worm_frame(
+    frame: &mut Frame,
+    states: &[TargetState],
+    ctx: &ViewCtx,
+) -> Option<(Rect, Option<Rect>)> {
     let &ViewCtx {
         args,
         mode_labels,
         col_widths,
-        log_fmt,
-        tick,
-        dialog,
         sort_mode,
         sort_mode_changed,
-        frozen,
         show_headers,
         show_col_keys,
         ..
@@ -351,7 +409,7 @@ pub fn draw_worm(frame: &mut Frame, states: &[TargetState], nw: &WormState, ctx:
                 min_h,
                 &args.theme,
             );
-            return;
+            return None;
         }
     }
 
@@ -410,306 +468,60 @@ pub fn draw_worm(frame: &mut Frame, states: &[TargetState], nw: &WormState, ctx:
         stat_cols_shown,
     );
 
-    let worm_area = chunks[worm_chunk_idx];
-    let buf = frame.buffer_mut();
-    if no_data_row {
-        let avoid =
-            super::layout::window_label_rect(area, states, args, sort_mode, stat_cols_shown);
-        super::no_data::render_no_data_row(
-            buf,
-            chunks[worm_chunk_idx + 1],
-            states,
-            ctx.sort_order,
-            args,
-            tick,
-            Some(avoid),
-        );
-    }
+    let no_data_area = no_data_row.then(|| chunks[worm_chunk_idx + 1]);
+    Some((chunks[worm_chunk_idx], no_data_area))
+}
 
-    // Wall-clock milliseconds, captured once per frame.
-    let now_ms = {
-        use crate::time::SystemTime;
-        SystemTime::now()
-            .duration_since(crate::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64
-    };
+/// Every worm's body, tail-first so the head renders on top when worms
+/// overlap; recently dropped segments blink as a red X.
+fn draw_worm_bodies(
+    buf: &mut ratatui::buffer::Buffer,
+    worm_area: Rect,
+    states: &[TargetState],
+    nw: &WormState,
+    args: &crate::cli::Args,
+    now_ms: u64,
+) {
+    for (i, worm) in nw.worms.iter().enumerate() {
+        if i >= states.len() {
+            break;
+        }
+        // Waiting and no-data targets aren't drawn (see `no_data`).
+        if super::no_data::hidden_from_plot(&states[i]) {
+            continue;
+        }
+        let (r, g, b) = args.theme.target_color(i);
+        let drop_segs = states[i].drop_flash as usize;
+        let length = worm.segs.len();
+        if length < WORM_MIN_LEN {
+            continue;
+        }
 
-    // Draw tail-first so the head renders on top when worms overlap.
-    {
-        for (i, worm) in nw.worms.iter().enumerate() {
-            if i >= states.len() {
-                break;
-            }
-            // Waiting and no-data targets aren't drawn (see `no_data`).
-            if super::no_data::hidden_from_plot(&states[i]) {
-                continue;
-            }
-            let (r, g, b) = args.theme.target_color(i);
-            let drop_segs = states[i].drop_flash as usize;
-            let length = worm.segs.len();
-            if length < WORM_MIN_LEN {
+        let blink_x = ((now_ms + worm.flash_offset_ms) / 1000).is_multiple_of(4);
+
+        for (n, &(sx, sy)) in worm.segs.iter().enumerate().rev() {
+            if sy >= worm_area.height {
                 continue;
             }
 
-            let blink_x = ((now_ms + worm.flash_offset_ms) / 1000) % 4 == 0;
-
-            for (n, &(sx, sy)) in worm.segs.iter().enumerate().rev() {
-                if sy >= worm_area.height {
-                    continue;
-                }
-
-                let (ch, style) = if n < drop_segs && blink_x {
-                    ("X", Style::default().fg(Color::Red).bg(Color::Black))
-                } else {
-                    (
-                        WORM_CHARS[char_index(n, length)],
-                        Style::default().fg(Color::Rgb(r, g, b)).bg(Color::Black),
-                    )
-                };
-
-                for cw in 0u16..CELL_W as u16 {
-                    let px = sx + cw;
-                    if px < worm_area.width {
-                        let cell = &mut buf[(worm_area.x + px, worm_area.y + sy)];
-                        cell.set_symbol(ch);
-                        cell.set_style(style);
-                    }
-                }
-            }
-        }
-        draw_worm_labels(buf, worm_area, states, nw, args, show_headers, now_ms);
-    }
-
-    // ── dialog overlay ────────────────────────────────────────────────────────
-    match dialog {
-        DialogMode::None => {}
-        DialogMode::Warning {
-            message,
-            dismiss_at,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(Instant::now())
-                .as_secs();
-            draw_warning_dialog(frame, area, message, secs_left, args.ascii, &args.theme);
-        }
-        DialogMode::Help {
-            page,
-            scroll,
-            dismiss_at,
-            logo,
-            cursor,
-            sub_menu,
-            collapsed,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(Instant::now())
-                .as_secs();
-            let sort_name = if states.len() <= 1 {
-                "n/a"
+            let (ch, style) = if n < drop_segs && blink_x {
+                ("X", Style::default().fg(Color::Red).bg(Color::Black))
             } else {
-                sort_mode.as_str()
+                (
+                    WORM_CHARS[char_index(n, length)],
+                    Style::default().fg(Color::Rgb(r, g, b)).bg(Color::Black),
+                )
             };
-            let extra_cols_on = !args.extra_stats.is_empty();
-            draw_help_dialog(
-                frame,
-                area,
-                *page,
-                *scroll,
-                args.ascii,
-                &args.theme,
-                secs_left,
-                sort_name,
-                frozen,
-                "worm",
-                logo,
-                args.window,
-                *cursor,
-                sub_menu.as_ref(),
-                !log_fmt.is_empty(),
-                show_col_keys,
-                show_headers,
-                extra_cols_on,
-                collapsed,
-                states.len(),
-                args.max_range,
-                args.span,
-            );
+
+            for cw in 0u16..CELL_W as u16 {
+                let px = sx + cw;
+                if px < worm_area.width {
+                    let cell = &mut buf[(worm_area.x + px, worm_area.y + sy)];
+                    cell.set_symbol(ch);
+                    cell.set_style(style);
+                }
+            }
         }
-        DialogMode::Explain { scroll } => {
-            draw_explain_dialog(frame, area, *scroll, args.ascii, &args.theme);
-        }
-        DialogMode::About { logo, command } => {
-            draw_about_dialog(
-                frame,
-                area,
-                logo,
-                command,
-                &args.input_files,
-                args.ascii,
-                &args.theme,
-            );
-        }
-        DialogMode::FilenameInput { format, input } => {
-            draw_filename_dialog(frame, area, format, input, &args.theme);
-        }
-        DialogMode::FreezeNotice {
-            dismiss_at,
-            now_frozen,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(Instant::now())
-                .as_secs();
-            draw_freeze_notice_dialog(frame, area, args.ascii, &args.theme, *now_frozen, secs_left);
-        }
-        DialogMode::SortNotice {
-            dismiss_at,
-            sort_mode: mode,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(Instant::now())
-                .as_secs();
-            draw_sort_notice_dialog(frame, area, args.ascii, &args.theme, mode, secs_left);
-        }
-        DialogMode::ThemeNotice {
-            dismiss_at,
-            theme_name,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(Instant::now())
-                .as_secs();
-            draw_theme_notice_dialog(frame, area, args.ascii, &args.theme, theme_name, secs_left);
-        }
-        DialogMode::ViewNotice {
-            dismiss_at,
-            view_name,
-            view_desc,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(Instant::now())
-                .as_secs();
-            draw_view_notice_dialog(
-                frame,
-                area,
-                args.ascii,
-                &args.theme,
-                view_name,
-                view_desc,
-                secs_left,
-            );
-        }
-        DialogMode::SaveDefaults {
-            view_name,
-            theme_name,
-            sort_name,
-            config_path,
-            save_view,
-            save_theme,
-            save_sort,
-            save_keys,
-            save_window,
-            save_scale,
-            save_span,
-            save_cols,
-            cursor,
-            keys_current,
-            window_current,
-            scale_current,
-            span_current,
-            cols_delta,
-            file_view,
-            file_theme,
-            file_sort,
-            file_keys,
-            file_window,
-            file_scale,
-            file_span,
-            file_cols,
-            ..
-        } => {
-            draw_save_defaults_dialog(
-                frame,
-                area,
-                *view_name,
-                theme_name,
-                sort_name,
-                config_path,
-                *save_view,
-                *save_theme,
-                *save_sort,
-                *save_keys,
-                *save_window,
-                *save_scale,
-                *save_span,
-                *save_cols,
-                *cursor,
-                *keys_current,
-                *window_current,
-                *scale_current,
-                *span_current,
-                cols_delta,
-                file_view.as_deref(),
-                file_theme.as_deref(),
-                file_sort.as_deref(),
-                file_keys.as_deref(),
-                file_window.as_deref(),
-                *file_scale,
-                *file_span,
-                file_cols.as_deref(),
-                args.ascii,
-                &args.theme,
-            );
-        }
-        DialogMode::WindowPicker(p) => {
-            super::dialogs::draw_window_picker_dialog(frame, area, args.ascii, &args.theme, p);
-        }
-        DialogMode::StatColumnToggle { cursor, identity } => {
-            let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-            super::dialogs::draw_stat_column_toggle_dialog(
-                frame,
-                area,
-                *cursor,
-                identity,
-                &args.extra_stats,
-                &args.hidden_base_stats,
-                0,
-                no_data,
-                super::dialogs::stat_toggles_not_in_view("worm"),
-                super::dialogs::columns_hidden_by_headers("worm", show_headers),
-                args.ascii,
-                &args.theme,
-            );
-        }
-        DialogMode::SortPicker { cursor, .. } => {
-            draw_sort_picker_dialog(
-                frame,
-                area,
-                args.ascii,
-                &args.theme,
-                *cursor,
-                args.reverse_sort,
-            );
-        }
-        DialogMode::ThemePicker { cursor, .. } => {
-            draw_theme_picker_dialog(frame, area, args.ascii, &args.theme, *cursor);
-        }
-        DialogMode::ViewPicker { cursor, .. } => {
-            draw_view_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, states.len());
-        }
-        DialogMode::MetricPicker { cursor } => {
-            draw_metric_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, "worm");
-        }
-        // Scatter-only dialog; unreachable here, kept for exhaustiveness.
-        DialogMode::AxisPicker { .. } => {}
-        // Worm doesn't follow the chart scale, so 'y' never opens this here.
-        DialogMode::ScalePicker(_) => {}
-        // Graph-only dialogs; unreachable here.
-        DialogMode::SpanPicker(_) => {}
-        DialogMode::AxisNotice { .. } => {}
-    }
-    // ── frozen scrolling banner (drawn last so it sits on top of any dialog) ──
-    if frozen {
-        draw_frozen_notice(frame, area, args.ascii, &args.theme, tick);
     }
 }
 

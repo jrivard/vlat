@@ -747,7 +747,6 @@ fn draw_value_notice(
     );
 }
 
-#[expect(clippy::too_many_lines)]
 pub fn draw_sort_picker_dialog(
     f: &mut Frame,
     area: Rect,
@@ -756,123 +755,163 @@ pub fn draw_sort_picker_dialog(
     cursor: usize,
     reverse: bool,
 ) {
-    let key = Style::default()
-        .fg(theme.dlg_help_key)
-        .add_modifier(Modifier::BOLD);
-    let label = Style::default().fg(theme.c(theme.dlg_help_label));
-    let sel_fg = Style::default()
-        .fg(Color::Black)
-        .add_modifier(Modifier::BOLD);
-    let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint = Style::default()
-        .fg(theme.c(theme.dlg_help_label))
-        .add_modifier(Modifier::DIM);
-    // Matches the 'c' column dialog's checkbox/symbol palette exactly.
-    let check_style = Style::default()
-        .fg(theme.rtt_good)
-        .add_modifier(Modifier::BOLD);
-    let sym_style = Style::default()
-        .fg(theme.dlg_help_title)
-        .add_modifier(Modifier::DIM);
-
-    // Reverse-sort is a real on/off toggle, so it keeps a checkbox.
-    let mark_on = if ascii { "x" } else { "\u{2713}" };
-    let mark_off = " ";
-    // The metric list is single-select: only the active row gets a mark, so it
-    // doesn't read as a checkbox list. The selection bar itself marks the rest.
-    let radio_on = if ascii { ">" } else { "\u{25b8}" };
-    let radio_off = " ";
-    let symbols: &[&str] = if ascii {
-        SORT_SYMBOLS_ASCII
-    } else {
-        SORT_SYMBOLS_UNICODE
-    };
-
+    let st = SortPickerStyles::new(ascii, theme);
     let nav_str = if ascii {
         "  Up/Down to select   Enter/s to confirm   R to reverse   Esc to cancel"
     } else {
         "  \u{2191}\u{2193} to select   Enter/s to confirm   R to reverse   Esc to cancel"
     };
 
-    let cursor = cursor.min(HELP_SORTS.len().saturating_sub(1));
-    let name_w = HELP_SORTS
-        .iter()
-        .map(|&(name, _)| name.len())
-        .max()
-        .unwrap_or(0);
-
+    // Reverse-sort is a real on/off toggle, so it keeps a checkbox.
+    let mark_on = if ascii { "x" } else { "\u{2713}" };
     let (rev_mark, rev_style) = if reverse {
-        (mark_on, check_style)
+        (mark_on, st.check)
     } else {
-        (mark_off, hint)
+        (" ", st.hint)
     };
 
     let mut body: Vec<Line> = vec![
         Line::raw(""),
-        Line::from(Span::styled(nav_str.to_owned(), hint)),
+        Line::from(Span::styled(nav_str.to_owned(), st.hint)),
         Line::raw(""),
         Line::from(vec![
             Span::raw("  r     ["),
             Span::styled(rev_mark, rev_style),
-            Span::styled("]", hint),
-            Span::styled("  reverse sort  (worst to top)", label),
+            Span::styled("]", st.hint),
+            Span::styled("  reverse sort  (worst to top)", st.label),
         ]),
         Line::raw(""),
     ];
 
+    let cursor = cursor.min(HELP_SORTS.len().saturating_sub(1));
+    let symbols: &[&str] = if ascii {
+        SORT_SYMBOLS_ASCII
+    } else {
+        SORT_SYMBOLS_UNICODE
+    };
     for &(sec_name, start, count) in SORT_GROUPS {
         let sep_str = if ascii {
             format!(" -- {} ", sec_name)
         } else {
             format!(" \u{2500}\u{2500} {} ", sec_name)
         };
-        body.push(Line::from(Span::styled(sep_str, hint)));
+        body.push(Line::from(Span::styled(sep_str, st.hint)));
         for (i, &(name, desc)) in HELP_SORTS.iter().enumerate().skip(start).take(count) {
-            let is_sel = i == cursor;
             let sym = symbols.get(i).copied().unwrap_or(" ");
-            if is_sel {
-                body.push(
-                    Line::from(vec![
-                        Span::styled("  ", sel_fg),
-                        Span::styled(radio_on, sel_fg),
-                        Span::styled(" ", sel_fg),
-                        Span::styled(format!("{:<w$}", name, w = name_w), sel_fg),
-                        Span::styled(" ", sel_fg),
-                        Span::styled(sym, sel_fg),
-                        Span::styled(format!("  {}", desc), sel_fg),
-                        Span::raw("  "),
-                    ])
-                    .style(sel_bg),
-                );
-            } else {
-                body.push(Line::from(vec![
-                    Span::styled("  ", hint),
-                    Span::styled(radio_off, hint),
-                    Span::styled(" ", hint),
-                    Span::styled(format!("{:<w$}", name, w = name_w), key),
-                    Span::styled(" ", hint),
-                    Span::styled(sym, sym_style),
-                    Span::styled(format!("  {}", desc), label),
-                ]));
-            }
+            body.push(st.row(name, sym, desc, i == cursor));
+        }
+    }
+    body.push(Line::raw(""));
+
+    let title = dialog_title(" s \u{2014} select sort order ", theme);
+    render_dialog_box(f, area, body, 66, title, theme);
+}
+
+/// Styles and glyphs of the sort picker.
+struct SortPickerStyles {
+    key: Style,
+    label: Style,
+    sel_fg: Style,
+    sel_bg: Style,
+    hint: Style,
+    // Matches the 'c' column dialog's checkbox/symbol palette exactly.
+    check: Style,
+    sym: Style,
+    /// The metric list is single-select: only the active row gets a mark, so it
+    /// doesn't read as a checkbox list. The selection bar itself marks the rest.
+    radio_on: &'static str,
+    /// Width of the longest sort name.
+    name_w: usize,
+}
+
+impl SortPickerStyles {
+    fn new(ascii: bool, theme: &Theme) -> Self {
+        SortPickerStyles {
+            key: Style::default()
+                .fg(theme.dlg_help_key)
+                .add_modifier(Modifier::BOLD),
+            label: Style::default().fg(theme.c(theme.dlg_help_label)),
+            sel_fg: Style::default()
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+            sel_bg: Style::default().bg(theme.dlg_help_title),
+            hint: Style::default()
+                .fg(theme.c(theme.dlg_help_label))
+                .add_modifier(Modifier::DIM),
+            check: Style::default()
+                .fg(theme.rtt_good)
+                .add_modifier(Modifier::BOLD),
+            sym: Style::default()
+                .fg(theme.dlg_help_title)
+                .add_modifier(Modifier::DIM),
+            radio_on: if ascii { ">" } else { "\u{25b8}" },
+            name_w: HELP_SORTS
+                .iter()
+                .map(|&(name, _)| name.len())
+                .max()
+                .unwrap_or(0),
         }
     }
 
-    body.push(Line::raw(""));
+    /// One sort-mode row.
+    fn row(&self, name: &str, sym: &'static str, desc: &str, is_sel: bool) -> Line<'static> {
+        let name = format!("{:<w$}", name, w = self.name_w);
+        if is_sel {
+            let sel_fg = self.sel_fg;
+            Line::from(vec![
+                Span::styled("  ", sel_fg),
+                Span::styled(self.radio_on, sel_fg),
+                Span::styled(" ", sel_fg),
+                Span::styled(name, sel_fg),
+                Span::styled(" ", sel_fg),
+                Span::styled(sym, sel_fg),
+                Span::styled(format!("  {}", desc), sel_fg),
+                Span::raw("  "),
+            ])
+            .style(self.sel_bg)
+        } else {
+            Line::from(vec![
+                Span::styled("  ", self.hint),
+                Span::styled(" ", self.hint),
+                Span::styled(" ", self.hint),
+                Span::styled(name, self.key),
+                Span::styled(" ", self.hint),
+                Span::styled(sym, self.sym),
+                Span::styled(format!("  {}", desc), self.label),
+            ])
+        }
+    }
+}
 
+/// Black-on-title-color tag at the start of a dialog's title.
+fn dialog_title_style(theme: &Theme) -> Style {
+    Style::default()
+        .fg(Color::Black)
+        .bg(theme.dlg_help_title)
+        .add_modifier(Modifier::BOLD)
+}
+
+/// A dialog title that is just the black-on-title-color tag.
+fn dialog_title(text: &'static str, theme: &Theme) -> Line<'static> {
+    Line::from(Span::styled(text, dialog_title_style(theme)))
+}
+
+/// Draws `body` in a bordered dialog box centered in `area`: `width` wide (at
+/// most the screen less 4) and as tall as its content (at most the screen).
+/// Returns the box's area.
+fn render_dialog_box(
+    f: &mut Frame,
+    area: Rect,
+    body: Vec<Line<'_>>,
+    width: u16,
+    title: Line<'_>,
+    theme: &Theme,
+) -> Rect {
     let content_h = body.len() as u16;
     let ideal_h = content_h + 2;
     let dialog_h = ideal_h.min(area.height);
-    let dialog_w = 66u16.min(area.width.saturating_sub(4));
+    let dialog_w = width.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
-
-    let title = Line::from(Span::styled(
-        " s \u{2014} select sort order ",
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.dlg_help_title)
-            .add_modifier(Modifier::BOLD),
-    ));
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
@@ -886,6 +925,7 @@ pub fn draw_sort_picker_dialog(
             .alignment(Alignment::Left),
         dialog_area,
     );
+    dialog_area
 }
 
 pub fn draw_theme_picker_dialog(
@@ -1131,7 +1171,6 @@ pub fn draw_view_picker_dialog(
 /// a log-scale toggle for the X axis. Selection applies live as the cursor
 /// moves - see `axis_key` in app/input/pickers.rs.
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn draw_axis_picker_dialog(
     f: &mut Frame,
     area: Rect,
@@ -1147,16 +1186,9 @@ pub fn draw_axis_picker_dialog(
         .fg(theme.dlg_help_key)
         .add_modifier(Modifier::BOLD);
     let label = Style::default().fg(theme.c(theme.dlg_help_label));
-    let sel_fg = Style::default()
-        .fg(Color::Black)
-        .add_modifier(Modifier::BOLD);
-    let sel_bg = Style::default().bg(theme.dlg_help_title);
     let hint = Style::default()
         .fg(theme.c(theme.dlg_help_label))
         .add_modifier(Modifier::DIM);
-
-    let pref_n: &str = "  ";
-    let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
 
     let nav_str = if ascii {
         "  Left/Right switch axis   Up/Down select   l log-scale X   Esc/a to close"
@@ -1165,110 +1197,96 @@ pub fn draw_axis_picker_dialog(
     };
 
     let cursor = cursor.min(AxisMetric::ALL.len().saturating_sub(1));
-    let x_row = if field == AxisField::X {
-        cursor
-    } else {
-        AxisMetric::ALL
-            .iter()
-            .position(|&m| m == x_axis)
-            .unwrap_or(0)
+    // Row each axis column marks: the cursor on the focused axis, the axis's
+    // current metric on the other.
+    let row_of = |axis: AxisField, metric: AxisMetric| {
+        if field == axis {
+            cursor
+        } else {
+            AxisMetric::ALL
+                .iter()
+                .position(|&m| m == metric)
+                .unwrap_or(0)
+        }
     };
-    let y_row = if field == AxisField::Y {
-        cursor
-    } else {
-        AxisMetric::ALL
-            .iter()
-            .position(|&m| m == y_axis)
-            .unwrap_or(0)
-    };
+    let x_row = row_of(AxisField::X, x_axis);
+    let y_row = row_of(AxisField::Y, y_axis);
 
-    let col_w = 20usize;
     let mut body: Vec<Line> = vec![
         Line::raw(""),
         Line::from(Span::styled(nav_str.to_owned(), hint)),
         Line::raw(""),
         Line::from(vec![
             Span::styled(
-                format!("{:<w$}", "X AXIS", w = col_w),
+                format!("{:<w$}", "X AXIS", w = AXIS_PICKER_COL_W),
                 if field == AxisField::X { key } else { hint },
             ),
             Span::styled("Y AXIS", if field == AxisField::Y { key } else { hint }),
         ]),
     ];
-
     for (i, &m) in AxisMetric::ALL.iter().enumerate() {
-        let x_here = i == x_row;
-        let y_here = i == y_row;
-        let x_pref = if x_here { pref_s } else { pref_n };
-        let y_pref = if y_here { pref_s } else { pref_n };
-        let x_text = format!("{}{}", x_pref, m.label());
-        let y_text = format!("{}{}", y_pref, m.label());
-
-        let x_style = if x_here && field == AxisField::X {
-            sel_fg
-        } else if x_here {
-            key
-        } else {
-            label
-        };
-        let y_style = if y_here && field == AxisField::Y {
-            sel_fg
-        } else if y_here {
-            key
-        } else {
-            label
-        };
-
-        let x_span = if x_here && field == AxisField::X {
-            Span::styled(format!("{:<w$}", x_text, w = col_w), x_style).style(sel_bg)
-        } else {
-            Span::styled(format!("{:<w$}", x_text, w = col_w), x_style)
-        };
-        let y_span = if y_here && field == AxisField::Y {
-            Span::styled(y_text, y_style).style(sel_bg)
-        } else {
-            Span::styled(y_text, y_style)
-        };
-
-        body.push(Line::from(vec![x_span, y_span]));
+        let x_mark = (i == x_row).then_some(field == AxisField::X);
+        let y_mark = (i == y_row).then_some(field == AxisField::Y);
+        body.push(Line::from(vec![
+            axis_picker_cell(m, x_mark, true, ascii, theme),
+            axis_picker_cell(m, y_mark, false, ascii, theme),
+        ]));
     }
 
     body.push(Line::raw(""));
     let (log_check, log_style) = if log_x { ("[x]", key) } else { ("[ ]", hint) };
     body.push(Line::from(vec![
-        Span::raw(pref_n),
+        Span::raw("  "),
         Span::styled("l     ", key),
         Span::styled(log_check, log_style),
         Span::styled("  log-scale X axis", label),
     ]));
     body.push(Line::raw(""));
 
-    let content_h = body.len() as u16;
-    let ideal_h = content_h + 2;
-    let dialog_h = ideal_h.min(area.height);
-    let dialog_w = 56u16.min(area.width.saturating_sub(4));
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
+    let title = dialog_title(" a \u{2014} select scatter axes ", theme);
+    render_dialog_box(f, area, body, 56, title, theme);
+}
 
-    let title = Line::from(Span::styled(
-        " a \u{2014} select scatter axes ",
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.dlg_help_title)
-            .add_modifier(Modifier::BOLD),
-    ));
+/// Width of the axis picker's X column.
+const AXIS_PICKER_COL_W: usize = 20;
 
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
+/// One metric cell of the axis picker. `mark`: None = not this axis's row,
+/// Some(focused) = this axis's row, highlighted when the axis has focus. The
+/// X column pads to `AXIS_PICKER_COL_W`.
+fn axis_picker_cell(
+    m: AxisMetric,
+    mark: Option<bool>,
+    pad: bool,
+    ascii: bool,
+    theme: &Theme,
+) -> Span<'static> {
+    let pref = match mark {
+        Some(_) if ascii => "> ",
+        Some(_) => "\u{25b8} ",
+        None => "  ",
+    };
+    let text = format!("{}{}", pref, m.label());
+    let text = if pad {
+        format!("{:<w$}", text, w = AXIS_PICKER_COL_W)
+    } else {
+        text
+    };
+    match mark {
+        Some(true) => Span::styled(
+            text,
+            Style::default()
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+        )
+        .style(Style::default().bg(theme.dlg_help_title)),
+        Some(false) => Span::styled(
+            text,
+            Style::default()
+                .fg(theme.dlg_help_key)
+                .add_modifier(Modifier::BOLD),
+        ),
+        None => Span::styled(text, Style::default().fg(theme.c(theme.dlg_help_label))),
+    }
 }
 
 /// Single-metric picker shared by the worm and radar views: a single column
@@ -1498,8 +1516,144 @@ pub fn draw_filename_dialog(
     );
 }
 
+/// Styles and glyphs shared by the help dialog's main menu and sub-menus.
+#[derive(Clone, Copy)]
+struct HelpStyles {
+    key: Style,
+    label: Style,
+    sel: Style,
+    sel_bg: Style,
+    hint: Style,
+    /// Matches the column dialog's "on" check color exactly.
+    check_on: Style,
+    /// Row prefix when unselected / selected.
+    pref_n: &'static str,
+    pref_s: &'static str,
+    /// "Opens a sub-dialog" chevron.
+    sub_m: &'static str,
+    mark_on: &'static str,
+}
+
+impl HelpStyles {
+    fn new(ascii: bool, theme: &Theme) -> Self {
+        HelpStyles {
+            key: Style::default()
+                .fg(theme.dlg_help_key)
+                .add_modifier(Modifier::BOLD),
+            label: Style::default().fg(theme.c(theme.dlg_help_label)),
+            sel: Style::default()
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+            sel_bg: Style::default().bg(theme.dlg_help_title),
+            hint: Style::default()
+                .fg(theme.c(theme.dlg_help_label))
+                .add_modifier(Modifier::DIM),
+            check_on: Style::default()
+                .fg(theme.rtt_good)
+                .add_modifier(Modifier::BOLD),
+            pref_n: "  ",
+            pref_s: if ascii { "> " } else { "\u{25b8} " },
+            sub_m: if ascii { ">" } else { "\u{203a}" },
+            mark_on: if ascii { "x" } else { "\u{2713}" },
+        }
+    }
+
+    /// One main-menu row. Every row shares one fixed column layout - key(10,
+    /// right-aligned) | gap | checkbox(3) | gap | chevron(1) | gap |
+    /// description - matching the sort/column dialogs' fixed mark/symbol
+    /// columns, so rows line up whether or not they carry a checkbox, a
+    /// chevron, both, or neither.
+    ///
+    /// `checkbox`: Some(on) draws a colored [x]/[ ] mark; None reserves the
+    /// same width blank. `chevron`: draws the "opens a sub-dialog" indicator
+    /// in its own fixed slot. `forced_dim` keeps hint/dim styling even while
+    /// selected - used for the single-target sort row, which should still
+    /// read as unavailable under the cursor.
+    fn row(&self, is_sel: bool, row: HelpRow) -> Line<'static> {
+        let HelpRow {
+            key: k,
+            checkbox,
+            chevron,
+            desc,
+            forced_dim,
+        } = row;
+        let pref = if is_sel { self.pref_s } else { self.pref_n };
+        let box_str = match checkbox {
+            Some(true) => format!("[{}]", self.mark_on),
+            Some(false) => "[ ]".to_string(),
+            None => "   ".to_string(),
+        };
+        let chev_str = if chevron { self.sub_m } else { " " };
+        let ind = format!("{} {} ", box_str, chev_str);
+
+        let (key_sty, ind_sty, desc_sty) = if forced_dim {
+            (self.hint, self.hint, self.hint)
+        } else if is_sel {
+            (self.sel, self.sel, self.sel)
+        } else {
+            let ind_sty = match checkbox {
+                Some(true) => self.check_on,
+                Some(false) | None => self.hint,
+            };
+            (self.key, ind_sty, self.label)
+        };
+
+        let mut spans = vec![
+            Span::styled(format!("{}{:>10}", pref, k), key_sty),
+            Span::raw("  "),
+            Span::styled(ind, ind_sty),
+            Span::styled(desc, desc_sty),
+        ];
+        if is_sel {
+            spans.push(Span::raw("  "));
+        }
+        Line::from(spans)
+    }
+}
+
+/// What one main-menu row of the help dialog shows (see `HelpStyles::row`).
+struct HelpRow {
+    key: &'static str,
+    checkbox: Option<bool>,
+    chevron: bool,
+    desc: String,
+    forced_dim: bool,
+}
+
+impl HelpRow {
+    fn new(
+        key: &'static str,
+        checkbox: Option<bool>,
+        chevron: bool,
+        desc: impl Into<String>,
+    ) -> Self {
+        HelpRow {
+            key,
+            checkbox,
+            chevron,
+            desc: desc.into(),
+            forced_dim: false,
+        }
+    }
+}
+
+/// The live settings the help dialog's main menu reports on its rows.
+struct HelpMenuState<'a> {
+    current_view: &'a str,
+    sort_name: &'a str,
+    theme_name: &'a str,
+    has_sort: bool,
+    frozen: bool,
+    show_col_keys: bool,
+    show_headers: bool,
+    extra_cols_on: bool,
+    is_logging: bool,
+    window_secs: u64,
+    max_range: Option<f64>,
+    span_secs: Option<u64>,
+}
+
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn draw_help_dialog(
     f: &mut Frame,
     area: Rect,
@@ -1524,220 +1678,28 @@ pub fn draw_help_dialog(
     max_range: Option<f64>,
     span_secs: Option<u64>,
 ) {
-    let key = Style::default()
-        .fg(theme.dlg_help_key)
-        .add_modifier(Modifier::BOLD);
-    let label = Style::default().fg(theme.c(theme.dlg_help_label));
-    let sel = Style::default()
-        .fg(Color::Black)
-        .add_modifier(Modifier::BOLD);
-    let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint = Style::default()
-        .fg(theme.c(theme.dlg_help_label))
-        .add_modifier(Modifier::DIM);
-
-    let pref_n: &str = "  ";
-    let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
-    let sub_m: &str = if ascii { ">" } else { "\u{203a}" };
+    let st = HelpStyles::new(ascii, theme);
+    if let Some(sub) = sub_menu {
+        draw_help_submenu(
+            f,
+            area,
+            sub,
+            ascii,
+            theme,
+            logo,
+            is_logging,
+            target_count,
+            st,
+        );
+        return;
+    }
 
     let has_sort = sort_name != "n/a";
     let has_headers = matches!(
         current_view,
         "graph" | "worm" | "radar" | "ekg" | "pong" | "bubble"
     );
-
-    // ── Sub-menu rendering ────────────────────────────────────────────────────
-    if let Some(sub) = sub_menu {
-        let nav_str = if ascii {
-            "  Up/Down   Enter select   Esc back"
-        } else {
-            "  \u{2191}\u{2193}   Enter select   Esc back"
-        };
-
-        // View sub-menu: sectioned layout (compact / graph / compare)
-        if let HelpSubMenu::View { cursor: sc } = sub {
-            let sc = (*sc).min(VIEW_PICKER_ORDER.len().saturating_sub(1));
-            let mut body: Vec<Line> = vec![
-                Line::raw(""),
-                Line::from(Span::styled(nav_str.to_owned(), hint)),
-                Line::raw(""),
-            ];
-            for &(sec_name, start, count) in VIEW_GROUPS {
-                body.push(dialog_section_sep(sec_name, ascii, theme));
-                for (display_idx, &help_idx) in
-                    VIEW_PICKER_ORDER.iter().enumerate().skip(start).take(count)
-                {
-                    // help_idx 10 is the merged list/single slot - show whichever
-                    // applies to the current target count (see VIEW_PICKER_ORDER).
-                    let &(k, name, desc) = if help_idx == 10 && target_count != 1 {
-                        &HELP_VIEWS[0]
-                    } else {
-                        &HELP_VIEWS[help_idx]
-                    };
-                    let is_sel = display_idx == sc;
-                    let pref = if is_sel { pref_s } else { pref_n };
-                    if is_sel {
-                        body.push(
-                            Line::from(vec![
-                                Span::styled(format!("{}{}  {:<5}", pref, k, name), sel),
-                                Span::styled(format!("  {}", desc), sel),
-                            ])
-                            .style(sel_bg),
-                        );
-                    } else {
-                        body.push(Line::from(vec![
-                            Span::raw(pref_n),
-                            Span::styled(format!("{}  {:<5}", k, name), key),
-                            Span::styled(format!("  {}", desc), label),
-                        ]));
-                    }
-                }
-            }
-            body.push(Line::raw(""));
-            let content_h = body.len() as u16;
-            let ideal_h = content_h + 2;
-            let dialog_h = ideal_h.min(area.height);
-            let dialog_w = 62u16.min(area.width.saturating_sub(4));
-            let dialog_area = centered_rect(dialog_w, dialog_h, area);
-            let title = Line::from(Span::styled(
-                " keys \u{203a} view ",
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(theme.dlg_help_title)
-                    .add_modifier(Modifier::BOLD),
-            ));
-            if !ascii && dialog_area.y >= area.y + 4 {
-                let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
-                let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
-                logo.render(
-                    f,
-                    Rect::new(
-                        logo_x,
-                        logo_y,
-                        LogoAnim::WIDTH.min(area.width),
-                        LogoAnim::HEIGHT,
-                    ),
-                    theme,
-                );
-                render_version(f, area, logo_y + LogoAnim::HEIGHT, theme);
-            }
-            f.render_widget(Clear, dialog_area);
-            f.render_widget(
-                Paragraph::new(body)
-                    .block(
-                        Block::default()
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(theme.dlg_help_title))
-                            .title(title),
-                    )
-                    .alignment(Alignment::Left),
-                dialog_area,
-            );
-            return;
-        }
-
-        // Generic sub-menu rendering (Sort, Theme, Logging)
-        let (sub_title_str, sub_items, sub_cursor): (&str, Vec<(&str, &str)>, usize) = match sub {
-            HelpSubMenu::Sort { cursor: sc } => (
-                " keys \u{203a} sort ",
-                HELP_SORTS.iter().map(|&(n, d)| (n, d)).collect(),
-                *sc,
-            ),
-            HelpSubMenu::Theme { cursor: sc } => (
-                " keys \u{203a} theme ",
-                HELP_THEMES.iter().map(|&n| (n, "")).collect(),
-                *sc,
-            ),
-            HelpSubMenu::Logging { cursor: sc } => {
-                let items: Vec<(&str, &str)> = if is_logging {
-                    vec![
-                        ("CSV", "start CSV logging"),
-                        ("JSON", "start JSON logging"),
-                        ("stop", "stop current logging"),
-                    ]
-                } else {
-                    vec![("CSV", "start CSV logging"), ("JSON", "start JSON logging")]
-                };
-                (" keys \u{203a} logging ", items, *sc)
-            }
-            HelpSubMenu::View { .. } => unreachable!(),
-        };
-        let sc = sub_cursor.min(sub_items.len().saturating_sub(1));
-
-        let mut body: Vec<Line> = vec![
-            Line::raw(""),
-            Line::from(Span::styled(nav_str.to_owned(), hint)),
-            Line::raw(""),
-        ];
-        for (i, (name, desc)) in sub_items.iter().enumerate() {
-            let is_sel = i == sc;
-            let pref = if is_sel { pref_s } else { pref_n };
-            if is_sel {
-                let mut spans: Vec<Span<'static>> =
-                    vec![Span::styled(format!("{}{:<6}", pref, name), sel)];
-                if !desc.is_empty() {
-                    spans.push(Span::styled(format!("  {}", desc), sel));
-                }
-                body.push(Line::from(spans).style(sel_bg));
-            } else {
-                let mut spans: Vec<Span<'static>> =
-                    vec![Span::raw(pref_n), Span::styled(format!("{:<6}", name), key)];
-                if !desc.is_empty() {
-                    spans.push(Span::styled(format!("  {}", desc), label));
-                }
-                body.push(Line::from(spans));
-            }
-        }
-        body.push(Line::raw(""));
-
-        let content_h = body.len() as u16;
-        let ideal_h = content_h + 2;
-        let dialog_h = ideal_h.min(area.height);
-        let dialog_w = 60u16.min(area.width.saturating_sub(4));
-        let dialog_area = centered_rect(dialog_w, dialog_h, area);
-
-        let title = Line::from(Span::styled(
-            sub_title_str,
-            Style::default()
-                .fg(Color::Black)
-                .bg(theme.dlg_help_title)
-                .add_modifier(Modifier::BOLD),
-        ));
-
-        if !ascii && dialog_area.y >= area.y + 4 {
-            let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
-            let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
-            let logo_area = Rect::new(
-                logo_x,
-                logo_y,
-                LogoAnim::WIDTH.min(area.width),
-                LogoAnim::HEIGHT,
-            );
-            logo.render(f, logo_area, theme);
-            render_version(f, area, logo_y + LogoAnim::HEIGHT, theme);
-        }
-
-        f.render_widget(Clear, dialog_area);
-        f.render_widget(
-            Paragraph::new(body)
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(theme.dlg_help_title))
-                        .title(title),
-                )
-                .alignment(Alignment::Left),
-            dialog_area,
-        );
-        return;
-    }
-
-    // ── Main menu rendering ───────────────────────────────────────────────────
-    let win_str = crate::cli::format_window_hms(window_secs);
-    let is_scatter = current_view == "scatter";
-    let is_worm = current_view == "worm";
-    let is_radar = current_view == "radar";
-    let show_axis_menu = is_scatter || is_worm || is_radar;
+    let show_axis_menu = matches!(current_view, "scatter" | "worm" | "radar");
     let items = help_menu_items(
         has_sort,
         view_uses_col_keys(current_view),
@@ -1747,317 +1709,393 @@ pub fn draw_help_dialog(
         view_uses_span(current_view),
     );
     let cursor = cursor.min(items.len().saturating_sub(1));
-    // Arrow keys that adjust the axes directly.
-    let scale_arrows = match (view_steps_scale(current_view), ascii) {
-        (false, _) => "",
-        (true, true) => "  or Up/Down",
-        (true, false) => "  or \u{2191}\u{2193}",
+    let menu = HelpMenuState {
+        current_view,
+        sort_name,
+        theme_name: theme.name,
+        has_sort,
+        frozen,
+        show_col_keys,
+        show_headers,
+        extra_cols_on,
+        is_logging,
+        window_secs,
+        max_range,
+        span_secs,
     };
-    let span_arrows = if ascii {
-        "  or Left/Right"
+    let (body, sel_row) = help_menu_body(&items, cursor, collapsed, &menu, ascii, theme, st);
+    render_help_menu(
+        f, area, body, sel_row, secs_left, ascii, logo, theme, st.hint,
+    );
+}
+
+/// The logo and version line above a help dialog, when there's room for them
+/// (and never under --ascii).
+fn render_help_logo(
+    f: &mut Frame,
+    area: Rect,
+    dialog_area: Rect,
+    ascii: bool,
+    logo: &LogoAnim,
+    theme: &Theme,
+) {
+    if !ascii && dialog_area.y >= area.y + 4 {
+        let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
+        let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
+        let logo_area = Rect::new(
+            logo_x,
+            logo_y,
+            LogoAnim::WIDTH.min(area.width),
+            LogoAnim::HEIGHT,
+        );
+        logo.render(f, logo_area, theme);
+        render_version(f, area, logo_y + LogoAnim::HEIGHT, theme);
+    }
+}
+
+/// A help sub-menu: the view picker, or the generic list used for sort,
+/// theme and logging.
+#[allow(clippy::too_many_arguments)]
+fn draw_help_submenu(
+    f: &mut Frame,
+    area: Rect,
+    sub: &HelpSubMenu,
+    ascii: bool,
+    theme: &Theme,
+    logo: &LogoAnim,
+    is_logging: bool,
+    target_count: usize,
+    st: HelpStyles,
+) {
+    let nav_str = if ascii {
+        "  Up/Down   Enter select   Esc back"
     } else {
-        "  or \u{2190}\u{2192}"
+        "  \u{2191}\u{2193}   Enter select   Esc back"
     };
+    let mut body: Vec<Line> = vec![
+        Line::raw(""),
+        Line::from(Span::styled(nav_str.to_owned(), st.hint)),
+        Line::raw(""),
+    ];
+    let (title, width) = if let HelpSubMenu::View { cursor: sc } = sub {
+        // View sub-menu: sectioned layout (compact / graph / compare)
+        push_help_view_rows(&mut body, *sc, target_count, ascii, theme, st);
+        (" keys \u{203a} view ", 62u16)
+    } else {
+        let (title, items, sub_cursor) = help_submenu_items(sub, is_logging);
+        push_help_list_rows(&mut body, &items, sub_cursor, st);
+        (title, 60)
+    };
+    body.push(Line::raw(""));
 
-    // Every row below shares one fixed column layout - key(10, right-aligned)
-    // | gap | checkbox(3) | gap | chevron(1) | gap | description - matching
-    // the sort/column dialogs' fixed mark/symbol columns, so rows line up
-    // whether or not they carry a checkbox, a chevron, both, or neither.
-    let mark_on = if ascii { "x" } else { "\u{2713}" };
-    let mark_off = " ";
-    // Matches the column dialog's "on" check color exactly.
-    let check_on_style = Style::default()
-        .fg(theme.rtt_good)
-        .add_modifier(Modifier::BOLD);
-    // Longest value-row label ("set window") - the others pad out to it so
-    // every "(value)" starts in the same column.
-    const VALUE_LABEL_W: usize = 10;
-    let value_desc =
-        |lbl: &str, val: &str| -> String { format!("{:<w$} ({})", lbl, val, w = VALUE_LABEL_W) };
+    let title = Line::from(Span::styled(title, dialog_title_style(theme)));
+    let dialog_area = render_dialog_box(f, area, body, width, title, theme);
+    render_help_logo(f, area, dialog_area, ascii, logo, theme);
+}
 
-    // `checkbox`: Some(on) draws a colored [x]/[ ] mark; None reserves the
-    // same width blank. `chevron`: draws the "opens a sub-dialog" indicator
-    // in its own fixed slot. `forced_dim` keeps hint/dim styling even while
-    // selected - used for the single-target sort row, which should still
-    // read as unavailable under the cursor.
-    let help_row = |is_sel: bool,
-                    k: &str,
-                    checkbox: Option<bool>,
-                    chevron: bool,
-                    desc: String,
-                    forced_dim: bool|
-     -> Line<'static> {
-        let pref = if is_sel { pref_s } else { pref_n };
-        let box_str = match checkbox {
-            Some(true) => format!("[{}]", mark_on),
-            Some(false) => format!("[{}]", mark_off),
-            None => "   ".to_string(),
-        };
-        let chev_str = if chevron { sub_m } else { " " };
-        let ind = format!("{} {} ", box_str, chev_str);
-
-        let (key_sty, ind_sty, desc_sty) = if forced_dim {
-            (hint, hint, hint)
-        } else if is_sel {
-            (sel, sel, sel)
-        } else {
-            let ind_sty = match checkbox {
-                Some(true) => check_on_style,
-                Some(false) => hint,
-                None => hint,
+/// The view sub-menu's rows, grouped into sections.
+fn push_help_view_rows(
+    body: &mut Vec<Line<'static>>,
+    sc: usize,
+    target_count: usize,
+    ascii: bool,
+    theme: &Theme,
+    st: HelpStyles,
+) {
+    let sc = sc.min(VIEW_PICKER_ORDER.len().saturating_sub(1));
+    for &(sec_name, start, count) in VIEW_GROUPS {
+        body.push(dialog_section_sep(sec_name, ascii, theme));
+        for (display_idx, &help_idx) in VIEW_PICKER_ORDER.iter().enumerate().skip(start).take(count)
+        {
+            // help_idx 10 is the merged list/single slot - show whichever
+            // applies to the current target count (see VIEW_PICKER_ORDER).
+            let &(k, name, desc) = if help_idx == 10 && target_count != 1 {
+                &HELP_VIEWS[0]
+            } else {
+                &HELP_VIEWS[help_idx]
             };
-            (key, ind_sty, label)
-        };
-
-        let mut spans = vec![
-            Span::styled(format!("{}{:>10}", pref, k), key_sty),
-            Span::raw("  "),
-            Span::styled(ind, ind_sty),
-            Span::styled(desc, desc_sty),
-        ];
-        if is_sel {
-            spans.push(Span::raw("  "));
+            if display_idx == sc {
+                body.push(
+                    Line::from(vec![
+                        Span::styled(format!("{}{}  {:<5}", st.pref_s, k, name), st.sel),
+                        Span::styled(format!("  {}", desc), st.sel),
+                    ])
+                    .style(st.sel_bg),
+                );
+            } else {
+                body.push(Line::from(vec![
+                    Span::raw(st.pref_n),
+                    Span::styled(format!("{}  {:<5}", k, name), st.key),
+                    Span::styled(format!("  {}", desc), st.label),
+                ]));
+            }
         }
-        Line::from(spans)
-    };
+    }
+}
 
-    // Row index within `body` that the cursor lands on, so the dialog can
-    // scroll to keep it in view - `cursor` is an index into `items`, not
-    // `body` (separators fold and collapsed items disappear), so this has to
-    // be tracked as rows are actually emitted.
+/// Title, (name, description) items and cursor of the sort, theme and
+/// logging sub-menus.
+fn help_submenu_items(
+    sub: &HelpSubMenu,
+    is_logging: bool,
+) -> (&'static str, Vec<(&'static str, &'static str)>, usize) {
+    match sub {
+        HelpSubMenu::Sort { cursor: sc } => (
+            " keys \u{203a} sort ",
+            HELP_SORTS.iter().map(|&(n, d)| (n, d)).collect(),
+            *sc,
+        ),
+        HelpSubMenu::Theme { cursor: sc } => (
+            " keys \u{203a} theme ",
+            HELP_THEMES.iter().map(|&n| (n, "")).collect(),
+            *sc,
+        ),
+        HelpSubMenu::Logging { cursor: sc } => {
+            let items: Vec<(&str, &str)> = if is_logging {
+                vec![
+                    ("CSV", "start CSV logging"),
+                    ("JSON", "start JSON logging"),
+                    ("stop", "stop current logging"),
+                ]
+            } else {
+                vec![("CSV", "start CSV logging"), ("JSON", "start JSON logging")]
+            };
+            (" keys \u{203a} logging ", items, *sc)
+        }
+        HelpSubMenu::View { .. } => unreachable!(),
+    }
+}
+
+/// The rows of a generic (sort, theme, logging) sub-menu.
+fn push_help_list_rows(
+    body: &mut Vec<Line<'static>>,
+    items: &[(&'static str, &'static str)],
+    cursor: usize,
+    st: HelpStyles,
+) {
+    let sc = cursor.min(items.len().saturating_sub(1));
+    for (i, (name, desc)) in items.iter().enumerate() {
+        if i == sc {
+            let mut spans: Vec<Span<'static>> =
+                vec![Span::styled(format!("{}{:<6}", st.pref_s, name), st.sel)];
+            if !desc.is_empty() {
+                spans.push(Span::styled(format!("  {}", desc), st.sel));
+            }
+            body.push(Line::from(spans).style(st.sel_bg));
+        } else {
+            let mut spans: Vec<Span<'static>> = vec![
+                Span::raw(st.pref_n),
+                Span::styled(format!("{:<6}", name), st.key),
+            ];
+            if !desc.is_empty() {
+                spans.push(Span::styled(format!("  {}", desc), st.label));
+            }
+            body.push(Line::from(spans));
+        }
+    }
+}
+
+/// The main menu's rows, and the row index the cursor lands on so the dialog
+/// can scroll to keep it in view - `cursor` is an index into `items`, not the
+/// rows (separators fold and collapsed items disappear), so this has to be
+/// tracked as rows are actually emitted.
+fn help_menu_body(
+    items: &[HelpItem],
+    cursor: usize,
+    collapsed: &[bool; 3],
+    menu: &HelpMenuState,
+    ascii: bool,
+    theme: &Theme,
+    st: HelpStyles,
+) -> (Vec<Line<'static>>, Option<u16>) {
     let mut sel_row: Option<u16> = None;
-
     let mut body: Vec<Line<'static>> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let is_sel = i == cursor;
 
-        // ── Separator / section header ────────────────────────────────────────
         if let HelpItem::Separator { label, sec } = item {
-            match sec {
-                None => {
-                    // Plain non-collapsible divider - same rule color and full
-                    // width as the named section separators below, so it reads
-                    // as part of the same visual family instead of a stray mark.
-                    let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
-                    let fill = if ascii {
-                        "-".repeat(55)
-                    } else {
-                        "\u{2500}".repeat(55)
-                    };
-                    body.push(Line::from(Span::styled(format!("  {}", fill), rule_sty)));
-                }
-                Some(s) => {
-                    let is_collapsed = collapsed[*s as usize];
-                    if is_collapsed {
-                        // Count the (visible) items this section is hiding, so
-                        // a collapsed header hints at what's inside it.
-                        let count = items
-                            .iter()
-                            .skip(i + 1)
-                            .take_while(|it| !matches!(it, HelpItem::Separator { .. }))
-                            .count();
-                        let open_icon = if ascii { "> " } else { "\u{25b8} " };
-                        let expand_hint = if ascii {
-                            format!("  [+{}]", count)
-                        } else {
-                            format!("  \u{25b9} ({})", count)
-                        };
-                        if is_sel {
-                            sel_row = Some(body.len() as u16);
-                            body.push(
-                                Line::from(vec![
-                                    Span::styled(format!("{}{}", pref_s, label), sel),
-                                    Span::styled(expand_hint, sel),
-                                    Span::raw("  "),
-                                ])
-                                .style(sel_bg),
-                            );
-                        } else {
-                            body.push(Line::from(vec![
-                                Span::styled(format!("  {}{}", open_icon, label), hint),
-                                Span::styled(expand_hint, hint),
-                            ]));
-                        }
-                    } else {
-                        body.push(dialog_section_sep(label, ascii, theme));
-                    }
-                }
+            let sec_collapsed = sec.is_some_and(|s| collapsed[s as usize]);
+            if is_sel && sec_collapsed {
+                sel_row = Some(body.len() as u16);
             }
+            body.push(help_separator_line(
+                items,
+                i,
+                label,
+                *sec,
+                sec_collapsed,
+                is_sel,
+                ascii,
+                theme,
+                st,
+            ));
             continue;
         }
 
         // Skip items that belong to a collapsed section
-        if nav_skip(&items, i, collapsed) {
+        if nav_skip(items, i, collapsed) {
             continue;
         }
 
         if is_sel {
             sel_row = Some(body.len() as u16);
         }
+        let line = st.row(is_sel, help_item_row(item, menu, ascii));
+        body.push(if is_sel { line.style(st.sel_bg) } else { line });
+    }
+    (body, sel_row)
+}
 
-        let line: Line<'static> = match item {
-            HelpItem::ToggleHelp => {
-                help_row(is_sel, "h", None, false, "toggle this help".into(), false)
-            }
-            HelpItem::Explain => help_row(
-                is_sel,
-                "e",
-                None,
-                true,
-                "explain output legend".into(),
-                false,
-            ),
-            HelpItem::ToggleColKeys => help_row(
-                is_sel,
-                "k",
-                Some(show_col_keys),
-                false,
-                "column keys".into(),
-                false,
-            ),
-            HelpItem::ToggleExtraStats => help_row(
-                is_sel,
-                "c",
-                Some(extra_cols_on),
-                true,
-                "show / hide columns".into(),
-                false,
-            ),
-            HelpItem::AxisMenu if is_worm => {
-                help_row(is_sel, "a", None, true, "pick worm metric".into(), false)
-            }
-            HelpItem::AxisMenu if is_radar => {
-                help_row(is_sel, "a", None, true, "pick radar metric".into(), false)
-            }
-            HelpItem::AxisMenu => help_row(
-                is_sel,
-                "a",
-                None,
-                true,
-                "pick scatter axes / log scale".into(),
-                false,
-            ),
-            HelpItem::ToggleHeaders => help_row(
-                is_sel,
-                "i",
-                Some(show_headers),
-                false,
-                "per-target statistics".into(),
-                false,
-            ),
-            HelpItem::FreezeToggle => help_row(
-                is_sel,
-                "Space",
-                Some(frozen),
-                false,
-                "freeze display".into(),
-                false,
-            ),
-            HelpItem::ViewMenu => help_row(
-                is_sel,
-                "v",
-                None,
-                true,
-                value_desc("view", current_view),
-                false,
-            ),
-            HelpItem::SortMenu if !has_sort => {
-                // Sort not available (single target): show dim with N/A note
-                help_row(
-                    is_sel,
-                    "s",
-                    None,
-                    false,
-                    value_desc("sort", "N/A \u{2014} single target"),
-                    true,
-                )
-            }
-            HelpItem::SortMenu => help_row(
-                is_sel,
+/// A separator / section header row of the main menu.
+#[allow(clippy::too_many_arguments)]
+fn help_separator_line(
+    items: &[HelpItem],
+    i: usize,
+    label: &str,
+    sec: Option<u8>,
+    sec_collapsed: bool,
+    is_sel: bool,
+    ascii: bool,
+    theme: &Theme,
+    st: HelpStyles,
+) -> Line<'static> {
+    if sec.is_none() {
+        // Plain non-collapsible divider - same rule color and full
+        // width as the named section separators below, so it reads
+        // as part of the same visual family instead of a stray mark.
+        let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
+        let fill = if ascii {
+            "-".repeat(55)
+        } else {
+            "\u{2500}".repeat(55)
+        };
+        return Line::from(Span::styled(format!("  {}", fill), rule_sty));
+    }
+    if !sec_collapsed {
+        return dialog_section_sep(label, ascii, theme);
+    }
+    // Count the (visible) items this section is hiding, so
+    // a collapsed header hints at what's inside it.
+    let count = items
+        .iter()
+        .skip(i + 1)
+        .take_while(|it| !matches!(it, HelpItem::Separator { .. }))
+        .count();
+    let open_icon = if ascii { "> " } else { "\u{25b8} " };
+    let expand_hint = if ascii {
+        format!("  [+{}]", count)
+    } else {
+        format!("  \u{25b9} ({})", count)
+    };
+    if is_sel {
+        Line::from(vec![
+            Span::styled(format!("{}{}", st.pref_s, label), st.sel),
+            Span::styled(expand_hint, st.sel),
+            Span::raw("  "),
+        ])
+        .style(st.sel_bg)
+    } else {
+        Line::from(vec![
+            Span::styled(format!("  {}{}", open_icon, label), st.hint),
+            Span::styled(expand_hint, st.hint),
+        ])
+    }
+}
+
+/// What a (non-separator) main-menu item shows.
+fn help_item_row(item: &HelpItem, menu: &HelpMenuState, ascii: bool) -> HelpRow {
+    // Longest value-row label ("set window") - the others pad out to it so
+    // every "(value)" starts in the same column.
+    const VALUE_LABEL_W: usize = 10;
+    let value_desc =
+        |lbl: &str, val: &str| -> String { format!("{:<w$} ({})", lbl, val, w = VALUE_LABEL_W) };
+    match item {
+        HelpItem::ToggleHelp => HelpRow::new("h", None, false, "toggle this help"),
+        HelpItem::Explain => HelpRow::new("e", None, true, "explain output legend"),
+        HelpItem::ToggleColKeys => {
+            HelpRow::new("k", Some(menu.show_col_keys), false, "column keys")
+        }
+        HelpItem::ToggleExtraStats => {
+            HelpRow::new("c", Some(menu.extra_cols_on), true, "show / hide columns")
+        }
+        HelpItem::AxisMenu => match menu.current_view {
+            "worm" => HelpRow::new("a", None, true, "pick worm metric"),
+            "radar" => HelpRow::new("a", None, true, "pick radar metric"),
+            _ => HelpRow::new("a", None, true, "pick scatter axes / log scale"),
+        },
+        HelpItem::ToggleHeaders => {
+            HelpRow::new("i", Some(menu.show_headers), false, "per-target statistics")
+        }
+        HelpItem::FreezeToggle => HelpRow::new("Space", Some(menu.frozen), false, "freeze display"),
+        HelpItem::ViewMenu => HelpRow::new("v", None, true, value_desc("view", menu.current_view)),
+        // Sort not available (single target): show dim with N/A note
+        HelpItem::SortMenu if !menu.has_sort => HelpRow {
+            forced_dim: true,
+            ..HelpRow::new(
                 "s",
                 None,
-                true,
-                value_desc("sort", sort_name),
                 false,
-            ),
-            HelpItem::ThemeMenu => help_row(
-                is_sel,
-                "t",
-                None,
-                true,
-                value_desc("theme", theme.name),
-                false,
-            ),
-            HelpItem::SetWindow => help_row(
-                is_sel,
-                "w",
-                None,
-                true,
-                value_desc("set window", &win_str),
-                false,
-            ),
-            HelpItem::SetScale => help_row(
-                is_sel,
+                value_desc("sort", "N/A \u{2014} single target"),
+            )
+        },
+        HelpItem::SortMenu => HelpRow::new("s", None, true, value_desc("sort", menu.sort_name)),
+        HelpItem::ThemeMenu => HelpRow::new("t", None, true, value_desc("theme", menu.theme_name)),
+        HelpItem::SetWindow => {
+            let win_str = crate::cli::format_window_hms(menu.window_secs);
+            HelpRow::new("w", None, true, value_desc("set window", &win_str))
+        }
+        HelpItem::SetScale => {
+            // Arrow keys that adjust the axes directly.
+            let scale_arrows = match (view_steps_scale(menu.current_view), ascii) {
+                (false, _) => "",
+                (true, true) => "  or Up/Down",
+                (true, false) => "  or \u{2191}\u{2193}",
+            };
+            let val = scale_setting_str(menu.max_range);
+            HelpRow::new(
                 "y",
                 None,
                 true,
-                value_desc("chart scale", &scale_setting_str(max_range)) + scale_arrows,
-                false,
-            ),
-            HelpItem::SetSpan => help_row(
-                is_sel,
-                "x",
-                None,
-                true,
-                value_desc("time axis", &span_setting_str(span_secs)) + span_arrows,
-                false,
-            ),
-            HelpItem::SaveDefaults => help_row(
-                is_sel,
-                "d",
-                None,
-                true,
-                "save current settings as defaults".into(),
-                false,
-            ),
-            HelpItem::ReResolve => {
-                help_row(is_sel, "r", None, false, "re-resolve DNS now".into(), false)
-            }
-            HelpItem::LoggingMenu => {
-                if is_logging {
-                    help_row(
-                        is_sel,
-                        "l",
-                        None,
-                        false,
-                        "stop logging  (active)".into(),
-                        false,
-                    )
-                } else {
-                    help_row(
-                        is_sel,
-                        "l",
-                        None,
-                        true,
-                        "start logging (CSV / JSON)".into(),
-                        false,
-                    )
-                }
-            }
-            HelpItem::Quit => help_row(is_sel, "q", None, false, "quit".into(), false),
-            HelpItem::CloseHelp => help_row(
-                is_sel,
-                "Esc",
-                None,
-                false,
-                "close / return to normal view".into(),
-                false,
-            ),
-            HelpItem::Separator { .. } => unreachable!(),
-        };
-        body.push(if is_sel { line.style(sel_bg) } else { line });
+                value_desc("chart scale", &val) + scale_arrows,
+            )
+        }
+        HelpItem::SetSpan => {
+            let span_arrows = if ascii {
+                "  or Left/Right"
+            } else {
+                "  or \u{2190}\u{2192}"
+            };
+            let val = span_setting_str(menu.span_secs);
+            HelpRow::new("x", None, true, value_desc("time axis", &val) + span_arrows)
+        }
+        HelpItem::SaveDefaults => {
+            HelpRow::new("d", None, true, "save current settings as defaults")
+        }
+        HelpItem::ReResolve => HelpRow::new("r", None, false, "re-resolve DNS now"),
+        HelpItem::LoggingMenu if menu.is_logging => {
+            HelpRow::new("l", None, false, "stop logging  (active)")
+        }
+        HelpItem::LoggingMenu => HelpRow::new("l", None, true, "start logging (CSV / JSON)"),
+        HelpItem::Quit => HelpRow::new("q", None, false, "quit"),
+        HelpItem::CloseHelp => HelpRow::new("Esc", None, false, "close / return to normal view"),
+        HelpItem::Separator { .. } => unreachable!(),
     }
+}
 
+/// The main help menu box: title with countdown and nav hints, logo above,
+/// body scrolled to keep `sel_row` in view, and a scrollbar when it doesn't fit.
+#[allow(clippy::too_many_arguments)]
+fn render_help_menu(
+    f: &mut Frame,
+    area: Rect,
+    body: Vec<Line<'static>>,
+    sel_row: Option<u16>,
+    secs_left: u64,
+    ascii: bool,
+    logo: &LogoAnim,
+    theme: &Theme,
+    hint: Style,
+) {
     let content_h = body.len() as u16;
     let ideal_h = content_h + 2;
     let dialog_h = ideal_h.min(area.height);
@@ -2081,13 +2119,7 @@ pub fn draw_help_dialog(
         "  \u{2191}\u{2193}   Enter   \u{2190}\u{2192} collapse"
     };
     let mut title_spans: Vec<Span<'static>> = vec![
-        Span::styled(
-            " keys ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(theme.dlg_help_title)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(" keys ", dialog_title_style(theme)),
         Span::styled(
             format!(" {}s ", secs_left),
             Style::default().fg(theme.c(theme.dlg_timer)),
@@ -2100,23 +2132,11 @@ pub fn draw_help_dialog(
     let title = Line::from(title_spans);
 
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
-
-    if !ascii && dialog_area.y >= area.y + 4 {
-        let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
-        let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
-        let logo_area = Rect::new(
-            logo_x,
-            logo_y,
-            LogoAnim::WIDTH.min(area.width),
-            LogoAnim::HEIGHT,
-        );
-        logo.render(f, logo_area, theme);
-        render_version(f, area, logo_y + LogoAnim::HEIGHT, theme);
-    }
+    render_help_logo(f, area, dialog_area, ascii, logo, theme);
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
-        Paragraph::new(body.clone())
+        Paragraph::new(body)
             .block(
                 Block::default()
                     .borders(Borders::ALL)
@@ -2245,26 +2265,72 @@ pub fn cv_vs_jitpct_notes(ascii: bool) -> Vec<(&'static str, String)> {
     ]
 }
 
-#[expect(clippy::too_many_lines)]
-pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
-    let hdr = Style::default()
-        .fg(Color::Cyan)
-        .add_modifier(Modifier::BOLD);
-    let bld = Style::default().add_modifier(Modifier::BOLD);
-    let dim = Style::default().add_modifier(Modifier::DIM);
-    let grn = Style::default().fg(Color::Green);
-    let yel = Style::default().fg(Color::Yellow);
-    let red = Style::default().fg(Color::Red);
-    let mag = Style::default().fg(Color::Magenta);
-    let red_bg = Style::default()
-        .fg(Color::White)
-        .bg(Color::Red)
-        .add_modifier(Modifier::BOLD);
+/// Styles shared by the sections of the explain screen.
+#[derive(Clone, Copy)]
+struct ExplainStyles {
+    hdr: Style,
+    bld: Style,
+    dim: Style,
+    grn: Style,
+    yel: Style,
+    red: Style,
+    mag: Style,
+    red_bg: Style,
+}
 
+impl ExplainStyles {
+    fn new() -> Self {
+        let hdr = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD);
+        let bld = Style::default().add_modifier(Modifier::BOLD);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let grn = Style::default().fg(Color::Green);
+        let yel = Style::default().fg(Color::Yellow);
+        let red = Style::default().fg(Color::Red);
+        let mag = Style::default().fg(Color::Magenta);
+        let red_bg = Style::default()
+            .fg(Color::White)
+            .bg(Color::Red)
+            .add_modifier(Modifier::BOLD);
+
+        ExplainStyles {
+            hdr,
+            bld,
+            dim,
+            grn,
+            yel,
+            red,
+            mag,
+            red_bg,
+        }
+    }
+}
+
+pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
+    let st = ExplainStyles::new();
     // ── OUTPUT LEGEND ────────────────────────────────────────────────────────
     let mut lines: Vec<Line<'static>> =
-        vec![Line::from(""), Line::from(span("OUTPUT LEGEND", hdr))];
+        vec![Line::from(""), Line::from(span("OUTPUT LEGEND", st.hdr))];
 
+    explain_numerical_stats(&mut lines, ascii, st);
+    explain_stat_columns(&mut lines, ascii, st);
+    explain_identity_columns(&mut lines, st);
+    explain_trend_direction(&mut lines, ascii, st);
+    explain_response_history(&mut lines, ascii, st);
+    explain_range_bar(&mut lines, ascii, st);
+    explain_timeline(&mut lines, ascii, st);
+    explain_view_switching(&mut lines, st);
+    explain_rolling_window(&mut lines, st);
+    explain_sorting(&mut lines, st);
+    explain_exit_summary(&mut lines, st);
+    explain_probe_modes(&mut lines, st);
+    lines
+}
+
+/// Numerical stats: the stats line and its symbols.
+fn explain_numerical_stats(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
+    let ExplainStyles { hdr, bld, grn, .. } = st;
     // ── NUMERICAL STATS (first) ───────────────────────────────────────────────
     lines.push(Line::from(""));
     lines.push(Line::from(span("Numerical stats:", hdr)));
@@ -2333,6 +2399,11 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
             ]));
         }
     }
+}
+
+/// Optional extra stat columns, and how cv differs from jitpct.
+fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
+    let ExplainStyles { bld, .. } = st;
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         raw("  Optional extra stat columns \u{2014} enable with "),
@@ -2395,6 +2466,17 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
             raw(text),
         ]));
     }
+}
+
+/// Identity columns, `--columns` shorthands and the current-RTT colours.
+fn explain_identity_columns(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
+    let ExplainStyles {
+        bld,
+        grn,
+        red,
+        red_bg,
+        ..
+    } = st;
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         raw("  Identity columns \u{2014} automatic by default, force on with "),
@@ -2450,7 +2532,11 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
         span(" red bg ", red_bg),
         raw(" sustained spike (3+ in a row)"),
     ]));
+}
 
+/// Trend indicators: the MTR direction arrows.
+fn explain_trend_direction(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
+    let ExplainStyles { hdr, dim, .. } = st;
     // ── TREND INDICATORS ─────────────────────────────────────────────────────
     lines.push(Line::from(""));
     lines.push(Line::from(span("Trend indicators:", hdr)));
@@ -2532,6 +2618,11 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
             ]));
         }
     }
+}
+
+/// Per-response history glyphs.
+fn explain_response_history(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
+    let ExplainStyles { bld, .. } = st;
     lines.push(Line::from(""));
     lines.push(Line::from(raw(
         "  Per-response history (shown right of stats, newest on left):",
@@ -2588,7 +2679,13 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from(raw(
         "  All three speed levels use shades of the theme green \u{2014} no red circles.",
     )));
+}
 
+/// Range bar.
+fn explain_range_bar(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
+    let ExplainStyles {
+        hdr, dim, grn, yel, ..
+    } = st;
     // Range bar
     lines.push(Line::from(""));
     lines.push(Line::from(span("Range bar:", hdr)));
@@ -2654,7 +2751,19 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
         ]));
     }
     lines.push(Line::from("  X    most recent probe was a drop"));
+}
 
+/// Timeline.
+fn explain_timeline(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
+    let ExplainStyles {
+        hdr,
+        dim,
+        grn,
+        yel,
+        red,
+        mag,
+        ..
+    } = st;
     // Timeline
     lines.push(Line::from(""));
     lines.push(Line::from(span("Timeline:", hdr)));
@@ -2716,7 +2825,11 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
             "  Use --ascii for block characters instead of braille.",
         ));
     }
+}
 
+/// View switching.
+fn explain_view_switching(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
+    let ExplainStyles { hdr, bld, dim, .. } = st;
     // View switching
     lines.push(Line::from(""));
     lines.push(Line::from(span("View switching  (v / 0-8):", hdr)));
@@ -2759,7 +2872,11 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
         span("ekg    ", bld),
         raw("  EKG monitor - scrolling latency trace"),
     ]));
+}
 
+/// Rolling window.
+fn explain_rolling_window(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
+    let ExplainStyles { hdr, bld, .. } = st;
     // Rolling window
     lines.push(Line::from(""));
     lines.push(Line::from(span("Rolling window  (-w):", hdr)));
@@ -2823,7 +2940,11 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
         span("-w", bld),
         raw(" to set the starting window (default 1h; 0 = lifetime)."),
     ]));
+}
 
+/// Sorting.
+fn explain_sorting(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
+    let ExplainStyles { hdr, bld, .. } = st;
     // Sorting
     lines.push(Line::from(""));
     lines.push(Line::from(span("Sorting  (multi-target):", hdr)));
@@ -2882,7 +3003,11 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from(vec![raw(
         "  Targets with fewer than 3 samples or still waiting for a reply are not reordered.",
     )]));
+}
 
+/// Exit summary.
+fn explain_exit_summary(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
+    let ExplainStyles { hdr, bld, .. } = st;
     lines.push(Line::from(""));
     lines.push(Line::from(span("Exit summary:", hdr)));
     lines.push(Line::from(
@@ -2942,7 +3067,11 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from(
         "  and how to see it: vlat --summary prints a saved session's summary with every column.",
     ));
+}
 
+/// Probe modes and ICMP permissions.
+fn explain_probe_modes(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
+    let ExplainStyles { hdr, bld, .. } = st;
     // Probe modes
     lines.push(Line::from(""));
     lines.push(Line::from(span("Probe modes:", hdr)));
@@ -2988,8 +3117,6 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     lines.push(Line::from("    sudo vlat ..."));
     lines.push(Line::from("    sudo setcap cap_net_raw+ep $(which vlat)"));
     lines.push(Line::from(""));
-
-    lines
 }
 
 /// Full rendered height of the save-defaults dialog: nav hint, legend,
@@ -3000,8 +3127,112 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
 /// opening the dialog, so it isn't clipped in non-fullscreen views.
 pub const SAVE_DEFAULTS_DIALOG_H: u16 = 20;
 
+/// Width of the save-defaults dialog's "current" column.
+const SAVE_DEFAULTS_CURR_W: usize = 16;
+
+/// Styles and glyphs of the save-defaults dialog.
+struct SaveDefaultsStyles {
+    key: Style,
+    val: Style,
+    dim: Style,
+    /// Column headers, hints and the legend's tail.
+    hint: Style,
+    sel_fg: Style,
+    sel_bg: Style,
+    clr: Style,
+    check_on: &'static str,
+    check_off: &'static str,
+    check_clear: &'static str,
+    check_dis: &'static str,
+    ellipsis: &'static str,
+    ell_w: usize,
+}
+
+impl SaveDefaultsStyles {
+    fn new(ascii: bool, theme: &Theme) -> Self {
+        SaveDefaultsStyles {
+            key: Style::default()
+                .fg(theme.dlg_help_key)
+                .add_modifier(Modifier::BOLD),
+            val: Style::default()
+                .fg(theme.dlg_help_title)
+                .add_modifier(Modifier::BOLD),
+            dim: Style::default().fg(theme.c(theme.dlg_help_label)),
+            hint: Style::default()
+                .fg(theme.c(theme.dlg_help_label))
+                .add_modifier(Modifier::DIM),
+            sel_fg: Style::default()
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+            sel_bg: Style::default().bg(theme.dlg_help_title),
+            clr: Style::default()
+                .fg(theme.dlg_warning)
+                .add_modifier(Modifier::DIM),
+            check_on: if ascii { "[x] " } else { "[\u{2713}] " },
+            check_off: "[ ] ",
+            check_clear: if ascii { "[-] " } else { "[\u{00d7}] " },
+            check_dis: if ascii { "[-] " } else { "[\u{2014}] " },
+            ellipsis: if ascii { "..." } else { "\u{2026}" },
+            ell_w: if ascii { 3 } else { 1 },
+        }
+    }
+
+    /// `s` padded to the "current" column, or cut with an ellipsis to fit it.
+    fn truncate(&self, s: &str) -> String {
+        const CURR_W: usize = SAVE_DEFAULTS_CURR_W;
+        if s.chars().count() <= CURR_W {
+            format!("{:<width$}", s, width = CURR_W)
+        } else {
+            let cut: String = s.chars().take(CURR_W.saturating_sub(self.ell_w)).collect();
+            format!("{}{}", cut, self.ellipsis)
+        }
+    }
+
+    /// A tristate toggle row.
+    /// state: Some(true)=save, None=skip, Some(false)=clear
+    fn row(
+        &self,
+        key: &str,
+        state: Option<bool>,
+        curr_val: &str,
+        file_val: Option<&str>,
+        is_sel: bool,
+    ) -> Line<'static> {
+        let (check, check_style_normal) = match state {
+            Some(true) => (self.check_on, self.key),
+            None => (self.check_off, self.dim),
+            Some(false) => (self.check_clear, self.clr),
+        };
+        let curr_col = self.truncate(curr_val);
+        let saved_col = file_val.unwrap_or(SAVE_DEFAULTS_NOT_SET);
+        let curr_sty = if state == Some(false) {
+            self.clr
+        } else {
+            self.val
+        };
+        if is_sel {
+            Line::from(vec![
+                Span::styled(format!("  {} ", check), self.sel_fg),
+                Span::styled(format!("{:<8}", key), self.sel_fg),
+                Span::styled(curr_col, self.sel_fg),
+                Span::styled(saved_col.to_owned(), self.sel_fg),
+                Span::raw("  "),
+            ])
+            .style(self.sel_bg)
+        } else {
+            Line::from(vec![
+                Span::styled(format!("  {} ", check), check_style_normal),
+                Span::styled(format!("{:<8}", key), self.dim),
+                Span::styled(curr_col, curr_sty),
+                Span::styled(saved_col.to_owned(), self.dim),
+            ])
+        }
+    }
+}
+
+const SAVE_DEFAULTS_NOT_SET: &str = "(not set)";
+
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn draw_save_defaults_dialog(
     f: &mut Frame,
     area: Rect,
@@ -3034,47 +3265,7 @@ pub fn draw_save_defaults_dialog(
     ascii: bool,
     theme: &Theme,
 ) {
-    let key_sty = Style::default()
-        .fg(theme.dlg_help_key)
-        .add_modifier(Modifier::BOLD);
-    let val_sty = Style::default()
-        .fg(theme.dlg_help_title)
-        .add_modifier(Modifier::BOLD);
-    let dim_sty = Style::default().fg(theme.c(theme.dlg_help_label));
-    let hdr_sty = Style::default()
-        .fg(theme.c(theme.dlg_help_label))
-        .add_modifier(Modifier::DIM);
-    let sel_fg = Style::default()
-        .fg(Color::Black)
-        .add_modifier(Modifier::BOLD);
-    let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint_sty = Style::default()
-        .fg(theme.c(theme.dlg_help_label))
-        .add_modifier(Modifier::DIM);
-
-    let title = Line::from(Span::styled(
-        " d \u{2014} save defaults ",
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.dlg_help_title)
-            .add_modifier(Modifier::BOLD),
-    ));
-
-    let nav_hint = if ascii {
-        "  Up/Down navigate   Space/Enter toggle / select   Esc cancel"
-    } else {
-        "  \u{2191}\u{2193} navigate   Space/Enter toggle / select   Esc cancel"
-    };
-
-    let check_on = if ascii { "[x] " } else { "[\u{2713}] " };
-    let check_off = "[ ] ";
-    let check_clear = if ascii { "[-] " } else { "[\u{00d7}] " };
-    let check_dis = if ascii { "[-] " } else { "[\u{2014}] " };
-    let ellipsis = if ascii { "..." } else { "\u{2026}" };
-    let ell_w = if ascii { 3usize } else { 1 };
-    let clr_sty = Style::default()
-        .fg(theme.dlg_warning)
-        .add_modifier(Modifier::DIM);
+    let st = SaveDefaultsStyles::new(ascii, theme);
 
     // Column layout (inside dialog borders):
     //   2   indent
@@ -3084,59 +3275,6 @@ pub fn draw_save_defaults_dialog(
     //   16  current value (right-padded to 16, truncated with ellipsis)
     //       saved value (remainder)
     // Total prefix before current column = 2 + 4 + 1 + 8 = 15
-
-    const CURR_W: usize = 16;
-
-    let truncate = |s: &str| -> String {
-        if s.chars().count() <= CURR_W {
-            format!("{:<width$}", s, width = CURR_W)
-        } else {
-            let cut: String = s.chars().take(CURR_W.saturating_sub(ell_w)).collect();
-            format!("{}{}", cut, ellipsis)
-        }
-    };
-
-    let not_set = "(not set)";
-
-    // Build a tristate toggle row.
-    // state: Some(true)=save, None=skip, Some(false)=clear
-    let make_row = |key: &str,
-                    state: Option<bool>,
-                    curr_val: &str,
-                    file_val: Option<&str>,
-                    is_sel: bool|
-     -> Line {
-        let (check, check_style_normal) = match state {
-            Some(true) => (check_on, key_sty),
-            None => (check_off, dim_sty),
-            Some(false) => (check_clear, clr_sty),
-        };
-        let curr_col = truncate(curr_val);
-        let saved_col = file_val.unwrap_or(not_set);
-        let curr_sty = if state == Some(false) {
-            clr_sty
-        } else {
-            val_sty
-        };
-        if is_sel {
-            Line::from(vec![
-                Span::styled(format!("  {} ", check), sel_fg),
-                Span::styled(format!("{:<8}", key), sel_fg),
-                Span::styled(curr_col, sel_fg),
-                Span::styled(saved_col.to_owned(), sel_fg),
-                Span::raw("  "),
-            ])
-            .style(sel_bg)
-        } else {
-            Line::from(vec![
-                Span::styled(format!("  {} ", check), check_style_normal),
-                Span::styled(format!("{:<8}", key), dim_sty),
-                Span::styled(curr_col, curr_sty),
-                Span::styled(saved_col.to_owned(), dim_sty),
-            ])
-        }
-    };
-
     let keys_str = if keys_current { "on" } else { "off" };
     let window_str = crate::cli::format_window_hms(window_current);
     let scale_str = scale_setting_str(scale_current);
@@ -3144,46 +3282,111 @@ pub fn draw_save_defaults_dialog(
     let file_span = file_span.map(|v| span_setting_str(Some(v)));
     let file_scale = file_scale.map(|v| scale_setting_str(Some(v)));
 
-    let view_row = if let Some(vn) = view_name {
-        make_row("view", save_view, vn, file_view, cursor == 0)
+    let mut body = save_defaults_header(config_path, ascii, &st);
+    body.push(if let Some(vn) = view_name {
+        st.row("view", save_view, vn, file_view, cursor == 0)
     } else {
         Line::from(vec![
-            Span::styled(format!("  {} ", check_dis), dim_sty),
-            Span::styled("view    ".to_owned(), dim_sty),
+            Span::styled(format!("  {} ", st.check_dis), st.dim),
+            Span::styled("view    ".to_owned(), st.dim),
             Span::styled(
-                format!("{:<width$}", "(pong \u{2014} no --view)", width = CURR_W),
-                dim_sty,
+                format!(
+                    "{:<width$}",
+                    "(pong \u{2014} no --view)",
+                    width = SAVE_DEFAULTS_CURR_W
+                ),
+                st.dim,
             ),
-            Span::styled(file_view.unwrap_or(not_set).to_owned(), dim_sty),
+            Span::styled(
+                file_view.unwrap_or(SAVE_DEFAULTS_NOT_SET).to_owned(),
+                st.dim,
+            ),
         ])
-    };
+    });
+    body.extend([
+        st.row("theme", save_theme, theme_name, file_theme, cursor == 1),
+        st.row("sort", save_sort, sort_name, file_sort, cursor == 2),
+        st.row("keys", save_keys, keys_str, file_keys, cursor == 3),
+        st.row("window", save_window, &window_str, file_window, cursor == 4),
+        st.row(
+            "scale",
+            save_scale,
+            &scale_str,
+            file_scale.as_deref(),
+            cursor == 5,
+        ),
+        st.row(
+            "span",
+            save_span,
+            &span_str,
+            file_span.as_deref(),
+            cursor == 6,
+        ),
+        st.row("columns", save_cols, cols_delta, file_cols, cursor == 7),
+    ]);
+    push_save_defaults_footer(&mut body, cursor == 8, ascii, theme, &st);
 
-    let theme_row = make_row("theme", save_theme, theme_name, file_theme, cursor == 1);
-    let sort_row = make_row("sort", save_sort, sort_name, file_sort, cursor == 2);
-    let keys_row = make_row("keys", save_keys, keys_str, file_keys, cursor == 3);
-    let window_row = make_row("window", save_window, &window_str, file_window, cursor == 4);
-    let scale_row = make_row(
-        "scale",
-        save_scale,
-        &scale_str,
-        file_scale.as_deref(),
-        cursor == 5,
-    );
-    let span_row = make_row(
-        "span",
-        save_span,
-        &span_str,
-        file_span.as_deref(),
-        cursor == 6,
-    );
-    let cols_row = make_row("columns", save_cols, cols_delta, file_cols, cursor == 7);
+    let title = dialog_title(" d \u{2014} save defaults ", theme);
+    render_dialog_box(f, area, body, 72, title, theme);
+}
 
-    let save_row = if cursor == 8 {
-        Line::from(vec![Span::styled("  [ Save ]  ", sel_fg), Span::raw("  ")]).style(sel_bg)
+/// The save-defaults dialog's lines above the setting rows: nav hint,
+/// legend, config path and column headers.
+fn save_defaults_header(
+    config_path: &str,
+    ascii: bool,
+    st: &SaveDefaultsStyles,
+) -> Vec<Line<'static>> {
+    let nav_hint = if ascii {
+        "  Up/Down navigate   Space/Enter toggle / select   Esc cancel"
     } else {
-        Line::from(Span::styled("  [ Save ]", key_sty))
+        "  \u{2191}\u{2193} navigate   Space/Enter toggle / select   Esc cancel"
     };
 
+    // Header row: align "current" and "saved default" with data columns
+    // 15 chars prefix (indent + check + gap + key), then CURR_W for current column
+    let header_row = Line::from(vec![
+        Span::raw(format!("{:>15}", "")),
+        Span::styled(
+            format!("{:<width$}", "current", width = SAVE_DEFAULTS_CURR_W),
+            st.hint,
+        ),
+        Span::styled("saved default", st.hint),
+    ]);
+
+    // Legend explaining the three toggle states
+    let legend_row = Line::from(vec![
+        Span::raw("  "),
+        Span::styled(st.check_on, st.key),
+        Span::styled("save   ", st.dim),
+        Span::styled(st.check_off, st.dim),
+        Span::styled("skip   ", st.dim),
+        Span::styled(st.check_clear, st.clr),
+        Span::styled("clear from file", st.hint),
+    ]);
+
+    vec![
+        Line::raw(""),
+        Line::from(Span::styled(nav_hint.to_owned(), st.hint)),
+        legend_row,
+        Line::raw(""),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(config_path.to_owned(), st.dim),
+        ]),
+        Line::raw(""),
+        header_row,
+    ]
+}
+
+/// The save-defaults dialog's rule, save button and trailing blank line.
+fn push_save_defaults_footer(
+    body: &mut Vec<Line<'static>>,
+    save_selected: bool,
+    ascii: bool,
+    theme: &Theme,
+    st: &SaveDefaultsStyles,
+) {
     // Same full-width rule color as the main menu's plain divider, separating
     // the settings rows from the save action instead of a bare blank line.
     let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
@@ -3192,69 +3395,20 @@ pub fn draw_save_defaults_dialog(
     } else {
         "\u{2500}".repeat(68)
     };
-    let action_rule = Line::from(Span::styled(format!("  {}", rule_fill), rule_sty));
-
-    // Header row: align "current" and "saved default" with data columns
-    // 15 chars prefix (indent + check + gap + key), then CURR_W for current column
-    let header_row = Line::from(vec![
-        Span::raw(format!("{:>15}", "")),
-        Span::styled(format!("{:<width$}", "current", width = CURR_W), hdr_sty),
-        Span::styled("saved default", hdr_sty),
-    ]);
-
-    // Legend explaining the three toggle states
-    let legend_row = Line::from(vec![
-        Span::raw("  "),
-        Span::styled(check_on, key_sty),
-        Span::styled("save   ", dim_sty),
-        Span::styled(check_off, dim_sty),
-        Span::styled("skip   ", dim_sty),
-        Span::styled(check_clear, clr_sty),
-        Span::styled("clear from file", hdr_sty),
-    ]);
-
-    let body = vec![
-        Line::raw(""),
-        Line::from(Span::styled(nav_hint.to_owned(), hint_sty)),
-        legend_row,
-        Line::raw(""),
+    body.push(Line::from(Span::styled(
+        format!("  {}", rule_fill),
+        rule_sty,
+    )));
+    body.push(if save_selected {
         Line::from(vec![
+            Span::styled("  [ Save ]  ", st.sel_fg),
             Span::raw("  "),
-            Span::styled(config_path.to_owned(), dim_sty),
-        ]),
-        Line::raw(""),
-        header_row,
-        view_row,
-        theme_row,
-        sort_row,
-        keys_row,
-        window_row,
-        scale_row,
-        span_row,
-        cols_row,
-        action_rule,
-        save_row,
-        Line::raw(""),
-    ];
-
-    let content_h = body.len() as u16;
-    let ideal_h = content_h + 2;
-    let dialog_h = ideal_h.min(area.height);
-    let dialog_w = 72u16.min(area.width.saturating_sub(4));
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
-
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
+        ])
+        .style(st.sel_bg)
+    } else {
+        Line::from(Span::styled("  [ Save ]", st.key))
+    });
+    body.push(Line::raw(""));
 }
 
 const ABOUT_MAX_W: u16 = 76;
@@ -3613,8 +3767,127 @@ fn dialog_section_sep(label: &str, ascii: bool, theme: &Theme) -> Line<'static> 
     ])
 }
 
+/// Per-row indicator symbol of the column dialog, by column id - the same glyph
+/// shown in the column-keys row. Space for identity columns that have no
+/// single-char key symbol.
+const STAT_TOGGLE_SYMBOLS_ASCII: [&str; STAT_TOGGLE_COUNT] = [
+    " ", " ", ":", " ", " ", "~", "r", "j", "v", "w", "s", "0", "1", "p", "5", "9", "%", "t", "u",
+    "d", "o", "|", "i", "q", "J", "L", "e",
+];
+const STAT_TOGGLE_SYMBOLS: [&str; STAT_TOGGLE_COUNT] = [
+    " ", " ", ":", " ", "\u{21bb}", "\u{2248}", "\u{21d5}", "\u{03b4}", "\u{21e3}", "\u{03a9}",
+    "\u{00b1}", "\u{2080}", "\u{2081}", "\u{00bd}", "\u{2085}", "\u{2089}", "%", "\u{03c4}",
+    "\u{2191}", "\u{2193}", "\u{25cb}", "\u{258f}", "\u{2139}", "\u{25c7}", "\u{0394}", "\u{2113}",
+    "\u{2301}",
+];
+
+/// (name, description) of each column dialog row, indexed by column id (not
+/// dialog row - see STAT_TOGGLE_ROW_ORDER for the drawn order).
+const STAT_TOGGLE_LABELS: [(&str, &str); STAT_TOGGLE_COUNT] = [
+    ("mode  ", "probe-type badge  (auto: mixed modes)"),
+    ("name  ", "custom label or hostname"),
+    ("port  ", "port on the mode badge, e.g. tcp:443"),
+    ("addr  ", "resolved IP address"),
+    ("res   ", "DNS re-resolve counter  (\u{21bb}N)"),
+    ("avg   ", "window average RTT"),
+    ("range ", "best\u{2194}worst RTT"),
+    ("jitter", "average jitter"),
+    ("drops ", "drops / probes sent"),
+    ("mtr   ", "mean time to reliability"),
+    ("std   ", "standard deviation of RTT"),
+    ("p01   ", "1st-percentile RTT"),
+    ("p10   ", "10th-percentile RTT"),
+    ("p50   ", "median RTT"),
+    ("p95   ", "95th-percentile RTT"),
+    ("p99   ", "99th-percentile RTT"),
+    ("cv    ", "coefficient of variation"),
+    ("srtt  ", "smoothed RTT  (RFC 6298)"),
+    ("seen  ", "time since last successful reply"),
+    ("lost  ", "time since last drop"),
+    ("recent", "per-probe sparkline on target row"),
+    ("bar   ", "inline range bar on target row"),
+    ("status", "verdict \u{00b7} loss record \u{00b7} coverage"),
+    ("quality", "slow / degraded / jittery / spiky / good"),
+    ("jitpct", "relative jitter: median jitter / median RTT"),
+    ("loss  ", "packet loss %"),
+    ("events", "recent drops / recovery / new IP, or trend"),
+];
+
+/// Whether column `id` is on:
+/// Ids 0-4:  identity columns (effective state from `identity`)
+/// Ids 5-8:  base stats (NOT in hidden_base)
+/// Ids 9-26: extra stats (in extra_stats; EXTRA_STAT_ALL order)
+fn stat_toggle_enabled(
+    id: usize,
+    identity: &[bool; 5],
+    extra_stats: &[ExtraStat],
+    hidden_base: &[BaseStat],
+) -> bool {
+    const BASE: [BaseStat; 4] = [
+        BaseStat::Avg,
+        BaseStat::Range,
+        BaseStat::Jitter,
+        BaseStat::Drops,
+    ];
+    match id {
+        0..=4 => identity[id],
+        5..=8 => !hidden_base.contains(&BASE[id - 5]),
+        _ => extra_stats.contains(&crate::cli::EXTRA_STAT_ALL[id - 9]),
+    }
+}
+
+/// Styles and glyphs of the column dialog.
+struct ColToggleStyles {
+    dim: Style,
+    sel_fg: Style,
+    sel_bg: Style,
+    hint: Style,
+    /// Warning-colored DIM, shared by the narrow, no-data and not-in-view marks.
+    warn: Style,
+    narrow_sym: &'static str,
+    no_data_sym: &'static str,
+    not_in_view_sym: &'static str,
+    // enabled row: green check, bright bold name, normal-weight description
+    check_on: Style,
+    name_on: Style,
+    mark_on: &'static str,
+    sym: Style,
+    warning: Color,
+}
+
+impl ColToggleStyles {
+    fn new(ascii: bool, theme: &Theme) -> Self {
+        ColToggleStyles {
+            dim: Style::default().fg(theme.c(theme.dlg_help_label)),
+            sel_fg: Style::default()
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+            sel_bg: Style::default().bg(theme.dlg_help_title),
+            hint: Style::default()
+                .fg(theme.c(theme.dlg_help_label))
+                .add_modifier(Modifier::DIM),
+            warn: Style::default()
+                .fg(theme.dlg_warning)
+                .add_modifier(Modifier::DIM),
+            narrow_sym: if ascii { "!" } else { "\u{2194}" }, // ↔ — 1 terminal col
+            no_data_sym: if ascii { "?" } else { "\u{00d8}" }, // Ø — 1 terminal col
+            not_in_view_sym: if ascii { "-" } else { "\u{2013}" }, // – — 1 terminal col
+            check_on: Style::default()
+                .fg(theme.rtt_good)
+                .add_modifier(Modifier::BOLD),
+            name_on: Style::default()
+                .fg(theme.dlg_help_key)
+                .add_modifier(Modifier::BOLD),
+            mark_on: if ascii { "x" } else { "\u{2713}" },
+            sym: Style::default()
+                .fg(theme.dlg_help_title)
+                .add_modifier(Modifier::DIM),
+            warning: theme.dlg_warning,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn draw_stat_column_toggle_dialog(
     f: &mut Frame,
     area: Rect,
@@ -3629,214 +3902,23 @@ pub fn draw_stat_column_toggle_dialog(
     ascii: bool,
     theme: &Theme,
 ) {
-    let title = Line::from(Span::styled(
-        " c \u{2014} columns ",
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.dlg_help_title)
-            .add_modifier(Modifier::BOLD),
-    ));
+    let title = dialog_title(" c \u{2014} columns ", theme);
 
     let nav_hint = if ascii {
         "  Up/Down navigate   Space toggle   Esc close"
     } else {
         "  \u{2191}\u{2193} navigate   Space toggle   Esc close"
     };
-
-    let dim_style = Style::default().fg(theme.c(theme.dlg_help_label));
-    let sel_fg = Style::default()
-        .fg(Color::Black)
-        .add_modifier(Modifier::BOLD);
-    let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint_style = Style::default()
-        .fg(theme.c(theme.dlg_help_label))
-        .add_modifier(Modifier::DIM);
-    let narrow_style = Style::default()
-        .fg(theme.dlg_warning)
-        .add_modifier(Modifier::DIM);
-    let narrow_sym = if ascii { "!" } else { "\u{2194}" }; // ↔ — 1 terminal col
-    let no_data_style = Style::default()
-        .fg(theme.dlg_warning)
-        .add_modifier(Modifier::DIM);
-    let no_data_sym = if ascii { "?" } else { "\u{00d8}" }; // Ø — 1 terminal col
-    let not_in_view_style = no_data_style;
-    let not_in_view_sym = if ascii { "-" } else { "\u{2013}" }; // – — 1 terminal col
-
-    // enabled row: green check, bright bold name, normal-weight description
-    let check_on_style = Style::default()
-        .fg(theme.rtt_good)
-        .add_modifier(Modifier::BOLD);
-    let name_on_style = Style::default()
-        .fg(theme.dlg_help_key)
-        .add_modifier(Modifier::BOLD);
-    let desc_on_style = dim_style;
-    // disabled row: everything muted
-    let desc_off_style = hint_style;
-
-    let mark_on = if ascii { "x" } else { "\u{2713}" };
-    let mark_off = " ";
-    let sym_style = Style::default()
-        .fg(theme.dlg_help_title)
-        .add_modifier(Modifier::DIM);
-
-    // Per-row indicator symbol — the same glyph shown in the column-keys row.
-    // Space for identity columns that have no single-char key symbol.
-    let symbols: [&str; STAT_TOGGLE_COUNT] = if ascii {
-        [
-            " ", " ", ":", " ", " ", "~", "r", "j", "v", "w", "s", "0", "1", "p", "5", "9", "%",
-            "t", "u", "d", "o", "|", "i", "q", "J", "L", "e",
-        ]
+    let st = ColToggleStyles::new(ascii, theme);
+    let symbols = if ascii {
+        &STAT_TOGGLE_SYMBOLS_ASCII
     } else {
-        [
-            " ", " ", ":", " ", "\u{21bb}", "\u{2248}", "\u{21d5}", "\u{03b4}", "\u{21e3}",
-            "\u{03a9}", "\u{00b1}", "\u{2080}", "\u{2081}", "\u{00bd}", "\u{2085}", "\u{2089}",
-            "%", "\u{03c4}", "\u{2191}", "\u{2193}", "\u{25cb}", "\u{258f}", "\u{2139}",
-            "\u{25c7}", "\u{0394}", "\u{2113}", "\u{2301}",
-        ]
+        &STAT_TOGGLE_SYMBOLS
     };
-
-    // Named section separator — rule chars use col_key_rule, label uses plain DIM,
-    // matching the column-key row and rule style in the main display.
-    macro_rules! section_sep {
-        ($label:expr) => {
-            dialog_section_sep($label, ascii, theme)
-        };
-    }
-
-    // (name, description, is_enabled), indexed by column id (not dialog row -
-    // see STAT_TOGGLE_ROW_ORDER for the drawn order):
-    // Ids 0-4:  identity columns (enabled = effective state from `identity`)
-    // Ids 5-8:  base stats (enabled = NOT in hidden_base)
-    // Ids 9-26: extra stats (enabled = in extra_stats; EXTRA_STAT_ALL order)
-    let rows: [(&str, &str, bool); STAT_TOGGLE_COUNT] = [
-        (
-            "mode  ",
-            "probe-type badge  (auto: mixed modes)",
-            identity[0],
-        ),
-        ("name  ", "custom label or hostname", identity[1]),
-        (
-            "port  ",
-            "port on the mode badge, e.g. tcp:443",
-            identity[2],
-        ),
-        ("addr  ", "resolved IP address", identity[3]),
-        ("res   ", "DNS re-resolve counter  (\u{21bb}N)", identity[4]),
-        (
-            "avg   ",
-            "window average RTT",
-            !hidden_base.contains(&BaseStat::Avg),
-        ),
-        (
-            "range ",
-            "best\u{2194}worst RTT",
-            !hidden_base.contains(&BaseStat::Range),
-        ),
-        (
-            "jitter",
-            "average jitter",
-            !hidden_base.contains(&BaseStat::Jitter),
-        ),
-        (
-            "drops ",
-            "drops / probes sent",
-            !hidden_base.contains(&BaseStat::Drops),
-        ),
-        (
-            "mtr   ",
-            "mean time to reliability",
-            extra_stats.contains(&ExtraStat::Mtr),
-        ),
-        (
-            "std   ",
-            "standard deviation of RTT",
-            extra_stats.contains(&ExtraStat::Std),
-        ),
-        (
-            "p01   ",
-            "1st-percentile RTT",
-            extra_stats.contains(&ExtraStat::P01),
-        ),
-        (
-            "p10   ",
-            "10th-percentile RTT",
-            extra_stats.contains(&ExtraStat::P10),
-        ),
-        (
-            "p50   ",
-            "median RTT",
-            extra_stats.contains(&ExtraStat::P50),
-        ),
-        (
-            "p95   ",
-            "95th-percentile RTT",
-            extra_stats.contains(&ExtraStat::P95),
-        ),
-        (
-            "p99   ",
-            "99th-percentile RTT",
-            extra_stats.contains(&ExtraStat::P99),
-        ),
-        (
-            "cv    ",
-            "coefficient of variation",
-            extra_stats.contains(&ExtraStat::Cv),
-        ),
-        (
-            "srtt  ",
-            "smoothed RTT  (RFC 6298)",
-            extra_stats.contains(&ExtraStat::Srtt),
-        ),
-        (
-            "seen  ",
-            "time since last successful reply",
-            extra_stats.contains(&ExtraStat::Seen),
-        ),
-        (
-            "lost  ",
-            "time since last drop",
-            extra_stats.contains(&ExtraStat::Lost),
-        ),
-        (
-            "recent",
-            "per-probe sparkline on target row",
-            extra_stats.contains(&ExtraStat::Recent),
-        ),
-        (
-            "bar   ",
-            "inline range bar on target row",
-            extra_stats.contains(&ExtraStat::Bar),
-        ),
-        (
-            "status",
-            "verdict \u{00b7} loss record \u{00b7} coverage",
-            extra_stats.contains(&ExtraStat::Status),
-        ),
-        (
-            "quality",
-            "slow / degraded / jittery / spiky / good",
-            extra_stats.contains(&ExtraStat::Quality),
-        ),
-        (
-            "jitpct",
-            "relative jitter: median jitter / median RTT",
-            extra_stats.contains(&ExtraStat::Jitpct),
-        ),
-        (
-            "loss  ",
-            "packet loss %",
-            extra_stats.contains(&ExtraStat::Loss),
-        ),
-        (
-            "events",
-            "recent drops / recovery / new IP, or trend",
-            extra_stats.contains(&ExtraStat::Events),
-        ),
-    ];
 
     let mut body: Vec<Line> = vec![
         Line::raw(""),
-        Line::from(Span::styled(nav_hint.to_owned(), hint_style)),
+        Line::from(Span::styled(nav_hint.to_owned(), st.hint)),
     ];
     // Headers hidden ('i') means none of these toggles are visible right now -
     // say so up front rather than letting every toggle look broken.
@@ -3851,118 +3933,127 @@ pub fn draw_stat_column_toggle_dialog(
     }
     for (pos, &i) in STAT_TOGGLE_ROW_ORDER.iter().enumerate() {
         if let Some(&(_, label)) = STAT_TOGGLE_SECTIONS.iter().find(|(start, _)| *start == pos) {
-            body.push(section_sep!(label));
+            body.push(dialog_section_sep(label, ascii, theme));
         }
-        let (name, desc, enabled) = &rows[i];
-
-        let is_cursor = pos == cursor;
-        let is_narrow = *enabled && (space_hidden >> i) & 1 == 1;
-        // Row 4 (resolve): no_data fires when auto-show condition isn't met (ip_changes <= 1),
-        // same moment identity[4]=false; || i==4 lets Ø appear on the auto-hidden row.
-        let is_no_data = (no_data >> i) & 1 == 1 && (*enabled || i == 4);
-        let is_not_in_view = (not_in_view >> i) & 1 == 1;
-        let sym = symbols[i];
-        let (row_prefix, pfx_sty_normal) = if is_not_in_view {
-            (not_in_view_sym, not_in_view_style)
-        } else if is_narrow {
-            (narrow_sym, narrow_style)
-        } else if is_no_data {
-            (no_data_sym, no_data_style)
-        } else {
-            (" ", dim_style)
+        let enabled = stat_toggle_enabled(i, identity, extra_stats, hidden_base);
+        let flags = ColToggleFlags {
+            narrow: enabled && (space_hidden >> i) & 1 == 1,
+            // Row 4 (resolve): no_data fires when auto-show condition isn't met (ip_changes <= 1),
+            // same moment identity[4]=false; || i==4 lets Ø appear on the auto-hidden row.
+            no_data: (no_data >> i) & 1 == 1 && (enabled || i == 4),
+            not_in_view: (not_in_view >> i) & 1 == 1,
         };
+        body.push(stat_toggle_row(
+            i,
+            symbols[i],
+            enabled,
+            flags,
+            pos == cursor,
+            &st,
+        ));
+    }
+    push_stat_toggle_legend(&mut body, space_hidden, not_in_view, no_data, &st);
+    body.push(Line::raw(""));
 
-        if is_cursor {
-            let pfx_fg = if is_narrow || is_no_data || is_not_in_view {
-                sel_fg.fg(theme.dlg_warning)
-            } else {
-                sel_fg
-            };
-            body.push(
-                Line::from(vec![
-                    Span::styled(row_prefix.to_owned(), pfx_fg),
-                    Span::styled(" [", sel_fg),
-                    Span::styled(if *enabled { mark_on } else { mark_off }, sel_fg),
-                    Span::styled("] ", sel_fg),
-                    Span::styled(format!("{name:<7}"), sel_fg),
-                    Span::styled(" ", sel_fg),
-                    Span::styled(sym, sel_fg),
-                    Span::styled("  ", sel_fg),
-                    Span::styled((*desc).to_owned(), sel_fg),
-                    Span::raw("  "),
-                ])
-                .style(sel_bg),
-            );
+    render_dialog_box(f, area, body, 62, title, theme);
+}
+
+/// Why an enabled column dialog row may still not be on screen.
+#[derive(Clone, Copy)]
+struct ColToggleFlags {
+    narrow: bool,
+    no_data: bool,
+    not_in_view: bool,
+}
+
+/// One row of the column dialog: status mark, checkbox, name, symbol, description.
+fn stat_toggle_row(
+    id: usize,
+    sym: &'static str,
+    enabled: bool,
+    flags: ColToggleFlags,
+    is_cursor: bool,
+    st: &ColToggleStyles,
+) -> Line<'static> {
+    let (name, desc) = STAT_TOGGLE_LABELS[id];
+    let (row_prefix, pfx_sty_normal) = if flags.not_in_view {
+        (st.not_in_view_sym, st.warn)
+    } else if flags.narrow {
+        (st.narrow_sym, st.warn)
+    } else if flags.no_data {
+        (st.no_data_sym, st.warn)
+    } else {
+        (" ", st.dim)
+    };
+    let mark = if enabled { st.mark_on } else { " " };
+
+    if is_cursor {
+        let sel_fg = st.sel_fg;
+        let pfx_fg = if flags.narrow || flags.no_data || flags.not_in_view {
+            sel_fg.fg(st.warning)
         } else {
-            // Rows this view can't show are muted even when enabled; the mark still
-            // reflects the setting, which carries over to views that do show it.
-            let (mark_sty, nm_sty, dsc_sty) = if *enabled && !is_not_in_view {
-                (check_on_style, name_on_style, desc_on_style)
-            } else {
-                (dim_style, dim_style, desc_off_style)
-            };
-            let mark = if *enabled { mark_on } else { mark_off };
+            sel_fg
+        };
+        return Line::from(vec![
+            Span::styled(row_prefix.to_owned(), pfx_fg),
+            Span::styled(" [", sel_fg),
+            Span::styled(mark, sel_fg),
+            Span::styled("] ", sel_fg),
+            Span::styled(format!("{name:<7}"), sel_fg),
+            Span::styled(" ", sel_fg),
+            Span::styled(sym, sel_fg),
+            Span::styled("  ", sel_fg),
+            Span::styled(desc.to_owned(), sel_fg),
+            Span::raw("  "),
+        ])
+        .style(st.sel_bg);
+    }
+    // Rows this view can't show are muted even when enabled; the mark still
+    // reflects the setting, which carries over to views that do show it.
+    let (mark_sty, nm_sty, dsc_sty) = if enabled && !flags.not_in_view {
+        (st.check_on, st.name_on, st.dim)
+    } else {
+        (st.dim, st.dim, st.hint)
+    };
+    Line::from(vec![
+        Span::styled(row_prefix.to_owned(), pfx_sty_normal),
+        Span::styled(" [", st.dim),
+        Span::styled(mark, mark_sty),
+        Span::styled("] ", st.dim),
+        Span::styled(format!("{name:<7}"), nm_sty),
+        Span::styled(" ", st.dim),
+        Span::styled(sym, st.sym),
+        Span::styled("  ", st.dim),
+        Span::styled(desc.to_owned(), dsc_sty),
+    ])
+}
+
+/// Footnotes explaining the status marks that appear on some row.
+fn push_stat_toggle_legend(
+    body: &mut Vec<Line<'static>>,
+    space_hidden: u32,
+    not_in_view: u32,
+    no_data: u32,
+    st: &ColToggleStyles,
+) {
+    for (mask, sym, text) in [
+        (
+            space_hidden,
+            st.narrow_sym,
+            " = enabled but not shown (terminal too narrow)",
+        ),
+        (not_in_view, st.not_in_view_sym, " = not shown in this view"),
+        (no_data, st.no_data_sym, " = no data to display"),
+    ] {
+        if mask != 0 {
+            body.push(Line::raw(""));
             body.push(Line::from(vec![
-                Span::styled(row_prefix.to_owned(), pfx_sty_normal),
-                Span::styled(" [", dim_style),
-                Span::styled(mark, mark_sty),
-                Span::styled("] ", dim_style),
-                Span::styled(format!("{name:<7}"), nm_sty),
-                Span::styled(" ", dim_style),
-                Span::styled(sym, sym_style),
-                Span::styled("  ", dim_style),
-                Span::styled((*desc).to_owned(), dsc_sty),
+                Span::styled("  ".to_owned(), st.hint),
+                Span::styled(sym.to_owned(), st.warn),
+                Span::styled(text.to_owned(), st.hint),
             ]));
         }
     }
-
-    if space_hidden != 0 {
-        body.push(Line::raw(""));
-        body.push(Line::from(vec![
-            Span::styled("  ".to_owned(), hint_style),
-            Span::styled(narrow_sym.to_owned(), narrow_style),
-            Span::styled(
-                " = enabled but not shown (terminal too narrow)".to_owned(),
-                hint_style,
-            ),
-        ]));
-    }
-    if not_in_view != 0 {
-        body.push(Line::raw(""));
-        body.push(Line::from(vec![
-            Span::styled("  ".to_owned(), hint_style),
-            Span::styled(not_in_view_sym.to_owned(), not_in_view_style),
-            Span::styled(" = not shown in this view".to_owned(), hint_style),
-        ]));
-    }
-    if no_data != 0 {
-        body.push(Line::raw(""));
-        body.push(Line::from(vec![
-            Span::styled("  ".to_owned(), hint_style),
-            Span::styled(no_data_sym.to_owned(), no_data_style),
-            Span::styled(" = no data to display".to_owned(), hint_style),
-        ]));
-    }
-    body.push(Line::raw(""));
-
-    let content_h = body.len() as u16;
-    let ideal_h = content_h + 2;
-    let dialog_h = ideal_h.min(area.height);
-    let dialog_w = 62u16.min(area.width.saturating_sub(4));
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
-
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
 }
 
 /// Draw "v<version> (<git describe>)" on row `y`, centered across `area` (the

@@ -26,16 +26,15 @@
 //! With `--span auto` the trace has one point per probe. A fixed span is drawn
 //! from `graph_history` instead, fitted to the full width.
 
+use super::layout::render_window_label;
 use super::ViewCtx;
-use super::{
-    compute_no_data,
-    layout::{render_dialogs, render_window_label},
-};
+use crate::cli::Args;
 use crate::constants::GRAPH_ANIM_SECS;
 use crate::state::TargetState;
 use crate::types::Sample;
 use ratatui::{
-    layout::{Constraint, Direction, Layout},
+    buffer::Buffer,
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     widgets::Block,
     Frame,
@@ -281,20 +280,14 @@ impl EkgState {
 // ── rendering ─────────────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, ctx: &ViewCtx) {
     let &ViewCtx {
         args,
         mode_labels,
-        col_widths,
         shared_scale,
-        log_fmt,
-        tick,
-        dialog,
         sort_order,
         sort_mode,
         sort_mode_changed,
-        frozen,
         show_headers,
         show_col_keys,
         ..
@@ -303,27 +296,9 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
     let col_keys = super::col_keys_visible("ekg", show_col_keys, show_headers);
     let area = frame.area();
     let n = states.len() as u16;
-    {
-        let (min_w, min_h) = super::min_size(
-            "ekg",
-            states.len(),
-            show_col_keys,
-            show_headers,
-            col_widths,
-            mode_labels,
-            args.column_vis.mode,
-        );
-        if area.width < min_w || area.height < min_h {
-            super::layout::draw_too_small(
-                frame,
-                area.width,
-                area.height,
-                min_w,
-                min_h,
-                &args.theme,
-            );
-            return;
-        }
+    let keys_headers = (show_col_keys, show_headers);
+    if super::layout::too_small_for(frame, "ekg", states.len(), keys_headers, mode_labels, ctx) {
+        return;
     }
 
     let rows_per_target: u16 = if !show_headers { 0 } else { 1 };
@@ -381,8 +356,30 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
         return;
     }
 
-    // Compute a per-frame lerped scale for smooth rescale animation.
-    // Reuses the same graph_anim_start / scale_anim_old/new that start_scale_anim sets.
+    let render_scale = ekg_render_scale(states, shared_scale);
+
+    // ── divide EKG area into N horizontal bands (stacked vertically) ──────────
+    if states.is_empty() {
+        return;
+    }
+    draw_ekg_bands(
+        frame.buffer_mut(),
+        ekg_area,
+        states,
+        sort_order,
+        ekg,
+        args,
+        render_scale,
+    );
+
+    // ── frozen / dialog overlay ───────────────────────────────────────────────
+    super::layout::render_view_dialogs(frame, states, ctx, "ekg", 0);
+}
+
+/// The scale to draw at this frame, easing from the old scale to
+/// `shared_scale` during a rescale. Reuses the same graph_anim_start /
+/// scale_anim_old that start_scale_anim sets.
+fn ekg_render_scale(states: &[TargetState], shared_scale: f64) -> f64 {
     let lerped_scale: f64 = {
         let anim = states
             .iter()
@@ -402,25 +399,31 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
             None => shared_scale,
         }
     };
-    let render_scale = if lerped_scale > 0.0 {
+    if lerped_scale > 0.0 {
         lerped_scale
     } else {
         shared_scale.max(1.0)
-    };
-
-    // ── divide EKG area into N horizontal bands (stacked vertically) ──────────
-    let n_targets = states.len();
-    if n_targets == 0 {
-        return;
     }
+}
 
+/// One band per target, in sort order: separator, trace and (with more than
+/// one target) the target's name.
+fn draw_ekg_bands(
+    buf: &mut Buffer,
+    ekg_area: Rect,
+    states: &[TargetState],
+    sort_order: &[usize],
+    ekg: &mut EkgState,
+    args: &Args,
+    render_scale: f64,
+) {
+    let trace_w = ekg_area.width as usize;
+    let n_targets = states.len();
     let span_samples = args.span.map(|_| args.graph_span_cols());
 
     // Equal-height bands; last band gets any remainder rows.
     let band_h_base = ekg_area.height / n_targets as u16;
     let remainder = ekg_area.height % n_targets as u16;
-
-    let buf = frame.buffer_mut();
 
     // Precompute per-band top offsets.
     let mut band_tops: Vec<u16> = Vec::with_capacity(n_targets);
@@ -474,192 +477,25 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
             span_samples,
             if args.ascii { trace_w } else { trace_w * 2 },
         );
-        let newest = points.last().and_then(|p| p.rtt);
 
         if args.ascii {
-            // ── ASCII: 1 point per terminal column ────────────────────────────
-            let mut prev_y: Option<u16> = None;
-
-            for (x, point) in points.iter().enumerate() {
-                let cx = ekg_area.x + x as u16;
-                let brightness = 0.35 + 0.65 * (x as f64 / trace_w.max(1) as f64);
-
-                match point.rtt {
-                    None => prev_y = None,
-                    Some(rtt_ms) => {
-                        let norm = (rtt_ms / render_scale).clamp(0.0, 1.0);
-                        let raw_y = ((1.0 - norm) * (draw_h as f64 - 1.0)).round() as u16;
-                        let this_y = band_top + raw_y.min(draw_h - 1);
-                        let fg = Color::Rgb(
-                            (tr as f64 * brightness) as u8,
-                            (tg as f64 * brightness) as u8,
-                            (tb as f64 * brightness) as u8,
-                        );
-                        if let Some(py) = prev_y {
-                            let (y_lo, y_hi) = if py <= this_y {
-                                (py, this_y)
-                            } else {
-                                (this_y, py)
-                            };
-                            for y in y_lo..=y_hi {
-                                let cell = &mut buf[(cx, y)];
-                                if y == this_y {
-                                    cell.set_symbol("·");
-                                } else {
-                                    cell.set_symbol("│");
-                                }
-                                cell.set_style(Style::default().fg(fg));
-                            }
-                        } else {
-                            let cell = &mut buf[(cx, this_y)];
-                            cell.set_symbol("·");
-                            cell.set_style(Style::default().fg(fg));
-                        }
-                        prev_y = Some(this_y);
-                    }
-                }
-                // Drawn over the trace, so a drop still shows beside replies.
-                if point.drop {
-                    let cell = &mut buf[(cx, band_top + draw_h / 2)];
-                    cell.set_symbol("×");
-                    cell.set_style(
-                        Style::default()
-                            .fg(Color::Rgb(200, 50, 50))
-                            .add_modifier(Modifier::BOLD),
-                    );
-                }
-            }
-
-            // Bright cursor dot at newest sample.
-            if let Some(rtt_ms) = newest {
-                let norm = (rtt_ms / render_scale).clamp(0.0, 1.0);
-                let raw_y = ((1.0 - norm) * (draw_h as f64 - 1.0)).round() as u16;
-                let this_y = band_top + raw_y.min(draw_h - 1);
-                let cx = ekg_area.x + trace_w.min(ekg_area.width as usize) as u16 - 1;
-                if cx < ekg_area.x + ekg_area.width {
-                    let cell = &mut buf[(cx, this_y)];
-                    cell.set_symbol("●");
-                    cell.set_style(
-                        Style::default()
-                            .fg(Color::Rgb(
-                                (tr as u16 + 100).min(255) as u8,
-                                (tg as u16 + 100).min(255) as u8,
-                                (tb as u16 + 100).min(255) as u8,
-                            ))
-                            .add_modifier(Modifier::BOLD),
-                    );
-                }
-            }
+            draw_trace_ascii(
+                buf,
+                ekg_area,
+                (band_top, draw_h),
+                &points,
+                render_scale,
+                (tr, tg, tb),
+            );
         } else {
-            // ── Braille: 2 points per terminal column, 4 sub-rows per row ───
-            //
-            // Virtual columns: n_vcols = trace_w * 2 (one per braille half-column)
-            // Virtual rows:    n_vrows = draw_h * 4  (one per braille dot row)
-            //
-            // Each terminal cell (cell_x, cell_y) covers virtual columns
-            // [cell_x*2, cell_x*2+1] and virtual rows [cell_y*4 .. cell_y*4+3].
-            // We accumulate braille bits per cell, then render in one pass.
-
-            let n_vcols = trace_w * 2;
-            let n_vrows = draw_h as usize * 4;
-
-            let mut bits: Vec<Vec<u8>> = vec![vec![0u8; draw_h as usize]; trace_w];
-            let mut colors: Vec<Vec<Color>> = vec![vec![Color::Black; draw_h as usize]; trace_w];
-            let mut drops: Vec<(u16, u16)> = Vec::new();
-
-            let mut prev_vy: Option<i32> = None;
-
-            for (v, point) in points.iter().enumerate() {
-                let cell_x = v / 2;
-                let braille_col = v % 2; // 0 = left half-column, 1 = right
-
-                let brightness = 0.35 + 0.65 * (v as f64 / n_vcols.max(1) as f64);
-                let fg = Color::Rgb(
-                    (tr as f64 * brightness) as u8,
-                    (tg as f64 * brightness) as u8,
-                    (tb as f64 * brightness) as u8,
-                );
-
-                if point.drop {
-                    drops.push((cell_x as u16, band_top + draw_h / 2));
-                }
-                match point.rtt {
-                    None => prev_vy = None,
-                    Some(rtt_ms) => {
-                        let norm = (rtt_ms / render_scale).clamp(0.0, 1.0);
-                        let this_vy = ((1.0 - norm) * (n_vrows as f64 - 1.0)).round() as i32;
-                        let this_vy = this_vy.clamp(0, n_vrows as i32 - 1);
-                        let (vy_lo, vy_hi) = match prev_vy {
-                            Some(p) => (p.min(this_vy), p.max(this_vy)),
-                            None => (this_vy, this_vy),
-                        };
-                        let col_bits = if braille_col == 0 { &BL } else { &BR };
-                        for vy in vy_lo..=vy_hi {
-                            let cy = vy as usize / 4;
-                            let sub_row = vy as usize % 4;
-                            if cy < draw_h as usize {
-                                bits[cell_x][cy] |= col_bits[sub_row];
-                                colors[cell_x][cy] = fg;
-                            }
-                        }
-                        prev_vy = Some(this_vy);
-                    }
-                }
-            }
-
-            // Render accumulated braille cells.
-            for cell_x in 0..trace_w {
-                for cell_y in 0..draw_h as usize {
-                    if bits[cell_x][cell_y] == 0 {
-                        continue;
-                    }
-                    let cx = ekg_area.x + cell_x as u16;
-                    let cy = band_top + cell_y as u16;
-                    if cx >= ekg_area.x + ekg_area.width {
-                        continue;
-                    }
-                    let ch = char::from_u32(0x2800 | bits[cell_x][cell_y] as u32).unwrap_or(' ');
-                    let cell = &mut buf[(cx, cy)];
-                    cell.set_symbol(&ch.to_string());
-                    cell.set_style(Style::default().fg(colors[cell_x][cell_y]));
-                }
-            }
-
-            // Drop markers (overwrite braille at that cell).
-            for (cx_off, cy) in drops {
-                let cx = ekg_area.x + cx_off;
-                if cx < ekg_area.x + ekg_area.width && cy < band_top + draw_h {
-                    let cell = &mut buf[(cx, cy)];
-                    cell.set_symbol("×");
-                    cell.set_style(
-                        Style::default()
-                            .fg(Color::Rgb(200, 50, 50))
-                            .add_modifier(Modifier::BOLD),
-                    );
-                }
-            }
-
-            // Bright cursor dot at newest sample's terminal position.
-            if let Some(rtt_ms) = newest {
-                let norm = (rtt_ms / render_scale).clamp(0.0, 1.0);
-                let this_vy = ((1.0 - norm) * (n_vrows as f64 - 1.0)).round() as i32;
-                let cell_y = (this_vy.clamp(0, n_vrows as i32 - 1) as usize / 4) as u16;
-                let cx = ekg_area.x + trace_w as u16 - 1;
-                let cy = band_top + cell_y;
-                if cx < ekg_area.x + ekg_area.width && cy < band_top + draw_h {
-                    let cell = &mut buf[(cx, cy)];
-                    cell.set_symbol("●");
-                    cell.set_style(
-                        Style::default()
-                            .fg(Color::Rgb(
-                                (tr as u16 + 100).min(255) as u8,
-                                (tg as u16 + 100).min(255) as u8,
-                                (tb as u16 + 100).min(255) as u8,
-                            ))
-                            .add_modifier(Modifier::BOLD),
-                    );
-                }
-            }
+            draw_trace_braille(
+                buf,
+                ekg_area,
+                (band_top, draw_h),
+                &points,
+                render_scale,
+                (tr, tg, tb),
+            );
         }
 
         // Target label: dim, top-left of the band - omitted for single-target sessions.
@@ -678,25 +514,214 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
             }
         }
     }
+}
 
-    // ── frozen / dialog overlay ───────────────────────────────────────────────
-    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(
-        frame,
-        area,
-        args,
-        dialog,
-        frozen,
-        sort_mode,
-        states.len(),
-        "ekg",
-        tick,
-        !log_fmt.is_empty(),
-        0,
-        no_data,
-        show_col_keys,
-        show_headers,
-    );
+/// An ASCII trace: one point per column, joined by vertical strokes.
+fn draw_trace_ascii(
+    buf: &mut Buffer,
+    ekg_area: Rect,
+    (band_top, draw_h): (u16, u16),
+    points: &[Point],
+    render_scale: f64,
+    (tr, tg, tb): (u8, u8, u8),
+) {
+    let trace_w = ekg_area.width as usize;
+    let newest = points.last().and_then(|p| p.rtt);
+    // ── ASCII: 1 point per terminal column ────────────────────────────
+    let mut prev_y: Option<u16> = None;
+
+    for (x, point) in points.iter().enumerate() {
+        let cx = ekg_area.x + x as u16;
+        let brightness = 0.35 + 0.65 * (x as f64 / trace_w.max(1) as f64);
+
+        match point.rtt {
+            None => prev_y = None,
+            Some(rtt_ms) => {
+                let norm = (rtt_ms / render_scale).clamp(0.0, 1.0);
+                let raw_y = ((1.0 - norm) * (draw_h as f64 - 1.0)).round() as u16;
+                let this_y = band_top + raw_y.min(draw_h - 1);
+                let fg = Color::Rgb(
+                    (tr as f64 * brightness) as u8,
+                    (tg as f64 * brightness) as u8,
+                    (tb as f64 * brightness) as u8,
+                );
+                if let Some(py) = prev_y {
+                    let (y_lo, y_hi) = if py <= this_y {
+                        (py, this_y)
+                    } else {
+                        (this_y, py)
+                    };
+                    for y in y_lo..=y_hi {
+                        let cell = &mut buf[(cx, y)];
+                        if y == this_y {
+                            cell.set_symbol("·");
+                        } else {
+                            cell.set_symbol("│");
+                        }
+                        cell.set_style(Style::default().fg(fg));
+                    }
+                } else {
+                    let cell = &mut buf[(cx, this_y)];
+                    cell.set_symbol("·");
+                    cell.set_style(Style::default().fg(fg));
+                }
+                prev_y = Some(this_y);
+            }
+        }
+        // Drawn over the trace, so a drop still shows beside replies.
+        if point.drop {
+            let cell = &mut buf[(cx, band_top + draw_h / 2)];
+            cell.set_symbol("×");
+            cell.set_style(
+                Style::default()
+                    .fg(Color::Rgb(200, 50, 50))
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+    }
+
+    // Bright cursor dot at newest sample.
+    if let Some(rtt_ms) = newest {
+        let norm = (rtt_ms / render_scale).clamp(0.0, 1.0);
+        let raw_y = ((1.0 - norm) * (draw_h as f64 - 1.0)).round() as u16;
+        let this_y = band_top + raw_y.min(draw_h - 1);
+        let cx = ekg_area.x + trace_w.min(ekg_area.width as usize) as u16 - 1;
+        if cx < ekg_area.x + ekg_area.width {
+            let cell = &mut buf[(cx, this_y)];
+            cell.set_symbol("●");
+            cell.set_style(
+                Style::default()
+                    .fg(Color::Rgb(
+                        (tr as u16 + 100).min(255) as u8,
+                        (tg as u16 + 100).min(255) as u8,
+                        (tb as u16 + 100).min(255) as u8,
+                    ))
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+    }
+}
+
+/// A braille trace: two points per column, four dot rows per cell.
+fn draw_trace_braille(
+    buf: &mut Buffer,
+    ekg_area: Rect,
+    (band_top, draw_h): (u16, u16),
+    points: &[Point],
+    render_scale: f64,
+    (tr, tg, tb): (u8, u8, u8),
+) {
+    let trace_w = ekg_area.width as usize;
+    let newest = points.last().and_then(|p| p.rtt);
+    // ── Braille: 2 points per terminal column, 4 sub-rows per row ───
+    //
+    // Virtual columns: n_vcols = trace_w * 2 (one per braille half-column)
+    // Virtual rows:    n_vrows = draw_h * 4  (one per braille dot row)
+    //
+    // Each terminal cell (cell_x, cell_y) covers virtual columns
+    // [cell_x*2, cell_x*2+1] and virtual rows [cell_y*4 .. cell_y*4+3].
+    // We accumulate braille bits per cell, then render in one pass.
+
+    let n_vcols = trace_w * 2;
+    let n_vrows = draw_h as usize * 4;
+
+    let mut bits: Vec<Vec<u8>> = vec![vec![0u8; draw_h as usize]; trace_w];
+    let mut colors: Vec<Vec<Color>> = vec![vec![Color::Black; draw_h as usize]; trace_w];
+    let mut drops: Vec<(u16, u16)> = Vec::new();
+
+    let mut prev_vy: Option<i32> = None;
+
+    for (v, point) in points.iter().enumerate() {
+        let cell_x = v / 2;
+        let braille_col = v % 2; // 0 = left half-column, 1 = right
+
+        let brightness = 0.35 + 0.65 * (v as f64 / n_vcols.max(1) as f64);
+        let fg = Color::Rgb(
+            (tr as f64 * brightness) as u8,
+            (tg as f64 * brightness) as u8,
+            (tb as f64 * brightness) as u8,
+        );
+
+        if point.drop {
+            drops.push((cell_x as u16, band_top + draw_h / 2));
+        }
+        match point.rtt {
+            None => prev_vy = None,
+            Some(rtt_ms) => {
+                let norm = (rtt_ms / render_scale).clamp(0.0, 1.0);
+                let this_vy = ((1.0 - norm) * (n_vrows as f64 - 1.0)).round() as i32;
+                let this_vy = this_vy.clamp(0, n_vrows as i32 - 1);
+                let (vy_lo, vy_hi) = match prev_vy {
+                    Some(p) => (p.min(this_vy), p.max(this_vy)),
+                    None => (this_vy, this_vy),
+                };
+                let col_bits = if braille_col == 0 { &BL } else { &BR };
+                for vy in vy_lo..=vy_hi {
+                    let cy = vy as usize / 4;
+                    let sub_row = vy as usize % 4;
+                    if cy < draw_h as usize {
+                        bits[cell_x][cy] |= col_bits[sub_row];
+                        colors[cell_x][cy] = fg;
+                    }
+                }
+                prev_vy = Some(this_vy);
+            }
+        }
+    }
+
+    // Render accumulated braille cells.
+    for cell_x in 0..trace_w {
+        for cell_y in 0..draw_h as usize {
+            if bits[cell_x][cell_y] == 0 {
+                continue;
+            }
+            let cx = ekg_area.x + cell_x as u16;
+            let cy = band_top + cell_y as u16;
+            if cx >= ekg_area.x + ekg_area.width {
+                continue;
+            }
+            let ch = char::from_u32(0x2800 | bits[cell_x][cell_y] as u32).unwrap_or(' ');
+            let cell = &mut buf[(cx, cy)];
+            cell.set_symbol(&ch.to_string());
+            cell.set_style(Style::default().fg(colors[cell_x][cell_y]));
+        }
+    }
+
+    // Drop markers (overwrite braille at that cell).
+    for (cx_off, cy) in drops {
+        let cx = ekg_area.x + cx_off;
+        if cx < ekg_area.x + ekg_area.width && cy < band_top + draw_h {
+            let cell = &mut buf[(cx, cy)];
+            cell.set_symbol("×");
+            cell.set_style(
+                Style::default()
+                    .fg(Color::Rgb(200, 50, 50))
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+    }
+
+    // Bright cursor dot at newest sample's terminal position.
+    if let Some(rtt_ms) = newest {
+        let norm = (rtt_ms / render_scale).clamp(0.0, 1.0);
+        let this_vy = ((1.0 - norm) * (n_vrows as f64 - 1.0)).round() as i32;
+        let cell_y = (this_vy.clamp(0, n_vrows as i32 - 1) as usize / 4) as u16;
+        let cx = ekg_area.x + trace_w as u16 - 1;
+        let cy = band_top + cell_y;
+        if cx < ekg_area.x + ekg_area.width && cy < band_top + draw_h {
+            let cell = &mut buf[(cx, cy)];
+            cell.set_symbol("●");
+            cell.set_style(
+                Style::default()
+                    .fg(Color::Rgb(
+                        (tr as u16 + 100).min(255) as u8,
+                        (tg as u16 + 100).min(255) as u8,
+                        (tb as u16 + 100).min(255) as u8,
+                    ))
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

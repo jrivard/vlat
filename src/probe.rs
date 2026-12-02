@@ -294,7 +294,6 @@ pub struct ProbeTask {
     pub stop_at: Option<time::Instant>,
 }
 
-#[expect(clippy::too_many_lines)]
 pub fn spawn_probe_task(task: ProbeTask) {
     let ProbeTask {
         task_id,
@@ -319,20 +318,19 @@ pub fn spawn_probe_task(task: ProbeTask) {
         max_probes,
         stop_at,
     } = task;
-    let mode_tag: u8 = match mode {
-        PingMode::Icmp => 0,
-        PingMode::Udp => 1,
-        PingMode::Tcp => 2,
-        PingMode::Http => 3,
-        PingMode::Https => 4,
-        PingMode::Dns => 5,
-        PingMode::Tls => 6,
-        PingMode::Ntp => 7,
-        PingMode::Ssh => 8,
-        PingMode::Smtp => 9,
-        PingMode::Smtps => 10,
-        PingMode::Exec => 11,
-        PingMode::Quic => 12,
+    let shared = ProbeShared {
+        task_id,
+        mode_tag: mode_tag(&mode),
+        port,
+        bind_ip,
+        icmp4: icmp4_arc,
+        icmp6: icmp6_arc,
+        hostname,
+        dns_query,
+        tls_config,
+        http_path,
+        exec_cmd,
+        dup_tracker,
     };
 
     tokio::spawn(async move {
@@ -372,139 +370,14 @@ pub fn spawn_probe_task(task: ProbeTask) {
             // Spawn a concurrent sub-task so the ticker is never blocked
             let ip = *ip_shared.lock().unwrap();
             let tx_c = tx.clone();
-            let icmp4_c = icmp4_arc.clone();
-            let icmp6_c = icmp6_arc.clone();
-            let hostname_c = hostname.clone();
-            let dns_query_c = dns_query.clone();
-            let tls_config_c = tls_config.clone();
-            let http_path_c = http_path.clone();
-            let exec_cmd_c = exec_cmd.clone();
-            let dup_tracker_c = dup_tracker.clone();
+            let shared_c = shared.clone();
             let mut cancel_c = cancel.clone();
 
             tokio::spawn(async move {
                 let probe_timeout =
                     Duration::from_secs_f64(timeout.min(crate::constants::MAX_PROBE_TIMEOUT_SECS));
                 // probe_fut returns (outcome, dup_detected, bytes_sent, bytes_received)
-                let probe_fut = async {
-                    match mode_tag {
-                        0 => {
-                            let seq16 = (current_seq & 0xFFFF) as u16;
-                            let ident16 = task_id as u16;
-                            let tracker = dup_tracker_c.as_deref();
-                            match icmp_probe(
-                                ip,
-                                seq16,
-                                ident16,
-                                &icmp4_c,
-                                &icmp6_c,
-                                probe_timeout,
-                                tracker,
-                            )
-                            .await
-                            {
-                                Ok((rtt, dup)) => (Ok(rtt), dup, 0u64, 0u64),
-                                Err(()) => (Err(()), false, 0u64, 0u64),
-                            }
-                        }
-                        1 => {
-                            let addr = SocketAddr::new(ip, port);
-                            let r = tokio::task::spawn_blocking(move || {
-                                udp_probe(addr, probe_timeout, bind_ip)
-                            })
-                            .await
-                            .ok()
-                            .and_then(|r| r.ok());
-                            match r {
-                                Some((rtt, bytes_rx)) => (Ok(rtt), false, 4u64, bytes_rx),
-                                None => (Err(()), false, 0u64, 0u64),
-                            }
-                        }
-                        2 => {
-                            let addr = SocketAddr::new(ip, port);
-                            let r = tokio::task::spawn_blocking(move || {
-                                tcp_probe(addr, probe_timeout, bind_ip)
-                            })
-                            .await
-                            .ok()
-                            .and_then(|r| r.ok())
-                            .ok_or(());
-                            (r, false, 0u64, 0u64)
-                        }
-                        3 => {
-                            let addr = SocketAddr::new(ip, port);
-                            match http_probe(addr, hostname_c, http_path_c, probe_timeout).await {
-                                Ok((rtt, tx, rx)) => (Ok(rtt), false, tx, rx),
-                                Err(()) => (Err(()), false, 0u64, 0u64),
-                            }
-                        }
-                        4 => {
-                            let addr = SocketAddr::new(ip, port);
-                            match https_probe(
-                                addr,
-                                hostname_c,
-                                tls_config_c,
-                                http_path_c,
-                                probe_timeout,
-                            )
-                            .await
-                            {
-                                Ok((rtt, tx, rx)) => (Ok(rtt), false, tx, rx),
-                                Err(()) => (Err(()), false, 0u64, 0u64),
-                            }
-                        }
-                        5 => {
-                            let addr = SocketAddr::new(ip, port);
-                            match dns_probe(addr, dns_query_c, probe_timeout).await {
-                                Ok((rtt, tx, rx)) => (Ok(rtt), false, tx, rx),
-                                Err(()) => (Err(()), false, 0u64, 0u64),
-                            }
-                        }
-                        6 => {
-                            let addr = SocketAddr::new(ip, port);
-                            let r = tls_probe(addr, hostname_c, tls_config_c, probe_timeout).await;
-                            (r, false, 0u64, 0u64)
-                        }
-                        7 => {
-                            let addr = SocketAddr::new(ip, port);
-                            match ntp_probe(addr, probe_timeout).await {
-                                Ok(rtt) => (Ok(rtt), false, 48u64, 48u64),
-                                Err(()) => (Err(()), false, 0u64, 0u64),
-                            }
-                        }
-                        8 => {
-                            let addr = SocketAddr::new(ip, port);
-                            match ssh_probe(addr, probe_timeout).await {
-                                Ok((rtt, bytes_rx)) => (Ok(rtt), false, 0u64, bytes_rx),
-                                Err(()) => (Err(()), false, 0u64, 0u64),
-                            }
-                        }
-                        9 => {
-                            let addr = SocketAddr::new(ip, port);
-                            match smtp_probe(addr, probe_timeout).await {
-                                Ok((rtt, bytes_rx)) => (Ok(rtt), false, 0u64, bytes_rx),
-                                Err(()) => (Err(()), false, 0u64, 0u64),
-                            }
-                        }
-                        10 => {
-                            let addr = SocketAddr::new(ip, port);
-                            match smtps_probe(addr, hostname_c, tls_config_c, probe_timeout).await {
-                                Ok((rtt, bytes_rx)) => (Ok(rtt), false, 0u64, bytes_rx),
-                                Err(()) => (Err(()), false, 0u64, 0u64),
-                            }
-                        }
-                        12 => {
-                            let addr = SocketAddr::new(ip, port);
-                            let r = quic_probe(addr, hostname_c, probe_timeout).await;
-                            (r, false, 0u64, 0u64)
-                        }
-                        _ => {
-                            let r =
-                                exec_probe(exec_cmd_c, ip, hostname_c, port, probe_timeout).await;
-                            (r, false, 0u64, 0u64)
-                        }
-                    }
-                };
+                let probe_fut = probe_once(shared_c, ip, current_seq, probe_timeout);
                 tokio::select! {
                     (outcome, dup, bytes_sent, bytes_received) = probe_fut => {
                         let _ = tx_c.send(ProbeResult { task_id, seq: current_seq, outcome, dup, bytes_sent, bytes_received });
@@ -514,6 +387,194 @@ pub fn spawn_probe_task(task: ProbeTask) {
             });
         }
     });
+}
+
+/// What each probe of one target needs, cloned for every probe so it can
+/// run on its own task.
+#[derive(Clone)]
+struct ProbeShared {
+    task_id: usize,
+    mode_tag: u8,
+    port: u16,
+    bind_ip: Option<std::net::IpAddr>,
+    icmp4: Option<Arc<Client>>,
+    icmp6: Option<Arc<Client>>,
+    hostname: Option<Arc<String>>,
+    dns_query: Arc<String>,
+    tls_config: Arc<TlsConfig>,
+    http_path: Arc<String>,
+    exec_cmd: Arc<String>,
+    dup_tracker: Option<Arc<IcmpDupTracker>>,
+}
+
+/// The small number `probe_once` dispatches on.
+fn mode_tag(mode: &PingMode) -> u8 {
+    match mode {
+        PingMode::Icmp => 0,
+        PingMode::Udp => 1,
+        PingMode::Tcp => 2,
+        PingMode::Http => 3,
+        PingMode::Https => 4,
+        PingMode::Dns => 5,
+        PingMode::Tls => 6,
+        PingMode::Ntp => 7,
+        PingMode::Ssh => 8,
+        PingMode::Smtp => 9,
+        PingMode::Smtps => 10,
+        PingMode::Exec => 11,
+        PingMode::Quic => 12,
+    }
+}
+
+/// One probe of `ip`: (outcome, dup_detected, bytes_sent, bytes_received).
+async fn probe_once(
+    shared: ProbeShared,
+    ip: std::net::IpAddr,
+    current_seq: usize,
+    probe_timeout: Duration,
+) -> (Result<f64, ()>, bool, u64, u64) {
+    let ProbeShared {
+        task_id,
+        mode_tag,
+        port,
+        bind_ip,
+        icmp4: icmp4_c,
+        icmp6: icmp6_c,
+        hostname: hostname_c,
+        dns_query: dns_query_c,
+        tls_config: tls_config_c,
+        http_path: http_path_c,
+        exec_cmd: exec_cmd_c,
+        dup_tracker: dup_tracker_c,
+    } = shared;
+    match mode_tag {
+        0 => {
+            icmp_once(
+                ip,
+                current_seq,
+                task_id,
+                &icmp4_c,
+                &icmp6_c,
+                probe_timeout,
+                dup_tracker_c,
+            )
+            .await
+        }
+        1 => udp_once(SocketAddr::new(ip, port), probe_timeout, bind_ip).await,
+        2 => tcp_once(SocketAddr::new(ip, port), probe_timeout, bind_ip).await,
+        3 => {
+            let addr = SocketAddr::new(ip, port);
+            match http_probe(addr, hostname_c, http_path_c, probe_timeout).await {
+                Ok((rtt, tx, rx)) => (Ok(rtt), false, tx, rx),
+                Err(()) => (Err(()), false, 0u64, 0u64),
+            }
+        }
+        4 => {
+            let addr = SocketAddr::new(ip, port);
+            match https_probe(addr, hostname_c, tls_config_c, http_path_c, probe_timeout).await {
+                Ok((rtt, tx, rx)) => (Ok(rtt), false, tx, rx),
+                Err(()) => (Err(()), false, 0u64, 0u64),
+            }
+        }
+        5 => {
+            let addr = SocketAddr::new(ip, port);
+            match dns_probe(addr, dns_query_c, probe_timeout).await {
+                Ok((rtt, tx, rx)) => (Ok(rtt), false, tx, rx),
+                Err(()) => (Err(()), false, 0u64, 0u64),
+            }
+        }
+        6 => {
+            let addr = SocketAddr::new(ip, port);
+            let r = tls_probe(addr, hostname_c, tls_config_c, probe_timeout).await;
+            (r, false, 0u64, 0u64)
+        }
+        7 => {
+            let addr = SocketAddr::new(ip, port);
+            match ntp_probe(addr, probe_timeout).await {
+                Ok(rtt) => (Ok(rtt), false, 48u64, 48u64),
+                Err(()) => (Err(()), false, 0u64, 0u64),
+            }
+        }
+        8 => {
+            let addr = SocketAddr::new(ip, port);
+            match ssh_probe(addr, probe_timeout).await {
+                Ok((rtt, bytes_rx)) => (Ok(rtt), false, 0u64, bytes_rx),
+                Err(()) => (Err(()), false, 0u64, 0u64),
+            }
+        }
+        9 => {
+            let addr = SocketAddr::new(ip, port);
+            match smtp_probe(addr, probe_timeout).await {
+                Ok((rtt, bytes_rx)) => (Ok(rtt), false, 0u64, bytes_rx),
+                Err(()) => (Err(()), false, 0u64, 0u64),
+            }
+        }
+        10 => {
+            let addr = SocketAddr::new(ip, port);
+            match smtps_probe(addr, hostname_c, tls_config_c, probe_timeout).await {
+                Ok((rtt, bytes_rx)) => (Ok(rtt), false, 0u64, bytes_rx),
+                Err(()) => (Err(()), false, 0u64, 0u64),
+            }
+        }
+        12 => {
+            let addr = SocketAddr::new(ip, port);
+            let r = quic_probe(addr, hostname_c, probe_timeout).await;
+            (r, false, 0u64, 0u64)
+        }
+        _ => {
+            let r = exec_probe(exec_cmd_c, ip, hostname_c, port, probe_timeout).await;
+            (r, false, 0u64, 0u64)
+        }
+    }
+}
+
+/// One ICMP echo, its sequence and identifier cut to 16 bits.
+async fn icmp_once(
+    ip: std::net::IpAddr,
+    current_seq: usize,
+    task_id: usize,
+    icmp4_c: &Option<Arc<Client>>,
+    icmp6_c: &Option<Arc<Client>>,
+    probe_timeout: Duration,
+    dup_tracker_c: Option<Arc<IcmpDupTracker>>,
+) -> (Result<f64, ()>, bool, u64, u64) {
+    let seq16 = (current_seq & 0xFFFF) as u16;
+    let ident16 = task_id as u16;
+    let tracker = dup_tracker_c.as_deref();
+    match icmp_probe(ip, seq16, ident16, icmp4_c, icmp6_c, probe_timeout, tracker).await {
+        Ok((rtt, dup)) => (Ok(rtt), dup, 0u64, 0u64),
+        Err(()) => (Err(()), false, 0u64, 0u64),
+    }
+}
+
+/// One TCP connect, run on a blocking thread.
+async fn tcp_once(
+    addr: SocketAddr,
+    probe_timeout: Duration,
+    bind_ip: Option<std::net::IpAddr>,
+) -> (Result<f64, ()>, bool, u64, u64) {
+    let r = tokio::task::spawn_blocking(move || tcp_probe(addr, probe_timeout, bind_ip))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .ok_or(());
+    (r, false, 0u64, 0u64)
+}
+
+/// One UDP probe, run on a blocking thread.
+async fn udp_once(
+    addr: SocketAddr,
+    probe_timeout: Duration,
+    bind_ip: Option<std::net::IpAddr>,
+) -> (Result<f64, ()>, bool, u64, u64) {
+    let r = tokio::task::spawn_blocking(move || udp_probe(addr, probe_timeout, bind_ip))
+        .await
+        .ok()
+        .and_then(|r| r.ok());
+    match r {
+        Some((rtt, bytes_rx)) => (Ok(rtt), false, 4u64, bytes_rx),
+        None => (Err(()), false, 0u64, 0u64),
+    }
 }
 
 /// Synthetic stand-in for `spawn_probe_task`: no sockets, no DNS - just the

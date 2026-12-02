@@ -274,7 +274,6 @@ fn update_col_cache(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn build_header_line<'a>(
     s: &TargetState,
     args: &Args,
@@ -289,8 +288,6 @@ pub fn build_header_line<'a>(
     sort_arrow: Option<bool>,
     show_trailing_trend: bool,
 ) -> Line<'a> {
-    let mut spans = Vec::new();
-
     let label_style = if s.threshold_flash > 0 && s.threshold_flash % 2 == 1 {
         Style::default()
             .fg(args.theme.hostname_flash_fg)
@@ -306,34 +303,7 @@ pub fn build_header_line<'a>(
             .add_modifier(Modifier::BOLD)
     };
 
-    match sort_arrow {
-        Some(up) => {
-            let sym = if up {
-                if args.ascii {
-                    "^"
-                } else {
-                    "▲"
-                }
-            } else {
-                if args.ascii {
-                    "v"
-                } else {
-                    "▼"
-                }
-            };
-            let color = if up {
-                args.theme.rtt_good
-            } else {
-                args.theme.drop_color
-            };
-            spans.push(Span::styled(
-                sym,
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ));
-        }
-        None => spans.push(Span::raw("  ")),
-    }
-
+    let mut spans = vec![sort_arrow_span(sort_arrow, args, "")];
     // Mode badge - before the hostname, only when targets have mixed modes.
     // Padded to badge_pad_w so all hostnames start in the same column.
     if show_mode_badge {
@@ -346,7 +316,34 @@ pub fn build_header_line<'a>(
             mode_style,
         ));
     }
+    // Room left for an exec command after the arrow, badge, label and separator.
+    let exec_avail = {
+        let used = 1  // sort arrow
+            + if show_mode_badge { badge_pad_w + 3 } else { 0 }
+            + s.label.chars().count()
+            + 2; // separator
+        (max_width as usize).saturating_sub(used)
+    };
+    push_header_identity(&mut spans, s, args, label_style, exec_avail);
+    push_header_indicators(&mut spans, s, args, tick_count, show_trailing_trend);
 
+    // Log indicator (first target only)
+    if !log_fmt.is_empty() {
+        spans.push(log_badge_span(log_fmt, args));
+    }
+
+    Line::from(spans)
+}
+
+/// The target's name and address - or, for exec targets, its command, cut to
+/// `exec_avail` columns.
+fn push_header_identity(
+    spans: &mut Vec<Span<'static>>,
+    s: &TargetState,
+    args: &Args,
+    label_style: Style,
+    exec_avail: usize,
+) {
     let show_addr = args.column_vis.addr != Some(false);
     let name = if args.column_vis.name == Some(false) {
         None
@@ -357,80 +354,57 @@ pub fn build_header_line<'a>(
     } else {
         None
     };
+    let dim = Style::default().add_modifier(Modifier::DIM);
 
     if !s.exec_cmd.is_empty() {
-        let used = 1  // sort arrow
-            + if show_mode_badge { badge_pad_w + 3 } else { 0 }
-            + s.label.chars().count()
-            + 2; // separator
-        let avail = (max_width as usize).saturating_sub(used);
         let ell = if args.ascii { "..." } else { "\u{2026}" };
         let raw_chars: Vec<char> = s.exec_cmd.chars().collect();
-        let displayed = if raw_chars.len() <= avail {
+        let displayed = if raw_chars.len() <= exec_avail {
             s.exec_cmd.clone()
         } else {
             let ell_len = ell.chars().count();
-            let take = avail.saturating_sub(ell_len);
+            let take = exec_avail.saturating_sub(ell_len);
             format!("{}{}", raw_chars[..take].iter().collect::<String>(), ell)
         };
-        if let Some(ref n) = name {
-            spans.push(Span::styled(n.clone(), label_style));
+        if let Some(n) = name {
+            spans.push(Span::styled(n, label_style));
             spans.push(Span::raw("  "));
         }
         if show_addr {
-            spans.push(Span::styled(
-                displayed,
-                Style::default().add_modifier(Modifier::DIM),
-            ));
+            spans.push(Span::styled(displayed, dim));
         }
-    } else {
-        let addr = if s.current_ip.is_none() {
-            if args.ascii {
-                "?.?.?.?".into()
-            } else if args.ipv6 {
-                "?:?:?:?:?:?:?:?".into()
-            } else {
-                "?.?.?.?".into()
-            }
-        } else {
-            s.current_ip
-                .map(|ip| ip.to_string())
-                .unwrap_or_else(|| s.host.clone())
-        };
-        match name {
-            Some(ref n) => {
-                spans.push(Span::styled(n.clone(), label_style));
-                if show_addr {
-                    spans.push(Span::raw("  "));
-                    spans.push(Span::styled(
-                        addr,
-                        Style::default().add_modifier(Modifier::DIM),
-                    ));
-                }
-            }
-            None => {
-                if show_addr {
-                    spans.push(Span::styled(addr, label_style));
-                }
-            }
-        }
+        return;
     }
+    let addr = match s.current_ip {
+        None if args.ipv6 && !args.ascii => "?:?:?:?:?:?:?:?".into(),
+        None => "?.?.?.?".into(),
+        Some(ip) => ip.to_string(),
+    };
+    match name {
+        Some(n) => {
+            spans.push(Span::styled(n, label_style));
+            if show_addr {
+                spans.push(Span::raw("  "));
+                spans.push(Span::styled(addr, dim));
+            }
+        }
+        None if show_addr => spans.push(Span::styled(addr, label_style)),
+        None => {}
+    }
+}
 
+/// Resolving spinner, IP change counter and trailing MTR trend spark.
+fn push_header_indicators(
+    spans: &mut Vec<Span<'static>>,
+    s: &TargetState,
+    args: &Args,
+    tick_count: u64,
+    show_trailing_trend: bool,
+) {
     // Resolving spinner (shown while DNS lookup is in flight)
     if s.resolving {
-        let spinner_frames = if args.ascii {
-            ["|", "/", "-", "\\"]
-        } else {
-            ["\u{25d0}", "\u{25d3}", "\u{25d1}", "\u{25d2}"] // ◐◓◑◒
-        };
-        let frame = spinner_frames[(tick_count as usize / 2) % 4];
         spans.push(Span::raw("  "));
-        spans.push(Span::styled(
-            frame,
-            Style::default()
-                .fg(args.theme.resolving)
-                .add_modifier(Modifier::BOLD),
-        ));
+        spans.push(resolving_span(tick_count, args));
     }
 
     // IP change counter - auto: only shown when > 1 (single re-resolve is unremarkable);
@@ -453,23 +427,6 @@ pub fn build_header_line<'a>(
             spans.push(trend_spark_span(trend, args.ascii, &args.theme));
         }
     }
-
-    // Log indicator (first target only)
-    if !log_fmt.is_empty() {
-        let tag = if args.ascii {
-            format!("  [{}]", log_fmt)
-        } else {
-            format!("  [{} \u{25cf}]", log_fmt)
-        };
-        spans.push(Span::styled(
-            tag,
-            Style::default()
-                .fg(args.theme.log_badge)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-
-    Line::from(spans)
 }
 
 /// Renders the 3-char UP/××/spinner status badge as a vec of spans (always 3 display chars wide).
@@ -740,7 +697,6 @@ pub struct KeysPrefix {
 
 /// Builds a dim column-name header line whose labels align with the live stats row.
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn build_stats_keys_line(
     pfx: &KeysPrefix,
     cw: &ColWidths,
@@ -751,68 +707,22 @@ pub fn build_stats_keys_line(
     ascii: bool,
     theme: &Theme,
 ) -> Line<'static> {
-    let dim = Style::default().add_modifier(Modifier::DIM);
     let _ = theme;
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    // A label wider than its column (e.g. "jitter" over a 5-wide value) would
-    // push every later label right and run the line past the rows. Carry the
-    // overflow as debt and pay it back out of later padding and gaps (always
-    // leaving one space), so labels realign with their columns right after.
-    let debt = std::cell::Cell::new(0usize);
-    let lab = |text: &str, w: usize| -> Span<'static> {
-        let n = text.chars().count();
-        if n >= w {
-            debt.set(debt.get() + n - w);
-            Span::styled(text.to_string(), dim)
-        } else {
-            let take = debt.get().min(w - n);
-            debt.set(debt.get() - take);
-            Span::styled(format!("{text}{}", " ".repeat(w - n - take)), dim)
-        }
-    };
-    let sp = |g: usize| -> Span<'static> {
-        let take = debt.get().min(g.saturating_sub(1));
-        debt.set(debt.get() - take);
-        Span::raw(" ".repeat(g - take))
-    };
-
-    if pfx.lead > 0 {
-        spans.push(Span::raw(" ".repeat(pfx.lead)));
-    }
-    if pfx.probe > 0 {
-        spans.push(lab("mode", pfx.probe));
-    }
-    if pfx.name > 0 {
-        spans.push(lab("name", pfx.name));
-    }
-    if pfx.addr > 0 {
-        spans.push(lab("addr", pfx.addr));
-    }
-    if pfx.trailer > 0 {
-        spans.push(Span::raw(" ".repeat(pfx.trailer)));
-    }
-    if pfx.resolve > 0 {
-        spans.push(lab("res", pfx.resolve));
-    }
-    if pfx.status > 0 {
-        spans.push(lab("up", pfx.status));
-    }
+    let k = KeyLabels::default();
+    let mut spans = keys_prefix_spans(pfx, &k);
 
     let rtt_w = cw.rtt.active_w();
-    let jit_w = cw.jitter.active_w();
-    let rng_w = cw.range_compact;
-
     if show_rtt {
         if let Some(st_w) = cw.events {
-            spans.push(lab(super::events_cell::events_header(ascii), st_w + 1));
+            spans.push(k.lab(super::events_cell::events_header(ascii), st_w + 1));
         }
-        spans.push(lab("rtt", rtt_w));
+        spans.push(k.lab("rtt", rtt_w));
     }
     if pfx.pings_gap > 0 {
-        spans.push(sp(pfx.pings_gap));
+        spans.push(k.sp(pfx.pings_gap));
     }
     if pfx.pings > 0 {
-        spans.push(lab("recent", pfx.pings));
+        spans.push(k.lab("recent", pfx.pings));
     }
     if pfx.inline_range_w > 0 {
         if !pfx.inline_range_spans.is_empty() {
@@ -824,131 +734,115 @@ pub fn build_stats_keys_line(
                     pfx.inline_range_label.as_str(),
                     w = pfx.inline_range_w
                 ),
-                dim,
+                k.dim,
             ));
         }
     }
 
     let hide = |b: &BaseStat| cw.hidden_base_stats.contains(b);
+    let rng_w = cw.range_compact;
+    let mut col = |label: &str, w: usize| {
+        spans.push(k.sp(gap));
+        spans.push(k.lab(label, w));
+    };
     if !hide(&BaseStat::Avg) {
-        spans.push(sp(gap));
-        spans.push(lab("avg", 1 + rtt_w));
+        col("avg", 1 + rtt_w);
     }
     if !hide(&BaseStat::Range) {
-        spans.push(sp(gap));
-        spans.push(lab("range", 1 + rng_w + 1 + rng_w));
+        col("range", 1 + rng_w + 1 + rng_w);
     }
     if !hide(&BaseStat::Jitter) {
-        spans.push(sp(gap));
-        spans.push(lab("jitter", 1 + jit_w));
+        col("jitter", 1 + cw.jitter.active_w());
     }
-
     if show_drp && !hide(&BaseStat::Drops) {
-        spans.push(sp(gap));
-        spans.push(lab("loss", 1 + cw.drp));
+        col("loss", 1 + cw.drp);
     }
     if show_dup {
-        spans.push(sp(gap));
-        spans.push(lab("dup", cw.dup + 6));
+        col("dup", cw.dup + 6);
     }
-
+    // events is labelled ahead of rtt (above).
     for stat in &cw.stat_order {
-        match stat {
-            ExtraStat::Mtr => {
-                if let Some(ref col) = cw.mtr {
-                    spans.push(sp(gap));
-                    spans.push(lab("mtr", 1 + col.active_w()));
-                }
-            }
-            ExtraStat::Std => {
-                if let Some(ref col) = cw.std {
-                    spans.push(sp(gap));
-                    spans.push(lab("std", 1 + col.active_w()));
-                }
-            }
-            ExtraStat::P01 => {
-                if let Some(ref col) = cw.p01 {
-                    spans.push(sp(gap));
-                    spans.push(lab("p01", 1 + col.active_w()));
-                }
-            }
-            ExtraStat::P10 => {
-                if let Some(ref col) = cw.p10 {
-                    spans.push(sp(gap));
-                    spans.push(lab("p10", 1 + col.active_w()));
-                }
-            }
-            ExtraStat::P50 => {
-                if let Some(ref col) = cw.p50 {
-                    spans.push(sp(gap));
-                    spans.push(lab("p50", 1 + col.active_w()));
-                }
-            }
-            ExtraStat::P95 => {
-                if let Some(ref col) = cw.p95 {
-                    spans.push(sp(gap));
-                    spans.push(lab("p95", 1 + col.active_w()));
-                }
-            }
-            ExtraStat::P99 => {
-                if let Some(ref col) = cw.p99 {
-                    spans.push(sp(gap));
-                    spans.push(lab("p99", 1 + col.active_w()));
-                }
-            }
-            ExtraStat::Cv => {
-                if let Some(cv_w) = cw.cv {
-                    spans.push(sp(gap));
-                    spans.push(lab("cv", 1 + cv_w));
-                }
-            }
-            ExtraStat::Srtt => {
-                if let Some(ref col) = cw.srtt {
-                    spans.push(sp(gap));
-                    spans.push(lab("srtt", 1 + col.active_w()));
-                }
-            }
-            ExtraStat::Seen => {
-                if let Some(seen_w) = cw.seen {
-                    spans.push(sp(gap));
-                    spans.push(lab("seen", 1 + seen_w));
-                }
-            }
-            ExtraStat::Lost => {
-                if let Some(lost_w) = cw.lost {
-                    spans.push(sp(gap));
-                    spans.push(lab("lost", 1 + lost_w));
-                }
-            }
-            ExtraStat::Status => {
-                if let Some(status_w) = cw.status {
-                    spans.push(sp(gap));
-                    spans.push(lab("status", 1 + status_w));
-                }
-            }
-            ExtraStat::Quality => {
-                if let Some(q_w) = cw.quality {
-                    spans.push(sp(gap));
-                    spans.push(lab("quality", 1 + q_w));
-                }
-            }
-            ExtraStat::Jitpct => {
-                if let Some(jp_w) = cw.jitpct {
-                    spans.push(sp(gap));
-                    spans.push(lab("jit%", 1 + jp_w));
-                }
-            }
-            ExtraStat::Loss => {
-                if let Some(ls_w) = cw.loss {
-                    spans.push(sp(gap));
-                    spans.push(lab("loss%", 1 + ls_w));
-                }
-            }
-            _ => {}
-        }
+        let w = match extra_col(cw, stat) {
+            _ if *stat == ExtraStat::Events => continue,
+            Some(ExtraCol::Rtt(c)) => c.active_w(),
+            Some(ExtraCol::Num(w) | ExtraCol::Text(w)) => w,
+            None => continue,
+        };
+        col(extra_label(stat).2, 1 + w);
     }
 
     Line::from(spans)
+}
+
+/// Dim column labels that stay aligned with their columns.
+///
+/// A label wider than its column (e.g. "jitter" over a 5-wide value) would
+/// push every later label right and run the line past the rows. Carry the
+/// overflow as debt and pay it back out of later padding and gaps (always
+/// leaving one space), so labels realign with their columns right after.
+struct KeyLabels {
+    debt: std::cell::Cell<usize>,
+    dim: Style,
+}
+
+impl Default for KeyLabels {
+    fn default() -> Self {
+        KeyLabels {
+            debt: std::cell::Cell::new(0),
+            dim: Style::default().add_modifier(Modifier::DIM),
+        }
+    }
+}
+
+impl KeyLabels {
+    /// `text` padded to `w`, less any debt.
+    fn lab(&self, text: &str, w: usize) -> Span<'static> {
+        let debt = &self.debt;
+        let n = text.chars().count();
+        if n >= w {
+            debt.set(debt.get() + n - w);
+            Span::styled(text.to_string(), self.dim)
+        } else {
+            let take = debt.get().min(w - n);
+            debt.set(debt.get() - take);
+            Span::styled(format!("{text}{}", " ".repeat(w - n - take)), self.dim)
+        }
+    }
+
+    /// A gap of `g` spaces, less any debt (keeping at least one).
+    fn sp(&self, g: usize) -> Span<'static> {
+        let debt = &self.debt;
+        let take = debt.get().min(g.saturating_sub(1));
+        debt.set(debt.get() - take);
+        Span::raw(" ".repeat(g - take))
+    }
+}
+
+/// Labels over the identity columns that lead a target row.
+fn keys_prefix_spans(pfx: &KeysPrefix, k: &KeyLabels) -> Vec<Span<'static>> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    if pfx.lead > 0 {
+        spans.push(Span::raw(" ".repeat(pfx.lead)));
+    }
+    if pfx.probe > 0 {
+        spans.push(k.lab("mode", pfx.probe));
+    }
+    if pfx.name > 0 {
+        spans.push(k.lab("name", pfx.name));
+    }
+    if pfx.addr > 0 {
+        spans.push(k.lab("addr", pfx.addr));
+    }
+    if pfx.trailer > 0 {
+        spans.push(Span::raw(" ".repeat(pfx.trailer)));
+    }
+    if pfx.resolve > 0 {
+        spans.push(k.lab("res", pfx.resolve));
+    }
+    if pfx.status > 0 {
+        spans.push(k.lab("up", pfx.status));
+    }
+    spans
 }
 
 /// Render the column-key names line and its separator rule into their respective areas.
@@ -971,7 +865,6 @@ pub fn render_col_key_rule(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn build_stats_line<'a>(
     s: &TargetState,
     ascii: bool,
@@ -997,78 +890,20 @@ pub fn build_stats_line<'a>(
         .find(|s| !s.is_pending())
         .map(|s| s.is_drop())
         .unwrap_or(false);
-    let dim = Style::default().add_modifier(Modifier::DIM);
-    let mid = Style::default().fg(Color::Gray);
-    let bright = Style::default().fg(Color::White);
-    // Symbol/word for a stat label: verbose_labels swaps the single-char glyph for the
-    // full word (with a trailing space, since word labels don't glue to the value the
-    // way glyphs do).
-    let sym = |ascii_c: &'static str, uni_c: &'static str, word: &'static str| -> String {
-        if verbose_labels {
-            format!("{} ", word)
-        } else if ascii {
-            ascii_c.to_string()
-        } else {
-            uni_c.to_string()
-        }
+    let ln = StatsLine {
+        s,
+        cw,
+        theme,
+        ascii,
+        stats_window,
+        verbose_labels,
+        gap,
+        interval_ms,
+        graph_interval_ms,
+        dim: Style::default().add_modifier(Modifier::DIM),
+        mid: Style::default().fg(Color::Gray),
+        bright: Style::default().fg(Color::White),
     };
-
-    // Render a decimal-aligned or compact RTT value into `spans`.
-    // When col.frac_w > 0: int part right-aligned in col.int_w, frac part left-aligned in col.frac_w.
-    // When col.frac_w == 0: whole string right-aligned in col.compact (original behaviour).
-    let push_rtt_val = |spans: &mut Vec<Span<'static>>,
-                        val: f64,
-                        col: &RttColWidth,
-                        int_style: Style,
-                        frac_style: Style| {
-        let sv = fmt_rtt(val);
-        if col.frac_w > 0 {
-            if let Some(dot) = sv.find('.') {
-                spans.push(Span::styled(
-                    format!("{:>w$}", &sv[..dot], w = col.int_w),
-                    int_style,
-                ));
-                spans.push(Span::styled(
-                    format!("{:<w$}", &sv[dot..], w = col.frac_w),
-                    frac_style,
-                ));
-            } else {
-                spans.push(Span::styled(
-                    format!("{:>w$}", sv, w = col.int_w),
-                    int_style,
-                ));
-                spans.push(Span::styled(
-                    format!("{:w$}", "", w = col.frac_w),
-                    frac_style,
-                ));
-            }
-        } else {
-            let full = format!("{:>w$}", sv, w = col.compact);
-            if let Some(dot) = full.find('.') {
-                spans.push(Span::styled(full[..dot].to_string(), int_style));
-                spans.push(Span::styled(full[dot..].to_string(), frac_style));
-            } else {
-                spans.push(Span::styled(full, int_style));
-            }
-        }
-    };
-
-    // Render ∞ or - for a slot that has no numeric value, filling the same column width.
-    let push_mtr_placeholder =
-        |spans: &mut Vec<Span<'static>>, sym: &'static str, sym_style: Style, col: &RttColWidth| {
-            if col.frac_w > 0 {
-                spans.push(Span::styled(
-                    format!("{:>w$}", sym, w = col.int_w),
-                    sym_style,
-                ));
-                spans.push(Span::styled(format!("{:w$}", "", w = col.frac_w), dim));
-            } else {
-                spans.push(Span::styled(
-                    format!("{:>w$}", sym, w = col.compact),
-                    sym_style,
-                ));
-            }
-        };
 
     let mut spans = Vec::new();
     if show_status_badge {
@@ -1087,183 +922,10 @@ pub fn build_stats_line<'a>(
     }
     if is_drop {
         if show_current_rtt {
-            let drop_style = Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::DIM);
-            let col = &cw.rtt;
-            if col.frac_w > 0 {
-                let n_int = 2.min(col.int_w);
-                let n_frac = 3usize.saturating_sub(n_int).min(col.frac_w);
-                spans.push(Span::styled(
-                    format!("{:>w$}", "\u{2014}".repeat(n_int), w = col.int_w),
-                    drop_style,
-                ));
-                spans.push(Span::styled(
-                    format!("{:<w$}", "\u{2014}".repeat(n_frac), w = col.frac_w),
-                    drop_style,
-                ));
-            } else {
-                let n = 3.min(col.compact);
-                spans.push(Span::styled(
-                    format!("{:>w$}", "\u{2014}".repeat(n), w = col.compact),
-                    drop_style,
-                ));
-            }
+            push_dropped_rtt(&mut spans, &cw.rtt);
         }
     } else if s.waiting {
-        let d = "\u{2014}"; // -
-        let hide_b = |b: &BaseStat| cw.hidden_base_stats.contains(b);
-        if show_current_rtt {
-            push_mtr_placeholder(&mut spans, d, dim, &cw.rtt);
-        }
-        let sp = " ".repeat(gap);
-        if !hide_b(&BaseStat::Avg) {
-            spans.push(Span::raw(sp.clone()));
-            spans.push(Span::styled(sym("~", "\u{2248}", "avg"), dim));
-            push_mtr_placeholder(&mut spans, d, dim, &cw.rtt);
-        }
-        if !hide_b(&BaseStat::Range) {
-            spans.push(Span::raw(sp.clone()));
-            spans.push(Span::styled(sym("r", "\u{21D5}", "range"), dim));
-            spans.push(Span::styled(
-                format!("{:>w$}", d, w = cw.range_compact),
-                dim,
-            ));
-            spans.push(Span::styled("-", dim));
-            spans.push(Span::styled(
-                format!("{:>w$}", d, w = cw.range_compact),
-                dim,
-            ));
-        }
-        if !hide_b(&BaseStat::Jitter) {
-            spans.push(Span::raw(sp.clone()));
-            spans.push(Span::styled(sym("j", "\u{03b4}", "jitter"), dim));
-            push_mtr_placeholder(&mut spans, d, dim, &cw.jitter);
-        }
-        // Extra stat placeholders for waiting state - rendered in stat_order
-        for stat in &cw.stat_order {
-            match stat {
-                ExtraStat::Mtr => {
-                    if let Some(ref col) = cw.mtr {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("w", "\u{03a9}", "mtr"), dim));
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-                ExtraStat::Std => {
-                    if let Some(ref col) = cw.std {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("s", "\u{00b1}", "std"), dim));
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-                ExtraStat::P01 => {
-                    if let Some(ref col) = cw.p01 {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("0", "\u{2080}", "p01"), dim));
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-                ExtraStat::P10 => {
-                    if let Some(ref col) = cw.p10 {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("1", "\u{2081}", "p10"), dim));
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-                ExtraStat::P50 => {
-                    if let Some(ref col) = cw.p50 {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("p", "\u{00bd}", "p50"), dim));
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-                ExtraStat::P95 => {
-                    if let Some(ref col) = cw.p95 {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("5", "\u{2085}", "p95"), dim));
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-                ExtraStat::P99 => {
-                    if let Some(ref col) = cw.p99 {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("9", "\u{2089}", "p99"), dim));
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-                ExtraStat::Cv => {
-                    if let Some(cv_w) = cw.cv {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("%", "%", "cv"), dim));
-                        spans.push(Span::styled(format!("{:>w$}", d, w = cv_w), dim));
-                    }
-                }
-                ExtraStat::Srtt => {
-                    if let Some(ref col) = cw.srtt {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("t", "\u{03c4}", "srtt"), dim));
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-                ExtraStat::Seen => {
-                    if let Some(seen_w) = cw.seen {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("u", "\u{2191}", "seen"), dim));
-                        spans.push(Span::styled(format!("{:>w$}", d, w = seen_w), dim));
-                    }
-                }
-                ExtraStat::Lost => {
-                    if let Some(lost_w) = cw.lost {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("d", "\u{2193}", "lost"), dim));
-                        spans.push(Span::styled(format!("{:>w$}", d, w = lost_w), dim));
-                    }
-                }
-                ExtraStat::Status => {
-                    if let Some(status_w) = cw.status {
-                        spans.push(Span::raw(sp.clone()));
-                        if verbose_labels {
-                            spans.push(Span::styled("status ", dim));
-                        }
-                        spans.push(Span::styled(format!("{:<w$}", d, w = status_w + 1), dim));
-                    }
-                }
-                ExtraStat::Quality => {
-                    if let Some(q_w) = cw.quality {
-                        spans.push(Span::raw(sp.clone()));
-                        if verbose_labels {
-                            spans.push(Span::styled("quality ", dim));
-                        }
-                        spans.push(Span::styled(format!("{:<w$}", d, w = q_w + 1), dim));
-                    }
-                }
-                ExtraStat::Jitpct => {
-                    if let Some(jp_w) = cw.jitpct {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("J", "\u{0394}", "jit%"), dim));
-                        spans.push(Span::styled(format!("{:>w$}", d, w = jp_w), dim));
-                    }
-                }
-                ExtraStat::Loss => {
-                    if let Some(ls_w) = cw.loss {
-                        spans.push(Span::raw(sp.clone()));
-                        spans.push(Span::styled(sym("L", "\u{2113}", "loss%"), dim));
-                        spans.push(Span::styled(format!("{:>w$}", d, w = ls_w), dim));
-                    }
-                }
-                ExtraStat::Events => {
-                    if let Some(st_w) = cw.events.filter(|_| verbose_labels) {
-                        spans.push(Span::raw(sp.clone()));
-                        if verbose_labels {
-                            spans.push(Span::styled("events ", dim));
-                        }
-                        spans.push(Span::styled(format!("{:<w$}", d, w = st_w + 1), dim));
-                    }
-                }
-                _ => {}
-            }
-        }
+        ln.push_waiting(&mut spans, show_current_rtt);
         return Line::from(spans);
     } else if show_current_rtt {
         let lat_style = latency_style(s.current_pct, theme);
@@ -1276,388 +938,17 @@ pub fn build_stats_line<'a>(
         );
     }
 
-    let (avg_val, min_val, max_val, jit_val) = if stats_window {
-        (s.win_avg(), s.win_min(), s.win_max(), s.win_jitter_avg())
-    } else {
-        (s.avg_latency(), s.life_min(), s.life_max(), s.avg_jitter())
-    };
-
-    let hide_b = |b: &BaseStat| cw.hidden_base_stats.contains(b);
-
-    if !hide_b(&BaseStat::Avg) {
-        spans.push(Span::raw(" ".repeat(gap)));
-        spans.push(Span::styled(sym("~", "\u{2248}", "avg"), dim));
-        push_rtt_val(&mut spans, avg_val, &cw.rtt, bright, mid);
+    ln.push_base_stats(&mut spans);
+    if show_drp && !ln.hidden(&BaseStat::Drops) {
+        ln.push_drops(&mut spans);
     }
-    if !hide_b(&BaseStat::Range) {
-        let push_range_val = |spans: &mut Vec<Span<'static>>, val: f64| {
-            let sv = fmt_rtt_nodec(val);
-            spans.push(Span::styled(
-                format!("{:>w$}", sv, w = cw.range_compact),
-                bright,
-            ));
-        };
-        spans.push(Span::raw(" ".repeat(gap)));
-        spans.push(Span::styled(sym("r", "\u{21D5}", "range"), dim));
-        push_range_val(&mut spans, min_val);
-        spans.push(Span::styled("-", dim));
-        push_range_val(&mut spans, max_val);
-    }
-    if !hide_b(&BaseStat::Jitter) {
-        spans.push(Span::raw(" ".repeat(gap)));
-        spans.push(Span::styled(sym("j", "\u{03b4}", "jitter"), dim));
-        if jit_val > 0.0 {
-            push_rtt_val(&mut spans, jit_val, &cw.jitter, bright, mid);
-        } else {
-            push_mtr_placeholder(&mut spans, "\u{2014}", dim, &cw.jitter);
-        }
-    }
-
-    if show_drp && !hide_b(&BaseStat::Drops) {
-        let (drop_count, drop_denom) = if stats_window {
-            let total = s.win_drops as usize + s.window.len();
-            (s.win_drops as u64, total as u64)
-        } else {
-            (s.drops as u64, s.total_sent)
-        };
-        let num_style = if s.drop_flash > 0 {
-            Style::default()
-                .fg(Color::White)
-                .bg(theme.drop_color)
-                .add_modifier(Modifier::BOLD)
-        } else if drop_count > 0 && drop_denom > 0 {
-            let rate = drop_count as f64 / drop_denom as f64;
-            Style::default()
-                .fg(theme.drop_num_color(rate))
-                .add_modifier(Modifier::BOLD)
-        } else {
-            dim
-        };
-        spans.push(Span::raw(" ".repeat(gap)));
-        spans.push(Span::styled(sym("v", "\u{21e3}", "loss"), dim));
-        if drop_denom == 0 {
-            spans.push(Span::styled(format!("{:>w$}", "\u{2014}", w = cw.drp), dim));
-        } else {
-            let num_str = fmt_count(drop_count);
-            let denom_str = fmt_count(drop_denom);
-            let pad = cw.drp.saturating_sub(num_str.len() + 1 + denom_str.len());
-            if pad > 0 {
-                spans.push(Span::raw(" ".repeat(pad)));
-            }
-            spans.push(Span::styled(num_str, num_style));
-            spans.push(Span::styled(if ascii { "/" } else { "\u{00b7}" }, dim)); // · (ASCII "." would read as a decimal)
-            spans.push(Span::styled(denom_str, dim));
-        }
-    }
-
     if show_dup {
-        let (dup_count, dup_denom) = if stats_window {
-            let total = s.win_drops as usize + s.window.len();
-            (s.win_dups as u64, total as u64)
-        } else {
-            (s.dups as u64, s.total_sent)
-        };
-        let dup_pct = if dup_denom == 0 {
-            0.0
-        } else {
-            dup_count as f64 / dup_denom as f64 * 100.0
-        };
-        let dup_style = if dup_count > 0 {
-            Style::default()
-                .fg(theme.rtt_warn)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            bright
-        };
-        let dup_pct_str = format!(
-            "{:>4}",
-            if dup_pct < 10.0 {
-                format!("{:.1}%", dup_pct)
-            } else {
-                format!("{:.0}%", dup_pct)
-            }
-        );
-        spans.push(Span::raw(" ".repeat(gap)));
-        spans.push(Span::styled(sym("+", "\u{2295}", "dup"), dim));
-        spans.push(Span::styled(
-            format!("{:>w$}", fmt_count(dup_count), w = cw.dup),
-            dup_style,
-        ));
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(dup_pct_str, dup_style));
+        ln.push_dups(&mut spans);
     }
-
     // Optional extra stat columns - rendered in stat_order
-    let d = "\u{2014}"; // - placeholder for unavailable values
-    let has_drops = if stats_window {
-        s.win_drops > 0
-    } else {
-        s.drops > 0
-    };
     for stat in &cw.stat_order {
-        spans.push(Span::raw(" ".repeat(gap)));
-        match stat {
-            ExtraStat::Mtr => {
-                if let Some(ref col) = cw.mtr {
-                    spans.push(Span::styled(sym("w", "\u{03a9}", "mtr"), dim)); // Ω
-                    let mtr_val = if stats_window {
-                        s.win_mtr()
-                    } else {
-                        s.life_mtr()
-                    };
-                    if let Some(mtr) = mtr_val {
-                        push_rtt_val(&mut spans, mtr, col, bright, mid);
-                    } else {
-                        push_mtr_placeholder(
-                            &mut spans,
-                            if has_drops { "\u{221e}" } else { "~" },
-                            if has_drops { bright } else { dim },
-                            col,
-                        );
-                    }
-                }
-            }
-            ExtraStat::Std => {
-                if let Some(ref col) = cw.std {
-                    spans.push(Span::styled(sym("s", "\u{00b1}", "std"), dim)); // ±
-                    let std_val = if stats_window {
-                        s.win_stddev()
-                    } else {
-                        s.life_stddev()
-                    };
-                    push_rtt_val(&mut spans, std_val, col, bright, mid);
-                }
-            }
-            ExtraStat::P01 => {
-                if let Some(ref col) = cw.p01 {
-                    spans.push(Span::styled(sym("0", "\u{2080}", "p01"), dim)); // ₀
-                    if stats_window && !s.window.is_empty() {
-                        push_rtt_val(&mut spans, s.win_p01(), col, bright, mid);
-                    } else if !stats_window && s.has_life_rtts() {
-                        push_rtt_val(&mut spans, s.life_p01(), col, bright, mid);
-                    } else {
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-            }
-            ExtraStat::P10 => {
-                if let Some(ref col) = cw.p10 {
-                    spans.push(Span::styled(sym("1", "\u{2081}", "p10"), dim)); // ₁
-                    if stats_window && !s.window.is_empty() {
-                        push_rtt_val(&mut spans, s.win_p10(), col, bright, mid);
-                    } else if !stats_window && s.has_life_rtts() {
-                        push_rtt_val(&mut spans, s.life_p10(), col, bright, mid);
-                    } else {
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-            }
-            ExtraStat::P50 => {
-                if let Some(ref col) = cw.p50 {
-                    spans.push(Span::styled(sym("p", "\u{00bd}", "p50"), dim)); // ½
-                    if stats_window && !s.window.is_empty() {
-                        push_rtt_val(&mut spans, s.win_median(), col, bright, mid);
-                    } else if !stats_window && s.has_life_rtts() {
-                        push_rtt_val(&mut spans, s.life_median(), col, bright, mid);
-                    } else {
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-            }
-            ExtraStat::P95 => {
-                if let Some(ref col) = cw.p95 {
-                    spans.push(Span::styled(sym("5", "\u{2085}", "p95"), dim)); // ₅
-                    if stats_window && !s.window.is_empty() {
-                        push_rtt_val(&mut spans, s.win_p95(), col, bright, mid);
-                    } else if !stats_window && s.has_life_rtts() {
-                        push_rtt_val(&mut spans, s.life_p95(), col, bright, mid);
-                    } else {
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-            }
-            ExtraStat::P99 => {
-                if let Some(ref col) = cw.p99 {
-                    spans.push(Span::styled(sym("9", "\u{2089}", "p99"), dim)); // ₉
-                    if stats_window && !s.window.is_empty() {
-                        push_rtt_val(&mut spans, s.win_p99(), col, bright, mid);
-                    } else if !stats_window && s.has_life_rtts() {
-                        push_rtt_val(&mut spans, s.life_p99(), col, bright, mid);
-                    } else {
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-            }
-            ExtraStat::Cv => {
-                if let Some(cv_w) = cw.cv {
-                    spans.push(Span::styled(sym("%", "%", "cv"), dim));
-                    let cv = if stats_window {
-                        s.win_cv()
-                    } else {
-                        s.life_cv()
-                    };
-                    if cv > 0.0 {
-                        spans.push(Span::styled(
-                            format!("{:>w$}", fmt_cv(cv), w = cv_w),
-                            bright,
-                        ));
-                    } else {
-                        spans.push(Span::styled(format!("{:>w$}", d, w = cv_w), dim));
-                    }
-                }
-            }
-            ExtraStat::Srtt => {
-                if let Some(ref col) = cw.srtt {
-                    spans.push(Span::styled(sym("t", "\u{03c4}", "srtt"), dim)); // τ
-                    if s.srtt > 0.0 {
-                        push_rtt_val(&mut spans, s.srtt, col, bright, mid);
-                    } else {
-                        push_mtr_placeholder(&mut spans, d, dim, col);
-                    }
-                }
-            }
-            ExtraStat::Seen | ExtraStat::Lost => {
-                // Time since the last reply (seen, ↑) or drop (lost, ↓). Both read in
-                // the drop colour while the target is down; "~" (never) is dimmed.
-                let (w_opt, at, glyph) = if *stat == ExtraStat::Seen {
-                    (cw.seen, s.last_up, sym("u", "\u{2191}", "seen"))
-                } else {
-                    (cw.lost, s.last_drop_at, sym("d", "\u{2193}", "lost"))
-                };
-                if let Some(w) = w_opt {
-                    let style = if at.is_none() {
-                        dim
-                    } else if s.cur_drop_streak > 0 {
-                        Style::default()
-                            .fg(theme.drop_color)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        bright
-                    };
-                    spans.push(Span::styled(glyph, dim));
-                    spans.push(Span::styled(
-                        format!("{:>w$}", fmt_since(at, Instant::now()), w = w),
-                        style,
-                    ));
-                }
-            }
-            ExtraStat::Status => {
-                if let Some(status_w) = cw.status {
-                    // No compact glyph (self-explanatory text, e.g. "ok · no loss for 30s") -
-                    // only the single-target verbose view gets a word label. Left-aligned,
-                    // unlike the numeric columns, since it's free text.
-                    if verbose_labels {
-                        spans.push(Span::styled("status ", dim));
-                    }
-                    let parts = probe_status_spans(
-                        s,
-                        Instant::now(),
-                        interval_ms,
-                        stats_window,
-                        ascii,
-                        theme,
-                        bright,
-                    );
-                    let text_w: usize = parts.iter().map(|p| p.content.chars().count()).sum();
-                    spans.extend(parts);
-                    // +1: glyph-less columns still take the 1-col glyph slot the header
-                    // and width budget reserve, so later columns line up with their labels.
-                    if text_w < status_w + 1 {
-                        spans.push(Span::raw(" ".repeat(status_w + 1 - text_w)));
-                    }
-                }
-            }
-            ExtraStat::Quality => {
-                if let Some(q_w) = cw.quality {
-                    // Self-explanatory word, so no glyph (like status). Left-aligned free text.
-                    if verbose_labels {
-                        spans.push(Span::styled("quality ", dim));
-                    }
-                    let cell = super::probe_quality_cell(s);
-                    let style = match cell {
-                        QualityCell::NoData => dim,
-                        QualityCell::NoReply => Style::default().fg(theme.drop_color),
-                        QualityCell::Good => Style::default()
-                            .fg(theme.rtt_good)
-                            .add_modifier(Modifier::DIM),
-                        QualityCell::Word(Quality::Slow | Quality::Degraded, _) => {
-                            Style::default().fg(theme.rtt_warn)
-                        }
-                        QualityCell::Word(_, _) => Style::default().fg(theme.ip_change),
-                    };
-                    spans.push(Span::styled(
-                        format!("{:<w$}", cell.text(ascii), w = q_w + 1),
-                        style,
-                    )); // +1: see status
-                }
-            }
-            ExtraStat::Jitpct => {
-                if let Some(jp_w) = cw.jitpct {
-                    // Window or lifetime, like the other numeric columns. Coloured like
-                    // the quality column's "jittery" when it's past that grade's
-                    // thresholds (incl. the ms floor, so a high % on a sub-ms RTT stays
-                    // plain). Checked against the value shown, not the grade: the
-                    // grade judges only the last few minutes (with hysteresis), which
-                    // can differ from the window or lifetime this column covers.
-                    spans.push(Span::styled(sym("J", "\u{0394}", "jit%"), dim)); // Δ
-                    let pct = s.jitter_pct(stats_window);
-                    let hot = s.jitter_over_threshold(stats_window);
-                    let style = if pct.is_none() {
-                        dim
-                    } else if hot {
-                        Style::default().fg(theme.ip_change)
-                    } else {
-                        bright
-                    };
-                    spans.push(Span::styled(
-                        format!("{:>w$}", fmt_jitpct(pct), w = jp_w),
-                        style,
-                    ));
-                }
-            }
-            ExtraStat::Loss => {
-                if let Some(ls_w) = cw.loss {
-                    // Window or lifetime, like the drops column, and coloured the same way.
-                    spans.push(Span::styled(sym("L", "\u{2113}", "loss%"), dim)); // ℓ
-                    let pct = s.loss_pct(stats_window);
-                    let style = match pct {
-                        Some(p) if p > 0.0 => Style::default()
-                            .fg(theme.drop_num_color(p / 100.0))
-                            .add_modifier(Modifier::BOLD),
-                        _ => dim,
-                    };
-                    spans.push(Span::styled(
-                        format!("{:>w$}", fmt_loss_col(pct), w = ls_w),
-                        style,
-                    ));
-                }
-            }
-            ExtraStat::Events if !verbose_labels => {
-                spans.pop();
-            } // drawn ahead of the rtt column instead
-            ExtraStat::Events => {
-                if let Some(st_w) = cw.events {
-                    // No column glyph (like status/quality); left-aligned. Each event
-                    // glyph is its own span so it fades on its own clock.
-                    if verbose_labels {
-                        spans.push(Span::styled("events ", dim));
-                    }
-                    let cell = super::events_cell::events_cell(
-                        s,
-                        Instant::now(),
-                        s.mtr_trend(graph_interval_ms),
-                        ascii,
-                    );
-                    let text_w = cell.parts.len(); // every glyph is one column
-                    spans.extend(cell.spans(theme));
-                    spans.push(Span::raw(" ".repeat((st_w + 1).saturating_sub(text_w))));
-                    // +1: see status
-                }
-            }
-            _ => {
-                spans.pop();
-            } // remove the gap we pushed for unrecognised/pseudo variants
-        }
+        ln.push_gap(&mut spans);
+        ln.push_extra(stat, &mut spans);
     }
 
     // Range bar (suppressed in fullscreen mode - shown separately)
@@ -1670,10 +961,637 @@ pub fn build_stats_line<'a>(
     Line::from(spans)
 }
 
+/// Placeholder for values that aren't available.
+const STAT_NONE: &str = "\u{2014}";
+
+/// Render a decimal-aligned or compact RTT value into `spans`.
+/// When col.frac_w > 0: int part right-aligned in col.int_w, frac part left-aligned in col.frac_w.
+/// When col.frac_w == 0: whole string right-aligned in col.compact (original behaviour).
+fn push_rtt_val(
+    spans: &mut Vec<Span<'static>>,
+    val: f64,
+    col: &RttColWidth,
+    int_style: Style,
+    frac_style: Style,
+) {
+    let sv = fmt_rtt(val);
+    if col.frac_w > 0 {
+        if let Some(dot) = sv.find('.') {
+            spans.push(Span::styled(
+                format!("{:>w$}", &sv[..dot], w = col.int_w),
+                int_style,
+            ));
+            spans.push(Span::styled(
+                format!("{:<w$}", &sv[dot..], w = col.frac_w),
+                frac_style,
+            ));
+        } else {
+            spans.push(Span::styled(
+                format!("{:>w$}", sv, w = col.int_w),
+                int_style,
+            ));
+            spans.push(Span::styled(
+                format!("{:w$}", "", w = col.frac_w),
+                frac_style,
+            ));
+        }
+    } else {
+        let full = format!("{:>w$}", sv, w = col.compact);
+        if let Some(dot) = full.find('.') {
+            spans.push(Span::styled(full[..dot].to_string(), int_style));
+            spans.push(Span::styled(full[dot..].to_string(), frac_style));
+        } else {
+            spans.push(Span::styled(full, int_style));
+        }
+    }
+}
+
+/// Render ∞ or - for a slot that has no numeric value, filling the same column width.
+fn push_rtt_placeholder(
+    spans: &mut Vec<Span<'static>>,
+    sym: &'static str,
+    sym_style: Style,
+    col: &RttColWidth,
+) {
+    if col.frac_w > 0 {
+        spans.push(Span::styled(
+            format!("{:>w$}", sym, w = col.int_w),
+            sym_style,
+        ));
+        spans.push(Span::styled(
+            format!("{:w$}", "", w = col.frac_w),
+            Style::default().add_modifier(Modifier::DIM),
+        ));
+    } else {
+        spans.push(Span::styled(
+            format!("{:>w$}", sym, w = col.compact),
+            sym_style,
+        ));
+    }
+}
+
+/// The current-RTT slot while the latest probe is a drop: dashes filling the column.
+fn push_dropped_rtt(spans: &mut Vec<Span<'static>>, col: &RttColWidth) {
+    let drop_style = Style::default()
+        .fg(Color::DarkGray)
+        .add_modifier(Modifier::DIM);
+    if col.frac_w > 0 {
+        let n_int = 2.min(col.int_w);
+        let n_frac = 3usize.saturating_sub(n_int).min(col.frac_w);
+        spans.push(Span::styled(
+            format!("{:>w$}", "\u{2014}".repeat(n_int), w = col.int_w),
+            drop_style,
+        ));
+        spans.push(Span::styled(
+            format!("{:<w$}", "\u{2014}".repeat(n_frac), w = col.frac_w),
+            drop_style,
+        ));
+    } else {
+        let n = 3.min(col.compact);
+        spans.push(Span::styled(
+            format!("{:>w$}", "\u{2014}".repeat(n), w = col.compact),
+            drop_style,
+        ));
+    }
+}
+
+/// How an extra stat column is laid out.
+enum ExtraCol<'c> {
+    /// An RTT value, decimal-aligned like the base stats.
+    Rtt(&'c RttColWidth),
+    /// A right-aligned number of this width, after a glyph.
+    Num(usize),
+    /// Left-aligned free text of this width, with no glyph.
+    Text(usize),
+}
+
+/// Layout of `stat`'s column, when it is on.
+fn extra_col<'c>(cw: &'c ColWidths, stat: &ExtraStat) -> Option<ExtraCol<'c>> {
+    let rtt = |c: &'c Option<RttColWidth>| c.as_ref().map(ExtraCol::Rtt);
+    match stat {
+        ExtraStat::Mtr => rtt(&cw.mtr),
+        ExtraStat::Std => rtt(&cw.std),
+        ExtraStat::P01 => rtt(&cw.p01),
+        ExtraStat::P10 => rtt(&cw.p10),
+        ExtraStat::P50 => rtt(&cw.p50),
+        ExtraStat::P95 => rtt(&cw.p95),
+        ExtraStat::P99 => rtt(&cw.p99),
+        ExtraStat::Srtt => rtt(&cw.srtt),
+        ExtraStat::Cv => cw.cv.map(ExtraCol::Num),
+        ExtraStat::Seen => cw.seen.map(ExtraCol::Num),
+        ExtraStat::Lost => cw.lost.map(ExtraCol::Num),
+        ExtraStat::Jitpct => cw.jitpct.map(ExtraCol::Num),
+        ExtraStat::Loss => cw.loss.map(ExtraCol::Num),
+        ExtraStat::Status => cw.status.map(ExtraCol::Text),
+        ExtraStat::Quality => cw.quality.map(ExtraCol::Text),
+        ExtraStat::Events => cw.events.map(ExtraCol::Text),
+        _ => None,
+    }
+}
+
+/// (ascii glyph, unicode glyph, verbose word) labelling a stat column. The
+/// free-text columns have no glyph, only a verbose word.
+fn extra_label(stat: &ExtraStat) -> (&'static str, &'static str, &'static str) {
+    match stat {
+        ExtraStat::Mtr => ("w", "\u{03a9}", "mtr"), // Ω
+        ExtraStat::Std => ("s", "\u{00b1}", "std"), // ±
+        ExtraStat::P01 => ("0", "\u{2080}", "p01"), // ₀
+        ExtraStat::P10 => ("1", "\u{2081}", "p10"), // ₁
+        ExtraStat::P50 => ("p", "\u{00bd}", "p50"), // ½
+        ExtraStat::P95 => ("5", "\u{2085}", "p95"), // ₅
+        ExtraStat::P99 => ("9", "\u{2089}", "p99"), // ₉
+        ExtraStat::Cv => ("%", "%", "cv"),
+        ExtraStat::Srtt => ("t", "\u{03c4}", "srtt"), // τ
+        ExtraStat::Seen => ("u", "\u{2191}", "seen"),
+        ExtraStat::Lost => ("d", "\u{2193}", "lost"),
+        ExtraStat::Jitpct => ("J", "\u{0394}", "jit%"), // Δ
+        ExtraStat::Loss => ("L", "\u{2113}", "loss%"),  // ℓ
+        ExtraStat::Status => ("", "", "status"),
+        ExtraStat::Quality => ("", "", "quality"),
+        ExtraStat::Events => ("", "", "events"),
+        _ => ("", "", ""),
+    }
+}
+
+/// A per-target statistic, e.g. `TargetState::win_p95`.
+type StatFn = fn(&TargetState) -> f64;
+
+/// Settings and styles shared by the parts of one stats line.
+struct StatsLine<'a> {
+    s: &'a TargetState,
+    cw: &'a ColWidths,
+    theme: &'a Theme,
+    ascii: bool,
+    stats_window: bool,
+    verbose_labels: bool,
+    gap: usize,
+    interval_ms: u64,
+    graph_interval_ms: u64,
+    dim: Style,
+    mid: Style,
+    bright: Style,
+}
+
+impl StatsLine<'_> {
+    /// Symbol/word for a stat label: verbose_labels swaps the single-char glyph for the
+    /// full word (with a trailing space, since word labels don't glue to the value the
+    /// way glyphs do).
+    fn sym(&self, ascii_c: &'static str, uni_c: &'static str, word: &'static str) -> String {
+        if self.verbose_labels {
+            format!("{} ", word)
+        } else if self.ascii {
+            ascii_c.to_string()
+        } else {
+            uni_c.to_string()
+        }
+    }
+
+    fn push_gap(&self, spans: &mut Vec<Span<'static>>) {
+        spans.push(Span::raw(" ".repeat(self.gap)));
+    }
+
+    /// Gap, then the dim label of a stat column.
+    fn push_label(
+        &self,
+        spans: &mut Vec<Span<'static>>,
+        label: (&'static str, &'static str, &'static str),
+    ) {
+        self.push_gap(spans);
+        spans.push(Span::styled(self.sym(label.0, label.1, label.2), self.dim));
+    }
+
+    fn hidden(&self, b: &BaseStat) -> bool {
+        self.cw.hidden_base_stats.contains(b)
+    }
+
+    /// Placeholders for every column while the target waits for its first reply.
+    fn push_waiting(&self, spans: &mut Vec<Span<'static>>, show_current_rtt: bool) {
+        let (d, dim, cw) = (STAT_NONE, self.dim, self.cw);
+        if show_current_rtt {
+            push_rtt_placeholder(spans, d, dim, &cw.rtt);
+        }
+        if !self.hidden(&BaseStat::Avg) {
+            self.push_label(spans, ("~", "\u{2248}", "avg"));
+            push_rtt_placeholder(spans, d, dim, &cw.rtt);
+        }
+        if !self.hidden(&BaseStat::Range) {
+            self.push_label(spans, ("r", "\u{21D5}", "range"));
+            spans.push(Span::styled(
+                format!("{:>w$}", d, w = cw.range_compact),
+                dim,
+            ));
+            spans.push(Span::styled("-", dim));
+            spans.push(Span::styled(
+                format!("{:>w$}", d, w = cw.range_compact),
+                dim,
+            ));
+        }
+        if !self.hidden(&BaseStat::Jitter) {
+            self.push_label(spans, ("j", "\u{03b4}", "jitter"));
+            push_rtt_placeholder(spans, d, dim, &cw.jitter);
+        }
+        // Extra stat placeholders for waiting state - rendered in stat_order
+        for stat in &cw.stat_order {
+            let label = extra_label(stat);
+            match extra_col(cw, stat) {
+                None => {}
+                Some(ExtraCol::Text(_)) if *stat == ExtraStat::Events && !self.verbose_labels => {}
+                Some(ExtraCol::Text(w)) => {
+                    self.push_gap(spans);
+                    if self.verbose_labels {
+                        spans.push(Span::styled(format!("{} ", label.2), dim));
+                    }
+                    spans.push(Span::styled(format!("{:<w$}", d, w = w + 1), dim));
+                }
+                Some(ExtraCol::Rtt(col)) => {
+                    self.push_label(spans, label);
+                    push_rtt_placeholder(spans, d, dim, col);
+                }
+                Some(ExtraCol::Num(w)) => {
+                    self.push_label(spans, label);
+                    spans.push(Span::styled(format!("{:>w$}", d, w = w), dim));
+                }
+            }
+        }
+    }
+
+    /// avg, range and jitter, unless hidden.
+    fn push_base_stats(&self, spans: &mut Vec<Span<'static>>) {
+        let (s, cw, dim, mid, bright) = (self.s, self.cw, self.dim, self.mid, self.bright);
+        let (avg_val, min_val, max_val, jit_val) = if self.stats_window {
+            (s.win_avg(), s.win_min(), s.win_max(), s.win_jitter_avg())
+        } else {
+            (s.avg_latency(), s.life_min(), s.life_max(), s.avg_jitter())
+        };
+        if !self.hidden(&BaseStat::Avg) {
+            self.push_label(spans, ("~", "\u{2248}", "avg"));
+            push_rtt_val(spans, avg_val, &cw.rtt, bright, mid);
+        }
+        if !self.hidden(&BaseStat::Range) {
+            let range_val = |val: f64| {
+                Span::styled(
+                    format!("{:>w$}", fmt_rtt_nodec(val), w = cw.range_compact),
+                    bright,
+                )
+            };
+            self.push_label(spans, ("r", "\u{21D5}", "range"));
+            spans.push(range_val(min_val));
+            spans.push(Span::styled("-", dim));
+            spans.push(range_val(max_val));
+        }
+        if !self.hidden(&BaseStat::Jitter) {
+            self.push_label(spans, ("j", "\u{03b4}", "jitter"));
+            if jit_val > 0.0 {
+                push_rtt_val(spans, jit_val, &cw.jitter, bright, mid);
+            } else {
+                push_rtt_placeholder(spans, STAT_NONE, dim, &cw.jitter);
+            }
+        }
+    }
+
+    /// Drop count over probes sent, coloured by loss rate (flashing on a new drop).
+    fn push_drops(&self, spans: &mut Vec<Span<'static>>) {
+        let (s, dim) = (self.s, self.dim);
+        let (drop_count, drop_denom) = if self.stats_window {
+            let total = s.win_drops as usize + s.window.len();
+            (s.win_drops as u64, total as u64)
+        } else {
+            (s.drops as u64, s.total_sent)
+        };
+        let num_style = if s.drop_flash > 0 {
+            Style::default()
+                .fg(Color::White)
+                .bg(self.theme.drop_color)
+                .add_modifier(Modifier::BOLD)
+        } else if drop_count > 0 && drop_denom > 0 {
+            let rate = drop_count as f64 / drop_denom as f64;
+            Style::default()
+                .fg(self.theme.drop_num_color(rate))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            dim
+        };
+        self.push_label(spans, ("v", "\u{21e3}", "loss"));
+        if drop_denom == 0 {
+            spans.push(Span::styled(
+                format!("{:>w$}", "\u{2014}", w = self.cw.drp),
+                dim,
+            ));
+        } else {
+            let num_str = fmt_count(drop_count);
+            let denom_str = fmt_count(drop_denom);
+            let pad = self
+                .cw
+                .drp
+                .saturating_sub(num_str.len() + 1 + denom_str.len());
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
+            spans.push(Span::styled(num_str, num_style));
+            spans.push(Span::styled(if self.ascii { "/" } else { "\u{00b7}" }, dim)); // · (ASCII "." would read as a decimal)
+            spans.push(Span::styled(denom_str, dim));
+        }
+    }
+
+    /// Duplicate count and percentage.
+    fn push_dups(&self, spans: &mut Vec<Span<'static>>) {
+        let s = self.s;
+        let (dup_count, dup_denom) = if self.stats_window {
+            let total = s.win_drops as usize + s.window.len();
+            (s.win_dups as u64, total as u64)
+        } else {
+            (s.dups as u64, s.total_sent)
+        };
+        let dup_pct = if dup_denom == 0 {
+            0.0
+        } else {
+            dup_count as f64 / dup_denom as f64 * 100.0
+        };
+        let dup_style = if dup_count > 0 {
+            Style::default()
+                .fg(self.theme.rtt_warn)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            self.bright
+        };
+        let dup_pct_str = format!(
+            "{:>4}",
+            if dup_pct < 10.0 {
+                format!("{:.1}%", dup_pct)
+            } else {
+                format!("{:.0}%", dup_pct)
+            }
+        );
+        self.push_label(spans, ("+", "\u{2295}", "dup"));
+        spans.push(Span::styled(
+            format!("{:>w$}", fmt_count(dup_count), w = self.cw.dup),
+            dup_style,
+        ));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(dup_pct_str, dup_style));
+    }
+
+    /// One extra stat column. The caller has already pushed the gap before it;
+    /// columns drawn elsewhere (or not at all) take it back.
+    fn push_extra(&self, stat: &ExtraStat, spans: &mut Vec<Span<'static>>) {
+        let (s, cw, dim, mid, bright) = (self.s, self.cw, self.dim, self.mid, self.bright);
+        let sym = |stat: &ExtraStat| {
+            let (a, u, w) = extra_label(stat);
+            Span::styled(self.sym(a, u, w), dim)
+        };
+        match stat {
+            ExtraStat::Mtr => {
+                if let Some(ref col) = cw.mtr {
+                    spans.push(sym(stat));
+                    let mtr_val = if self.stats_window {
+                        s.win_mtr()
+                    } else {
+                        s.life_mtr()
+                    };
+                    let has_drops = if self.stats_window {
+                        s.win_drops > 0
+                    } else {
+                        s.drops > 0
+                    };
+                    if let Some(mtr) = mtr_val {
+                        push_rtt_val(spans, mtr, col, bright, mid);
+                    } else {
+                        push_rtt_placeholder(
+                            spans,
+                            if has_drops { "\u{221e}" } else { "~" },
+                            if has_drops { bright } else { dim },
+                            col,
+                        );
+                    }
+                }
+            }
+            ExtraStat::Std => {
+                if let Some(ref col) = cw.std {
+                    spans.push(sym(stat));
+                    let std_val = if self.stats_window {
+                        s.win_stddev()
+                    } else {
+                        s.life_stddev()
+                    };
+                    push_rtt_val(spans, std_val, col, bright, mid);
+                }
+            }
+            ExtraStat::P01 | ExtraStat::P10 | ExtraStat::P50 | ExtraStat::P95 | ExtraStat::P99 => {
+                if let Some(ExtraCol::Rtt(col)) = extra_col(cw, stat) {
+                    spans.push(sym(stat));
+                    match self.percentile(stat) {
+                        Some(v) => push_rtt_val(spans, v, col, bright, mid),
+                        None => push_rtt_placeholder(spans, STAT_NONE, dim, col),
+                    }
+                }
+            }
+            ExtraStat::Cv => {
+                if let Some(cv_w) = cw.cv {
+                    spans.push(sym(stat));
+                    let cv = if self.stats_window {
+                        s.win_cv()
+                    } else {
+                        s.life_cv()
+                    };
+                    if cv > 0.0 {
+                        spans.push(Span::styled(
+                            format!("{:>w$}", fmt_cv(cv), w = cv_w),
+                            bright,
+                        ));
+                    } else {
+                        spans.push(Span::styled(format!("{:>w$}", STAT_NONE, w = cv_w), dim));
+                    }
+                }
+            }
+            ExtraStat::Srtt => {
+                if let Some(ref col) = cw.srtt {
+                    spans.push(sym(stat));
+                    if s.srtt > 0.0 {
+                        push_rtt_val(spans, s.srtt, col, bright, mid);
+                    } else {
+                        push_rtt_placeholder(spans, STAT_NONE, dim, col);
+                    }
+                }
+            }
+            ExtraStat::Seen | ExtraStat::Lost => self.push_since(stat, spans),
+            ExtraStat::Status => self.push_status(spans),
+            ExtraStat::Quality => self.push_quality(spans),
+            ExtraStat::Jitpct => self.push_jitpct(spans),
+            ExtraStat::Loss => self.push_loss_pct(spans),
+            ExtraStat::Events if !self.verbose_labels => {
+                spans.pop();
+            } // drawn ahead of the rtt column instead
+            ExtraStat::Events => self.push_events(spans),
+            _ => {
+                spans.pop();
+            } // remove the gap we pushed for unrecognised/pseudo variants
+        }
+    }
+
+    /// A percentile column's value over the window or lifetime, if there is data.
+    fn percentile(&self, stat: &ExtraStat) -> Option<f64> {
+        let s = self.s;
+        let (win, life): (StatFn, StatFn) = match stat {
+            ExtraStat::P01 => (TargetState::win_p01, TargetState::life_p01),
+            ExtraStat::P10 => (TargetState::win_p10, TargetState::life_p10),
+            ExtraStat::P50 => (TargetState::win_median, TargetState::life_median),
+            ExtraStat::P95 => (TargetState::win_p95, TargetState::life_p95),
+            ExtraStat::P99 => (TargetState::win_p99, TargetState::life_p99),
+            _ => return None,
+        };
+        if self.stats_window && !s.window.is_empty() {
+            Some(win(s))
+        } else if !self.stats_window && s.has_life_rtts() {
+            Some(life(s))
+        } else {
+            None
+        }
+    }
+
+    /// Time since the last reply (seen, ↑) or drop (lost, ↓). Both read in
+    /// the drop colour while the target is down; "~" (never) is dimmed.
+    fn push_since(&self, stat: &ExtraStat, spans: &mut Vec<Span<'static>>) {
+        let s = self.s;
+        let (w_opt, at) = if *stat == ExtraStat::Seen {
+            (self.cw.seen, s.last_up)
+        } else {
+            (self.cw.lost, s.last_drop_at)
+        };
+        let Some(w) = w_opt else { return };
+        let style = if at.is_none() {
+            self.dim
+        } else if s.cur_drop_streak > 0 {
+            Style::default()
+                .fg(self.theme.drop_color)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            self.bright
+        };
+        let (a, u, word) = extra_label(stat);
+        spans.push(Span::styled(self.sym(a, u, word), self.dim));
+        spans.push(Span::styled(
+            format!("{:>w$}", fmt_since(at, Instant::now()), w = w),
+            style,
+        ));
+    }
+
+    fn push_status(&self, spans: &mut Vec<Span<'static>>) {
+        let Some(status_w) = self.cw.status else {
+            return;
+        };
+        // No compact glyph (self-explanatory text, e.g. "ok · no loss for 30s") -
+        // only the single-target verbose view gets a word label. Left-aligned,
+        // unlike the numeric columns, since it's free text.
+        if self.verbose_labels {
+            spans.push(Span::styled("status ", self.dim));
+        }
+        let parts = probe_status_spans(
+            self.s,
+            Instant::now(),
+            self.interval_ms,
+            self.stats_window,
+            self.ascii,
+            self.theme,
+            self.bright,
+        );
+        let text_w: usize = parts.iter().map(|p| p.content.chars().count()).sum();
+        spans.extend(parts);
+        // +1: glyph-less columns still take the 1-col glyph slot the header
+        // and width budget reserve, so later columns line up with their labels.
+        if text_w < status_w + 1 {
+            spans.push(Span::raw(" ".repeat(status_w + 1 - text_w)));
+        }
+    }
+
+    fn push_quality(&self, spans: &mut Vec<Span<'static>>) {
+        let Some(q_w) = self.cw.quality else { return };
+        let theme = self.theme;
+        // Self-explanatory word, so no glyph (like status). Left-aligned free text.
+        if self.verbose_labels {
+            spans.push(Span::styled("quality ", self.dim));
+        }
+        let cell = super::probe_quality_cell(self.s);
+        let style = match cell {
+            QualityCell::NoData => self.dim,
+            QualityCell::NoReply => Style::default().fg(theme.drop_color),
+            QualityCell::Good => Style::default()
+                .fg(theme.rtt_good)
+                .add_modifier(Modifier::DIM),
+            QualityCell::Word(Quality::Slow | Quality::Degraded, _) => {
+                Style::default().fg(theme.rtt_warn)
+            }
+            QualityCell::Word(_, _) => Style::default().fg(theme.ip_change),
+        };
+        spans.push(Span::styled(
+            format!("{:<w$}", cell.text(self.ascii), w = q_w + 1),
+            style,
+        )); // +1: see status
+    }
+
+    fn push_jitpct(&self, spans: &mut Vec<Span<'static>>) {
+        let Some(jp_w) = self.cw.jitpct else { return };
+        // Window or lifetime, like the other numeric columns. Coloured like
+        // the quality column's "jittery" when it's past that grade's
+        // thresholds (incl. the ms floor, so a high % on a sub-ms RTT stays
+        // plain). Checked against the value shown, not the grade: the
+        // grade judges only the last few minutes (with hysteresis), which
+        // can differ from the window or lifetime this column covers.
+        spans.push(Span::styled(self.sym("J", "\u{0394}", "jit%"), self.dim)); // Δ
+        let pct = self.s.jitter_pct(self.stats_window);
+        let hot = self.s.jitter_over_threshold(self.stats_window);
+        let style = if pct.is_none() {
+            self.dim
+        } else if hot {
+            Style::default().fg(self.theme.ip_change)
+        } else {
+            self.bright
+        };
+        spans.push(Span::styled(
+            format!("{:>w$}", fmt_jitpct(pct), w = jp_w),
+            style,
+        ));
+    }
+
+    fn push_loss_pct(&self, spans: &mut Vec<Span<'static>>) {
+        let Some(ls_w) = self.cw.loss else { return };
+        // Window or lifetime, like the drops column, and coloured the same way.
+        spans.push(Span::styled(self.sym("L", "\u{2113}", "loss%"), self.dim)); // ℓ
+        let pct = self.s.loss_pct(self.stats_window);
+        let style = match pct {
+            Some(p) if p > 0.0 => Style::default()
+                .fg(self.theme.drop_num_color(p / 100.0))
+                .add_modifier(Modifier::BOLD),
+            _ => self.dim,
+        };
+        spans.push(Span::styled(
+            format!("{:>w$}", fmt_loss_col(pct), w = ls_w),
+            style,
+        ));
+    }
+
+    fn push_events(&self, spans: &mut Vec<Span<'static>>) {
+        let Some(st_w) = self.cw.events else { return };
+        // No column glyph (like status/quality); left-aligned. Each event
+        // glyph is its own span so it fades on its own clock.
+        if self.verbose_labels {
+            spans.push(Span::styled("events ", self.dim));
+        }
+        let cell = super::events_cell::events_cell(
+            self.s,
+            Instant::now(),
+            self.s.mtr_trend(self.graph_interval_ms),
+            self.ascii,
+        );
+        let text_w = cell.parts.len(); // every glyph is one column
+        spans.extend(cell.spans(self.theme));
+        spans.push(Span::raw(" ".repeat((st_w + 1).saturating_sub(text_w))));
+        // +1: see status
+    }
+}
+
 /// One-row combined line for multi-target fullscreen (used when width >= 120):
 ///   [label padded]  [stats]  [mode  spinner/changes]
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn build_combined_row_line<'a>(
     s: &TargetState,
     args: &Args,
@@ -1696,8 +1614,6 @@ pub fn build_combined_row_line<'a>(
     gap: usize,
     addr_gap: usize,
 ) -> Line<'a> {
-    let mut spans: Vec<Span<'static>> = Vec::new();
-
     // ── Label (with mode badge prefix when targets have mixed modes) ─────────
     let label_style = if s.threshold_flash > 0 && s.threshold_flash % 2 == 1 {
         Style::default()
@@ -1713,33 +1629,7 @@ pub fn build_combined_row_line<'a>(
         .column_vis
         .mode
         .unwrap_or(global_mode != Some(mode_label));
-    match sort_arrow {
-        Some(up) => {
-            let sym = if up {
-                if args.ascii {
-                    "^ "
-                } else {
-                    "▲ "
-                }
-            } else {
-                if args.ascii {
-                    "v "
-                } else {
-                    "▼ "
-                }
-            };
-            let color = if up {
-                args.theme.rtt_good
-            } else {
-                args.theme.drop_color
-            };
-            spans.push(Span::styled(
-                sym,
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ));
-        }
-        None => spans.push(Span::raw("  ")),
-    }
+    let mut spans: Vec<Span<'static>> = vec![sort_arrow_span(sort_arrow, args, " ")];
     if show_mode {
         let badge_style = Style::default()
             .fg(args.theme.mode_color(mode_label))
@@ -1750,95 +1640,9 @@ pub fn build_combined_row_line<'a>(
             badge_style,
         ));
     }
-    // name: custom label, or hostname for DNS targets, blank for pure IP targets
-    let name = if s.custom_label {
-        s.label.clone()
-    } else if s.host.parse::<std::net::IpAddr>().is_err() {
-        s.host.clone()
-    } else {
-        String::new()
-    };
-    // address: exec command for exec probes; resolved IP otherwise
-    let addr: String = if !s.exec_cmd.is_empty() {
-        let ell = if args.ascii { "..." } else { "\u{2026}" };
-        let w = col_widths.label;
-        let chars: Vec<char> = s.exec_cmd.chars().collect();
-        if chars.len() <= w {
-            s.exec_cmd.clone()
-        } else {
-            let ell_len = ell.chars().count();
-            let take = w.saturating_sub(ell_len);
-            format!("{}{}", chars[..take].iter().collect::<String>(), ell)
-        }
-    } else if s.current_ip.is_none() {
-        if args.ipv6 {
-            "?:?:?:?:?:?:?:?".into()
-        } else {
-            "?.?.?.?".into()
-        }
-    } else {
-        s.current_ip
-            .map(|ip| ip.to_string())
-            .unwrap_or_else(|| s.host.clone())
-    };
-    if col_widths.name_w > 0 {
-        spans.push(Span::styled(
-            format!("{:<w$}", name, w = col_widths.name_w),
-            label_style,
-        ));
-        spans.push(Span::raw("  "));
-    }
-    // label == 0 means the addr column is hidden (via --columns / 'c' dialog)
-    if col_widths.label > 0 {
-        let addr_style = if col_widths.name_w > 0 && !name.is_empty() {
-            Style::default().add_modifier(Modifier::DIM)
-        } else {
-            label_style
-        };
-        spans.push(Span::styled(
-            format!("{:<w$}", addr, w = col_widths.label),
-            addr_style,
-        ));
-    }
-
+    push_combined_identity(&mut spans, s, args, col_widths, label_style);
     if !trailing_indicators {
-        // Resolving spinner slot (addr_gap chars wide) so stats columns stay aligned.
-        if s.resolving {
-            let frames = if args.ascii {
-                ["|", "/", "-", "\\"]
-            } else {
-                ["\u{25d0}", "\u{25d3}", "\u{25d1}", "\u{25d2}"]
-            };
-            let pad = addr_gap.saturating_sub(1);
-            if pad > 0 {
-                spans.push(Span::raw(" ".repeat(pad)));
-            }
-            spans.push(Span::styled(
-                frames[(tick as usize / 2) % 4],
-                Style::default()
-                    .fg(args.theme.resolving)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        } else {
-            spans.push(Span::raw(" ".repeat(addr_gap)));
-        }
-        if ip_changes_slot_w > 0 {
-            // Forced on shows the counter even at 0/1 changes; auto needs 2+.
-            if args.column_vis.resolve.unwrap_or(s.ip_changes > 1) {
-                let arrow = if args.ascii { "~" } else { "\u{21bb}" };
-                let text = format!("{}{}", arrow, s.ip_changes);
-                spans.push(Span::styled(
-                    text.clone(),
-                    Style::default().fg(args.theme.ip_change),
-                ));
-                let pad = ip_changes_slot_w.saturating_sub(text.chars().count());
-                if pad > 0 {
-                    spans.push(Span::raw(" ".repeat(pad)));
-                }
-            } else {
-                spans.push(Span::raw(" ".repeat(ip_changes_slot_w)));
-            }
-        }
+        push_combined_slots(&mut spans, s, args, tick, addr_gap, ip_changes_slot_w);
     }
 
     // ── MTR trend spark ───────────────────────────────────────────────────────
@@ -1885,33 +1689,12 @@ pub fn build_combined_row_line<'a>(
     );
 
     if !log_fmt.is_empty() {
-        let tag = if args.ascii {
-            format!("  [{}]", log_fmt)
-        } else {
-            format!("  [{} \u{25cf}]", log_fmt)
-        };
-        spans.push(Span::styled(
-            tag,
-            Style::default()
-                .fg(args.theme.log_badge)
-                .add_modifier(Modifier::BOLD),
-        ));
+        spans.push(log_badge_span(log_fmt, args));
     }
-
     if trailing_indicators {
         if s.resolving {
-            let frames = if args.ascii {
-                ["|", "/", "-", "\\"]
-            } else {
-                ["\u{25d0}", "\u{25d3}", "\u{25d1}", "\u{25d2}"]
-            };
             spans.push(Span::raw("  "));
-            spans.push(Span::styled(
-                frames[(tick as usize / 2) % 4],
-                Style::default()
-                    .fg(args.theme.resolving)
-                    .add_modifier(Modifier::BOLD),
-            ));
+            spans.push(resolving_span(tick, args));
         }
         if s.ip_changes > 1 {
             let arrow = if args.ascii { "~" } else { "\u{21bb}" };
@@ -1923,6 +1706,154 @@ pub fn build_combined_row_line<'a>(
     }
 
     Line::from(spans)
+}
+
+/// ▲/▼ (then `pad`) when the target just moved up or down in the sort, else
+/// two spaces.
+fn sort_arrow_span(sort_arrow: Option<bool>, args: &Args, pad: &str) -> Span<'static> {
+    let Some(up) = sort_arrow else {
+        return Span::raw("  ");
+    };
+    let sym = match (up, args.ascii) {
+        (true, true) => "^",
+        (true, false) => "▲",
+        (false, true) => "v",
+        (false, false) => "▼",
+    };
+    let color = if up {
+        args.theme.rtt_good
+    } else {
+        args.theme.drop_color
+    };
+    Span::styled(
+        format!("{sym}{pad}"),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    )
+}
+
+/// The spinner frame shown while a DNS lookup is in flight.
+fn resolving_span(tick: u64, args: &Args) -> Span<'static> {
+    let frames = if args.ascii {
+        ["|", "/", "-", "\\"]
+    } else {
+        ["\u{25d0}", "\u{25d3}", "\u{25d1}", "\u{25d2}"] // ◐◓◑◒
+    };
+    Span::styled(
+        frames[(tick as usize / 2) % 4],
+        Style::default()
+            .fg(args.theme.resolving)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+/// "[csv ●]" marking the target being logged.
+fn log_badge_span(log_fmt: &str, args: &Args) -> Span<'static> {
+    let tag = if args.ascii {
+        format!("  [{}]", log_fmt)
+    } else {
+        format!("  [{} \u{25cf}]", log_fmt)
+    };
+    Span::styled(
+        tag,
+        Style::default()
+            .fg(args.theme.log_badge)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+/// The padded name and address columns of a combined row.
+fn push_combined_identity(
+    spans: &mut Vec<Span<'static>>,
+    s: &TargetState,
+    args: &Args,
+    col_widths: &ColWidths,
+    label_style: Style,
+) {
+    // name: custom label, or hostname for DNS targets, blank for pure IP targets
+    let name = if s.custom_label {
+        s.label.clone()
+    } else if s.host.parse::<std::net::IpAddr>().is_err() {
+        s.host.clone()
+    } else {
+        String::new()
+    };
+    // address: exec command for exec probes; resolved IP otherwise
+    let addr: String = if !s.exec_cmd.is_empty() {
+        let ell = if args.ascii { "..." } else { "\u{2026}" };
+        let w = col_widths.label;
+        let chars: Vec<char> = s.exec_cmd.chars().collect();
+        if chars.len() <= w {
+            s.exec_cmd.clone()
+        } else {
+            let ell_len = ell.chars().count();
+            let take = w.saturating_sub(ell_len);
+            format!("{}{}", chars[..take].iter().collect::<String>(), ell)
+        }
+    } else {
+        match s.current_ip {
+            None if args.ipv6 => "?:?:?:?:?:?:?:?".into(),
+            None => "?.?.?.?".into(),
+            Some(ip) => ip.to_string(),
+        }
+    };
+    if col_widths.name_w > 0 {
+        spans.push(Span::styled(
+            format!("{:<w$}", name, w = col_widths.name_w),
+            label_style,
+        ));
+        spans.push(Span::raw("  "));
+    }
+    // label == 0 means the addr column is hidden (via --columns / 'c' dialog)
+    if col_widths.label > 0 {
+        let addr_style = if col_widths.name_w > 0 && !name.is_empty() {
+            Style::default().add_modifier(Modifier::DIM)
+        } else {
+            label_style
+        };
+        spans.push(Span::styled(
+            format!("{:<w$}", addr, w = col_widths.label),
+            addr_style,
+        ));
+    }
+}
+
+/// The fixed-width resolving-spinner and IP-change slots after the address,
+/// so the stats columns stay aligned.
+fn push_combined_slots(
+    spans: &mut Vec<Span<'static>>,
+    s: &TargetState,
+    args: &Args,
+    tick: u64,
+    addr_gap: usize,
+    ip_changes_slot_w: usize,
+) {
+    // Resolving spinner slot (addr_gap chars wide) so stats columns stay aligned.
+    if s.resolving {
+        let pad = addr_gap.saturating_sub(1);
+        if pad > 0 {
+            spans.push(Span::raw(" ".repeat(pad)));
+        }
+        spans.push(resolving_span(tick, args));
+    } else {
+        spans.push(Span::raw(" ".repeat(addr_gap)));
+    }
+    if ip_changes_slot_w > 0 {
+        // Forced on shows the counter even at 0/1 changes; auto needs 2+.
+        if args.column_vis.resolve.unwrap_or(s.ip_changes > 1) {
+            let arrow = if args.ascii { "~" } else { "\u{21bb}" };
+            let text = format!("{}{}", arrow, s.ip_changes);
+            let pad = ip_changes_slot_w.saturating_sub(text.chars().count());
+            spans.push(Span::styled(
+                text,
+                Style::default().fg(args.theme.ip_change),
+            ));
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
+        } else {
+            spans.push(Span::raw(" ".repeat(ip_changes_slot_w)));
+        }
+    }
 }
 
 /// Color a latency value using pct deviation from the recent p95 baseline.
@@ -1937,7 +1868,6 @@ pub fn latency_style(pct: f64, theme: &Theme) -> Style {
     }
 }
 
-#[expect(clippy::too_many_lines)]
 pub fn build_range_bar_spans(
     s: &TargetState,
     ascii: bool,
@@ -1946,8 +1876,6 @@ pub fn build_range_bar_spans(
     bar_width: usize,
     show_col_keys: bool,
 ) -> Vec<Span<'static>> {
-    #[allow(non_snake_case)]
-    let BAR_WIDTH = bar_width;
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bright = Style::default().fg(Color::White);
 
@@ -1964,19 +1892,7 @@ pub fn build_range_bar_spans(
         .map(|h| matches!(h, Sample::Drop))
         .unwrap_or(false);
     if never_responded || (last_resolved_drop && s.drop_flash == 0) {
-        let dark_red = Color::Rgb(50, 10, 10);
-        let style = Style::default().fg(dark_red);
-        let ch = if ascii { "-" } else { "\u{2500}" };
-        return vec![
-            Span::styled("range", style),
-            Span::styled("  ", style),
-            Span::styled("0", style),
-            Span::styled("ms [", style),
-            Span::styled(ch.repeat(BAR_WIDTH), style),
-            Span::styled("] ", style),
-            Span::styled(format!("{}", scale_max as u64), style),
-            Span::styled("ms", style),
-        ];
+        return dead_range_bar(ascii, scale_max, bar_width);
     }
 
     let mut spans = vec![
@@ -1987,319 +1903,20 @@ pub fn build_range_bar_spans(
     spans.push(Span::styled("ms [", dim));
 
     if s.scale_anim.is_some() && !show_col_keys {
-        // scale_anim counts DOWN: 5 → 4 → 3 → 2 → 1 → 0 (then None)
-        // Scale-up  (anim_up=true)  sweeps LEFT→RIGHT: wavefront travels 0..BAR_WIDTH
-        // Scale-down (anim_up=false) sweeps RIGHT→LEFT: wavefront travels BAR_WIDTH..0
-        //
-        // A travelling label rides the wavefront, e.g. "→200→" or "←100←".
-        // Positions inside the label slot render label chars; all others render
-        // live data under whichever scale governs that side of the boundary.
-        // When show_col_keys is true the col-key header already shows this animation,
-        // so the bar renders statically with the new scale.
-
-        // Wall-clock based progress: smooth at any render rate.
-        const BAR_ANIM_STEPS: usize = 40;
-        let elapsed = s
-            .bar_anim_start
-            .map(|t| t.elapsed().as_secs_f64())
-            .unwrap_or(0.0);
-        let steps_done =
-            ((elapsed / BAR_ANIM_SECS * BAR_ANIM_STEPS as f64) as usize).min(BAR_ANIM_STEPS);
-        let old_scale = if s.bar_anim_old > 0.0 {
-            s.bar_anim_old
-        } else {
-            scale_max
-        };
-
-        // Build the travelling label string (arrows on both sides + new scale value)
-        let label_str: String = if ascii {
-            if s.bar_anim_up {
-                format!("->{}->", scale_max as u64)
-            } else {
-                format!("<-{}<-", scale_max as u64)
-            }
-        } else if s.bar_anim_up {
-            format!("\u{2192}{}\u{2192}", scale_max as u64)
-        } else {
-            format!("\u{2190}{}\u{2190}", scale_max as u64)
-        };
-        let label_chars: Vec<char> = label_str.chars().collect();
-        let label_len = label_chars.len();
-
-        // Wavefront position: left edge of the label.
-        // Scale-up:   travels from -(label_len-1) to BAR_WIDTH-1 over 8 steps
-        //             so at step 5/5 the label's right edge is at BAR_WIDTH-1
-        // Scale-down: travels from BAR_WIDTH to 0 (right→left), label trails left
-        let wavefront: isize = if s.bar_anim_up {
-            // label right-edge reaches BAR_WIDTH-1 at step 5
-            let right_edge = ((steps_done * BAR_WIDTH) / 40) as isize - 1;
-            right_edge - label_len as isize + 1
-        } else {
-            // label left-edge starts at BAR_WIDTH, ends at 0
-
-            BAR_WIDTH as isize - ((steps_done * BAR_WIDTH) / 40) as isize
-        };
-
-        // boundary: the column just past the label where old/new scale split
-        // Everything behind the wavefront (already swept) = new scale.
-        // Everything ahead = old scale.
-        let boundary: usize = if s.bar_anim_up {
-            // new region is to the LEFT of wavefront
-            wavefront.max(0) as usize
-        } else {
-            // new region is to the RIGHT of wavefront+label
-            (wavefront + label_len as isize).clamp(0, BAR_WIDTH as isize) as usize
-        };
-
-        let scale_for = |pos: usize| -> f64 {
-            let in_new = if s.bar_anim_up {
-                pos < boundary
-            } else {
-                pos >= boundary
-            };
-            if in_new {
-                scale_max
-            } else {
-                old_scale
-            }
-        };
-
-        let is_drop = matches!(s.history.last(), Some(Sample::Drop));
-        let band_lo = s.win_p10();
-        let band_hi = s.win_p90();
-        let win_avg = s.win_avg();
-        let win_p95 = s.win_p95();
-        let prev_rtt = s
-            .history
-            .iter()
-            .rev()
-            .filter_map(|s| s.rtt())
-            .nth(1)
-            .unwrap_or(s.last_rtt);
-        let trail_brightness = theme.range_trail;
-
-        // Compute positions using each column's governing scale (old vs new during transition).
-        let approx_pos_for = |v: f64| -> usize {
-            if scale_max > 0.0 {
-                ((v / scale_max) * (BAR_WIDTH - 1) as f64) as usize
-            } else {
-                0
-            }
-            .min(BAR_WIDTH - 1)
-        };
-        let governed_pos = |v: f64| -> Option<usize> {
-            if v <= 0.0 || v >= f64::MAX {
-                return None;
-            }
-            let ap = approx_pos_for(v);
-            let g = scale_for(ap);
-            if g > 0.0 {
-                Some((((v / g) * (BAR_WIDTH - 1) as f64) as usize).min(BAR_WIDTH - 1))
-            } else {
-                None
-            }
-        };
-        let cur_rtt = if s.bar_ema > 0.0 {
-            s.bar_ema
-        } else {
-            s.last_rtt
-        };
-        let cur_pos = governed_pos(cur_rtt).unwrap_or(0);
-        let avg_pos = if win_avg > 0.0 {
-            governed_pos(win_avg)
-        } else {
-            None
-        };
-        let p95_pos = if win_p95 > 0.0 {
-            governed_pos(win_p95)
-        } else {
-            None
-        };
-        let band: Option<(usize, usize)> = if band_hi > 0.0 && band_hi > band_lo {
-            match (governed_pos(band_lo), governed_pos(band_hi)) {
-                (Some(lo), Some(hi)) if hi > lo => Some((lo, hi)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-
-        let cur_style = latency_style(s.current_pct, theme).add_modifier(Modifier::BOLD);
-        let avg_style = Style::default()
-            .fg(theme.rtt_normal)
-            .add_modifier(Modifier::BOLD);
-        let p95_style = Style::default()
-            .fg(theme.rtt_warn)
-            .add_modifier(Modifier::BOLD);
-        let band_style_for = |pos: usize| -> Style {
-            if avg_pos.is_some_and(|a| pos < a) {
-                Style::default()
-                    .fg(theme.rtt_good)
-                    .add_modifier(Modifier::DIM)
-            } else if p95_pos.is_some_and(|p| pos >= p) {
-                Style::default()
-                    .fg(theme.rtt_warn)
-                    .add_modifier(Modifier::DIM)
-            } else {
-                Style::default().fg(Color::DarkGray)
-            }
-        };
-
-        let label_style = Style::default()
-            .fg(Color::Black)
-            .bg(theme.c(theme.range_scale))
-            .add_modifier(Modifier::BOLD);
-
-        let mut pos = 0usize;
-        while pos < BAR_WIDTH {
-            let wf = wavefront;
-            // Is this column inside the travelling label?
-            if (pos as isize) >= wf && (pos as isize) < wf + label_len as isize {
-                let ch_idx = (pos as isize - wf) as usize;
-                // Emit as many label chars as fit in one span (all same style)
-                let chars_left = label_len - ch_idx;
-                let cols_left = BAR_WIDTH - pos;
-                let emit = chars_left.min(cols_left);
-                let slice: String = label_chars[ch_idx..ch_idx + emit].iter().collect();
-                spans.push(Span::styled(slice, label_style));
-                pos += emit;
-                continue;
-            }
-
-            if is_drop {
-                if pos.is_multiple_of(2) {
-                    spans.push(Span::styled(
-                        if ascii { "." } else { "\u{00b7}" },
-                        Style::default().fg(Color::Rgb(110, 22, 22)),
-                    ));
-                } else {
-                    spans.push(Span::raw(" "));
-                }
-                pos += 1;
-                continue;
-            }
-            if pos == cur_pos {
-                let marker = if s.last_rtt > prev_rtt * 1.10 {
-                    if ascii {
-                        "^"
-                    } else {
-                        "\u{2197}"
-                    }
-                } else if s.last_rtt < prev_rtt * 0.90 {
-                    if ascii {
-                        "v"
-                    } else {
-                        "\u{2198}"
-                    }
-                } else {
-                    if ascii {
-                        "."
-                    } else {
-                        "\u{25cf}"
-                    }
-                };
-                spans.push(Span::styled(marker, cur_style));
-                pos += 1;
-                continue;
-            }
-            if avg_pos == Some(pos) {
-                spans.push(Span::styled(
-                    if ascii { "*" } else { "\u{25c6}" },
-                    avg_style,
-                ));
-                pos += 1;
-                continue;
-            }
-            if p95_pos == Some(pos) {
-                spans.push(Span::styled(
-                    if ascii { ">" } else { "\u{25b8}" },
-                    p95_style,
-                ));
-                pos += 1;
-                continue;
-            }
-            if !ascii {
-                let mut is_trail = false;
-                for (age, &trail_frac) in s.trail.iter().enumerate().skip(1) {
-                    let trail_pos =
-                        (trail_frac as f64 * (BAR_WIDTH.saturating_sub(1)) as f64).round() as usize;
-                    if trail_pos == pos {
-                        let br = trail_brightness[(age - 1).min(3)];
-                        spans.push(Span::styled(
-                            "\u{2022}",
-                            Style::default().fg(Color::Rgb(br, br, br)),
-                        ));
-                        is_trail = true;
-                        break;
-                    }
-                }
-                if is_trail {
-                    pos += 1;
-                    continue;
-                }
-            }
-            let in_band = band.is_some_and(|(lo, hi)| pos >= lo && pos <= hi);
-            spans.push(Span::styled(
-                if ascii {
-                    if in_band {
-                        "="
-                    } else {
-                        "-"
-                    }
-                } else {
-                    "\u{2500}"
-                },
-                if in_band { band_style_for(pos) } else { dim },
-            ));
-            pos += 1;
-        }
-
-        // Right label: interpolate scale number from old→new proportional to animation progress.
-        let frac = steps_done as f64 / BAR_ANIM_STEPS as f64;
-        let displayed_scale = (old_scale + (scale_max - old_scale) * frac).round() as u64;
-        let scale_label_style = Style::default()
-            .fg(theme.c(theme.range_scale))
-            .add_modifier(Modifier::BOLD);
-        spans.push(Span::styled("] ", dim));
-        spans.push(Span::styled(
-            format!("{}", displayed_scale),
-            scale_label_style,
-        ));
-        spans.push(Span::styled("ms", dim));
+        push_animated_range_bar(&mut spans, s, ascii, scale_max, theme, bar_width);
         return spans;
     }
 
-    let is_drop = matches!(s.history.last(), Some(Sample::Drop));
-    let band_lo = s.win_p10();
-    let band_hi = s.win_p90();
-    let win_avg = s.win_avg();
-    let win_p95 = s.win_p95();
-
     let value_to_pos = |v: f64| -> usize {
         if scale_max > 0.0 {
-            ((v / scale_max) * (BAR_WIDTH - 1) as f64) as usize
+            ((v / scale_max) * (bar_width - 1) as f64) as usize
         } else {
             0
         }
-        .min(BAR_WIDTH - 1)
+        .min(bar_width - 1)
     };
-
-    let cur_rtt = if s.bar_ema > 0.0 {
-        s.bar_ema
-    } else {
-        s.last_rtt
-    };
-    let cur_pos = value_to_pos(cur_rtt);
-    let avg_pos: Option<usize> = if win_avg > 0.0 {
-        Some(value_to_pos(win_avg))
-    } else {
-        None
-    };
-    let p95_pos: Option<usize> = if win_p95 > 0.0 {
-        Some(value_to_pos(win_p95))
-    } else {
-        None
-    };
+    let (band_lo, band_hi) = (s.win_p10(), s.win_p90());
+    let (win_avg, win_p95) = (s.win_avg(), s.win_p95());
     let band: Option<(usize, usize)> = if band_hi > 0.0 && band_hi > band_lo {
         let (lo, hi) = (value_to_pos(band_lo), value_to_pos(band_hi));
         if hi > lo {
@@ -2310,123 +1927,356 @@ pub fn build_range_bar_spans(
     } else {
         None
     };
-
-    let prev_rtt = s
-        .history
-        .iter()
-        .rev()
-        .filter_map(|s| s.rtt())
-        .nth(1)
-        .unwrap_or(s.last_rtt);
-    let trail_brightness = theme.range_trail;
-    let cur_style = latency_style(s.current_pct, theme).add_modifier(Modifier::BOLD);
-    let avg_style = Style::default()
-        .fg(theme.rtt_normal)
-        .add_modifier(Modifier::BOLD);
-    let p95_style = Style::default()
-        .fg(theme.rtt_warn)
-        .add_modifier(Modifier::BOLD);
-    let band_style_for = |pos: usize| -> Style {
-        if avg_pos.is_some_and(|a| pos < a) {
-            Style::default()
-                .fg(theme.rtt_good)
-                .add_modifier(Modifier::DIM)
-        } else if p95_pos.is_some_and(|p| pos >= p) {
-            Style::default()
-                .fg(theme.rtt_warn)
-                .add_modifier(Modifier::DIM)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        }
+    let marks = RangeMarks {
+        cur: value_to_pos(range_bar_rtt(s)),
+        avg: (win_avg > 0.0).then(|| value_to_pos(win_avg)),
+        p95: (win_p95 > 0.0).then(|| value_to_pos(win_p95)),
+        band,
     };
-
-    for pos in 0..BAR_WIDTH {
-        if is_drop {
-            if pos % 2 == 0 {
-                spans.push(Span::styled(
-                    if ascii { "." } else { "\u{00b7}" },
-                    Style::default().fg(Color::Rgb(110, 22, 22)),
-                ));
-            } else {
-                spans.push(Span::raw(" "));
-            }
-            continue;
-        }
-        if pos == cur_pos {
-            let marker = if s.last_rtt > prev_rtt * 1.10 {
-                if ascii {
-                    "^"
-                } else {
-                    "\u{2197}"
-                }
-            } else if s.last_rtt < prev_rtt * 0.90 {
-                if ascii {
-                    "v"
-                } else {
-                    "\u{2198}"
-                }
-            } else {
-                if ascii {
-                    "."
-                } else {
-                    "\u{25cf}"
-                }
-            };
-            spans.push(Span::styled(marker, cur_style));
-            continue;
-        }
-        if avg_pos == Some(pos) {
-            spans.push(Span::styled(
-                if ascii { "*" } else { "\u{25c6}" },
-                avg_style,
-            ));
-            continue;
-        }
-        if p95_pos == Some(pos) {
-            spans.push(Span::styled(
-                if ascii { ">" } else { "\u{25b8}" },
-                p95_style,
-            ));
-            continue;
-        }
-        if !ascii {
-            let mut is_trail = false;
-            for (age, &trail_frac) in s.trail.iter().enumerate().skip(1) {
-                let trail_pos =
-                    (trail_frac as f64 * (BAR_WIDTH.saturating_sub(1)) as f64).round() as usize;
-                if trail_pos == pos {
-                    let br = trail_brightness[(age - 1).min(3)];
-                    spans.push(Span::styled(
-                        "\u{2022}",
-                        Style::default().fg(Color::Rgb(br, br, br)),
-                    ));
-                    is_trail = true;
-                    break;
-                }
-            }
-            if is_trail {
-                continue;
-            }
-        }
-        let in_band = band.is_some_and(|(lo, hi)| pos >= lo && pos <= hi);
-        spans.push(Span::styled(
-            if ascii {
-                if in_band {
-                    "="
-                } else {
-                    "-"
-                }
-            } else {
-                "\u{2500}"
-            },
-            if in_band { band_style_for(pos) } else { dim },
-        ));
+    let cells = RangeBarCells::new(s, ascii, bar_width, theme, marks);
+    for pos in 0..bar_width {
+        spans.push(cells.cell(pos));
     }
 
     spans.push(Span::styled("] ", dim));
     spans.push(Span::styled(format!("{}", scale_max as u64), bright));
     spans.push(Span::styled("ms", dim));
     spans
+}
+
+/// The blank dark-red bar of a target that never responded, or is down after
+/// its drop flash.
+fn dead_range_bar(ascii: bool, scale_max: f64, bar_width: usize) -> Vec<Span<'static>> {
+    let dark_red = Color::Rgb(50, 10, 10);
+    let style = Style::default().fg(dark_red);
+    let ch = if ascii { "-" } else { "\u{2500}" };
+    vec![
+        Span::styled("range", style),
+        Span::styled("  ", style),
+        Span::styled("0", style),
+        Span::styled("ms [", style),
+        Span::styled(ch.repeat(bar_width), style),
+        Span::styled("] ", style),
+        Span::styled(format!("{}", scale_max as u64), style),
+        Span::styled("ms", style),
+    ]
+}
+
+/// The RTT the range bar's current-position marker shows: the smoothed value
+/// once there is one.
+fn range_bar_rtt(s: &TargetState) -> f64 {
+    if s.bar_ema > 0.0 {
+        s.bar_ema
+    } else {
+        s.last_rtt
+    }
+}
+
+/// Bar positions of the markers on a range bar.
+struct RangeMarks {
+    cur: usize,
+    avg: Option<usize>,
+    p95: Option<usize>,
+    /// p10..p90 band.
+    band: Option<(usize, usize)>,
+}
+
+/// What every cell of one range bar shares.
+struct RangeBarCells<'a> {
+    s: &'a TargetState,
+    ascii: bool,
+    width: usize,
+    theme: &'a Theme,
+    marks: RangeMarks,
+    is_drop: bool,
+    prev_rtt: f64,
+    cur_style: Style,
+}
+
+impl<'a> RangeBarCells<'a> {
+    fn new(
+        s: &'a TargetState,
+        ascii: bool,
+        width: usize,
+        theme: &'a Theme,
+        marks: RangeMarks,
+    ) -> Self {
+        RangeBarCells {
+            s,
+            ascii,
+            width,
+            theme,
+            marks,
+            is_drop: matches!(s.history.last(), Some(Sample::Drop)),
+            prev_rtt: s
+                .history
+                .iter()
+                .rev()
+                .filter_map(|s| s.rtt())
+                .nth(1)
+                .unwrap_or(s.last_rtt),
+            cur_style: latency_style(s.current_pct, theme).add_modifier(Modifier::BOLD),
+        }
+    }
+
+    /// The cell at `pos`: drop dots, the current / avg / p95 markers, the
+    /// fading trail, the p10-p90 band, or the plain rule.
+    fn cell(&self, pos: usize) -> Span<'static> {
+        let (ascii, theme, marks) = (self.ascii, self.theme, &self.marks);
+        if self.is_drop {
+            return if pos.is_multiple_of(2) {
+                Span::styled(
+                    if ascii { "." } else { "\u{00b7}" },
+                    Style::default().fg(Color::Rgb(110, 22, 22)),
+                )
+            } else {
+                Span::raw(" ")
+            };
+        }
+        if pos == marks.cur {
+            let marker = match (self.s.last_rtt, ascii) {
+                (r, true) if r > self.prev_rtt * 1.10 => "^",
+                (r, false) if r > self.prev_rtt * 1.10 => "\u{2197}",
+                (r, true) if r < self.prev_rtt * 0.90 => "v",
+                (r, false) if r < self.prev_rtt * 0.90 => "\u{2198}",
+                (_, true) => ".",
+                (_, false) => "\u{25cf}",
+            };
+            return Span::styled(marker, self.cur_style);
+        }
+        if marks.avg == Some(pos) {
+            let avg_style = Style::default()
+                .fg(theme.rtt_normal)
+                .add_modifier(Modifier::BOLD);
+            return Span::styled(if ascii { "*" } else { "\u{25c6}" }, avg_style);
+        }
+        if marks.p95 == Some(pos) {
+            let p95_style = Style::default()
+                .fg(theme.rtt_warn)
+                .add_modifier(Modifier::BOLD);
+            return Span::styled(if ascii { ">" } else { "\u{25b8}" }, p95_style);
+        }
+        if !ascii {
+            for (age, &trail_frac) in self.s.trail.iter().enumerate().skip(1) {
+                let trail_pos =
+                    (trail_frac as f64 * (self.width.saturating_sub(1)) as f64).round() as usize;
+                if trail_pos == pos {
+                    let br = theme.range_trail[(age - 1).min(3)];
+                    return Span::styled("\u{2022}", Style::default().fg(Color::Rgb(br, br, br)));
+                }
+            }
+        }
+        let in_band = marks.band.is_some_and(|(lo, hi)| pos >= lo && pos <= hi);
+        let ch = match (ascii, in_band) {
+            (true, true) => "=",
+            (true, false) => "-",
+            (false, _) => "\u{2500}",
+        };
+        Span::styled(
+            ch,
+            if in_band {
+                self.band_style(pos)
+            } else {
+                Style::default().add_modifier(Modifier::DIM)
+            },
+        )
+    }
+
+    /// Band cells: green below the average, warning colour from p95 up.
+    fn band_style(&self, pos: usize) -> Style {
+        if self.marks.avg.is_some_and(|a| pos < a) {
+            Style::default()
+                .fg(self.theme.rtt_good)
+                .add_modifier(Modifier::DIM)
+        } else if self.marks.p95.is_some_and(|p| pos >= p) {
+            Style::default()
+                .fg(self.theme.rtt_warn)
+                .add_modifier(Modifier::DIM)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        }
+    }
+}
+
+/// The range bar mid-way through a scale change, and its right-hand label.
+///
+/// scale_anim counts DOWN: 5 → 4 → 3 → 2 → 1 → 0 (then None)
+/// Scale-up  (anim_up=true)  sweeps LEFT→RIGHT: wavefront travels 0..BAR_WIDTH
+/// Scale-down (anim_up=false) sweeps RIGHT→LEFT: wavefront travels BAR_WIDTH..0
+///
+/// A travelling label rides the wavefront, e.g. "→200→" or "←100←".
+/// Positions inside the label slot render label chars; all others render
+/// live data under whichever scale governs that side of the boundary.
+/// When show_col_keys is true the col-key header already shows this animation,
+/// so the bar renders statically with the new scale.
+fn push_animated_range_bar(
+    spans: &mut Vec<Span<'static>>,
+    s: &TargetState,
+    ascii: bool,
+    scale_max: f64,
+    theme: &Theme,
+    bar_width: usize,
+) {
+    #[allow(non_snake_case)]
+    let BAR_WIDTH = bar_width;
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    // Wall-clock based progress: smooth at any render rate.
+    const BAR_ANIM_STEPS: usize = 40;
+    let elapsed = s
+        .bar_anim_start
+        .map(|t| t.elapsed().as_secs_f64())
+        .unwrap_or(0.0);
+    let steps_done =
+        ((elapsed / BAR_ANIM_SECS * BAR_ANIM_STEPS as f64) as usize).min(BAR_ANIM_STEPS);
+    let old_scale = if s.bar_anim_old > 0.0 {
+        s.bar_anim_old
+    } else {
+        scale_max
+    };
+
+    // Build the travelling label string (arrows on both sides + new scale value)
+    let arrow = match (ascii, s.bar_anim_up) {
+        (true, true) => "->",
+        (true, false) => "<-",
+        (false, true) => "\u{2192}",
+        (false, false) => "\u{2190}",
+    };
+    let label_chars: Vec<char> = format!("{arrow}{}{arrow}", scale_max as u64)
+        .chars()
+        .collect();
+    let label_len = label_chars.len();
+
+    // Wavefront position: left edge of the label.
+    // Scale-up:   travels from -(label_len-1) to BAR_WIDTH-1 over 8 steps
+    //             so at step 5/5 the label's right edge is at BAR_WIDTH-1
+    // Scale-down: travels from BAR_WIDTH to 0 (right→left), label trails left
+    let wavefront: isize = if s.bar_anim_up {
+        // label right-edge reaches BAR_WIDTH-1 at step 5
+        let right_edge = ((steps_done * BAR_WIDTH) / 40) as isize - 1;
+        right_edge - label_len as isize + 1
+    } else {
+        // label left-edge starts at BAR_WIDTH, ends at 0
+        BAR_WIDTH as isize - ((steps_done * BAR_WIDTH) / 40) as isize
+    };
+
+    // boundary: the column just past the label where old/new scale split
+    // Everything behind the wavefront (already swept) = new scale.
+    // Everything ahead = old scale.
+    let boundary: usize = if s.bar_anim_up {
+        // new region is to the LEFT of wavefront
+        wavefront.max(0) as usize
+    } else {
+        // new region is to the RIGHT of wavefront+label
+        (wavefront + label_len as isize).clamp(0, BAR_WIDTH as isize) as usize
+    };
+    let scale_for = |pos: usize| -> f64 {
+        let in_new = if s.bar_anim_up {
+            pos < boundary
+        } else {
+            pos >= boundary
+        };
+        if in_new {
+            scale_max
+        } else {
+            old_scale
+        }
+    };
+
+    let cells = RangeBarCells::new(
+        s,
+        ascii,
+        bar_width,
+        theme,
+        animated_range_marks(s, scale_max, bar_width, scale_for),
+    );
+    let label_style = Style::default()
+        .fg(Color::Black)
+        .bg(theme.c(theme.range_scale))
+        .add_modifier(Modifier::BOLD);
+    let mut pos = 0usize;
+    while pos < BAR_WIDTH {
+        let wf = wavefront;
+        // Is this column inside the travelling label?
+        if (pos as isize) >= wf && (pos as isize) < wf + label_len as isize {
+            let ch_idx = (pos as isize - wf) as usize;
+            // Emit as many label chars as fit in one span (all same style)
+            let chars_left = label_len - ch_idx;
+            let cols_left = BAR_WIDTH - pos;
+            let emit = chars_left.min(cols_left);
+            let slice: String = label_chars[ch_idx..ch_idx + emit].iter().collect();
+            spans.push(Span::styled(slice, label_style));
+            pos += emit;
+            continue;
+        }
+        spans.push(cells.cell(pos));
+        pos += 1;
+    }
+
+    // Right label: interpolate scale number from old→new proportional to animation progress.
+    let frac = steps_done as f64 / BAR_ANIM_STEPS as f64;
+    let displayed_scale = (old_scale + (scale_max - old_scale) * frac).round() as u64;
+    let scale_label_style = Style::default()
+        .fg(theme.c(theme.range_scale))
+        .add_modifier(Modifier::BOLD);
+    spans.push(Span::styled("] ", dim));
+    spans.push(Span::styled(
+        format!("{}", displayed_scale),
+        scale_label_style,
+    ));
+    spans.push(Span::styled("ms", dim));
+}
+
+/// Marker positions during a scale animation: each value is placed using the
+/// scale (old or new) that governs its side of the sweep.
+fn animated_range_marks(
+    s: &TargetState,
+    scale_max: f64,
+    bar_width: usize,
+    scale_for: impl Fn(usize) -> f64,
+) -> RangeMarks {
+    let approx_pos_for = |v: f64| -> usize {
+        if scale_max > 0.0 {
+            ((v / scale_max) * (bar_width - 1) as f64) as usize
+        } else {
+            0
+        }
+        .min(bar_width - 1)
+    };
+    let governed_pos = |v: f64| -> Option<usize> {
+        if v <= 0.0 || v >= f64::MAX {
+            return None;
+        }
+        let g = scale_for(approx_pos_for(v));
+        if g > 0.0 {
+            Some((((v / g) * (bar_width - 1) as f64) as usize).min(bar_width - 1))
+        } else {
+            None
+        }
+    };
+    let (band_lo, band_hi) = (s.win_p10(), s.win_p90());
+    let (win_avg, win_p95) = (s.win_avg(), s.win_p95());
+    let band = if band_hi > 0.0 && band_hi > band_lo {
+        match (governed_pos(band_lo), governed_pos(band_hi)) {
+            (Some(lo), Some(hi)) if hi > lo => Some((lo, hi)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    RangeMarks {
+        cur: governed_pos(range_bar_rtt(s)).unwrap_or(0),
+        avg: if win_avg > 0.0 {
+            governed_pos(win_avg)
+        } else {
+            None
+        },
+        p95: if win_p95 > 0.0 {
+            governed_pos(win_p95)
+        } else {
+            None
+        },
+        band,
+    }
 }
 
 pub const TARGET_SPARK_W: usize = 10;
@@ -3135,27 +2985,9 @@ struct GraphLayout {
     anim_is_up: bool,
 }
 
-#[expect(clippy::too_many_lines)]
 fn compute_graph_layout(area: Rect, states: &[TargetState], scale: f64) -> GraphLayout {
     let effective_scale = if scale > 0.0 { scale } else { 1.0 };
-
-    // Find a state that has an active animation to use as the baseline for shared layout.
-    // Animations are started on every state at once (waiting ones included, so a
-    // waiting single target's axis still animates), so any one will do.
-    let anim_s = states.iter().find(|s| s.graph_anim_start.is_some());
-
-    let (anim_old_scale, anim_lerp_t, anim_is_up) = if let Some(s) = anim_s {
-        let lerp_t =
-            (s.graph_anim_start.unwrap().elapsed().as_secs_f64() / GRAPH_ANIM_SECS).min(1.0);
-        let old_sc = if s.scale_anim_old > 0.0 {
-            s.scale_anim_old
-        } else {
-            effective_scale
-        };
-        (old_sc, lerp_t, s.scale_anim_up)
-    } else {
-        (effective_scale, 1.0, true)
-    };
+    let (anim_old_scale, anim_lerp_t, anim_is_up) = graph_scale_anim(states, effective_scale);
     // Smoothstep easing: slow start, fast middle, slow end - used for all position-driven values.
     let anim_lerp_eased = {
         let t = anim_lerp_t;
@@ -3166,79 +2998,131 @@ fn compute_graph_layout(area: Rect, states: &[TargetState], scale: f64) -> Graph
     // The graph always fills the full area; lerped_scale drives line movement.
     // Animating graph_h independently caused lines to jump at animation start/end.
     let graph_h = area.height as usize;
-    let blank_top_rows = 0usize;
     let sub_rows = graph_h * 4;
 
-    let sub_to_cell = |sr: usize| -> usize {
-        if sr >= sub_rows {
+    let mut layout = GraphLayout {
+        graph_h,
+        blank_top_rows: 0,
+        sub_rows,
+        bg_start: 0,
+        bg_end: 0,
+        bg_opacity: 0.0,
+        grid_lines: Vec::new(),
+        grid_sub_rows: Vec::new(),
+        effective_scale,
+        lerped_scale,
+        anim_lerp_t,
+        anim_lerp_eased,
+        anim_old_scale,
+        anim_is_up,
+    };
+    (layout.bg_start, layout.bg_end, layout.bg_opacity) = layout.y_axis_background();
+    layout.grid_lines = layout.animated_grid_lines();
+    layout.grid_sub_rows = layout.grid_lines.iter().map(|&(sr, _, _)| sr).collect();
+    layout
+}
+
+/// (scale animating from, progress 0..=1, growing?) of the graph's rescale
+/// animation - (the scale itself, 1.0, true) when none is running.
+fn graph_scale_anim(states: &[TargetState], effective_scale: f64) -> (f64, f64, bool) {
+    // Find a state that has an active animation to use as the baseline for shared layout.
+    // Animations are started on every state at once (waiting ones included, so a
+    // waiting single target's axis still animates), so any one will do.
+    let Some(s) = states.iter().find(|s| s.graph_anim_start.is_some()) else {
+        return (effective_scale, 1.0, true);
+    };
+    let lerp_t = (s.graph_anim_start.unwrap().elapsed().as_secs_f64() / GRAPH_ANIM_SECS).min(1.0);
+    let old_sc = if s.scale_anim_old > 0.0 {
+        s.scale_anim_old
+    } else {
+        effective_scale
+    };
+    (old_sc, lerp_t, s.scale_anim_up)
+}
+
+impl GraphLayout {
+    /// Cell row (0 = top) holding sub-row `sr` (0 = bottom).
+    fn sub_to_cell(&self, sr: usize) -> usize {
+        if sr >= self.sub_rows {
             0
         } else {
-            graph_h - 1 - sr / 4
-        }
-    };
-
-    // Y-axis background: 3-phase animation (shade area contracts/fades during scale change).
-    let (bg_start, bg_end, bg_opacity): (usize, usize, f64) =
-        if anim_lerp_t < 1.0 && anim_old_scale > 0.0 {
-            let final_frac = if anim_is_up {
-                anim_old_scale / effective_scale
-            } else {
-                1.0 - effective_scale / anim_old_scale
-            };
-            let (covered, opacity): (usize, f64) = if anim_lerp_t < 0.10 {
-                (graph_h, 1.0)
-            } else if anim_lerp_t < 0.80 {
-                let p = (anim_lerp_t - 0.10) / 0.70;
-                let phase2_t = p * p * (3.0 - 2.0 * p); // smoothstep within contraction
-                let frac = 1.0 + (final_frac - 1.0) * phase2_t;
-                ((graph_h as f64 * frac).round() as usize, 1.0)
-            } else {
-                let p = (anim_lerp_t - 0.80) / 0.20;
-                ((graph_h as f64 * final_frac).round() as usize, 1.0 - p)
-            };
-            if covered == 0 || opacity < 0.05 {
-                (0, 0, 0.0)
-            } else if anim_is_up {
-                (graph_h.saturating_sub(covered), graph_h, opacity)
-            } else {
-                (0, covered, opacity)
-            }
-        } else {
-            (0, 0, 0.0)
-        };
-
-    // Y-axis gridlines: fixed ms values that animate to new positions on scale change.
-    let grid_ms_new = [
-        (effective_scale * 0.25) as u64,
-        (effective_scale * 0.50) as u64,
-        (effective_scale * 0.75) as u64,
-    ];
-    let grid_ms_old = [
-        (anim_old_scale * 0.25) as u64,
-        (anim_old_scale * 0.50) as u64,
-        (anim_old_scale * 0.75) as u64,
-    ];
-    let mut all_grid_ms: Vec<u64> = grid_ms_new.to_vec();
-    for &ms in &grid_ms_old {
-        if !all_grid_ms.contains(&ms) {
-            all_grid_ms.push(ms);
+            self.graph_h - 1 - sr / 4
         }
     }
-    let grid_lines: Vec<(usize, usize, u64)> = {
+
+    /// Cell row of a line drawn at height `h` sub-rows (0 = the bottom row).
+    fn height_cell(&self, h: usize) -> usize {
+        if h > 0 {
+            self.sub_to_cell(h - 1)
+        } else {
+            self.graph_h - 1
+        }
+    }
+
+    /// Y-axis background: 3-phase animation (shade area contracts/fades during
+    /// scale change). Returns (first row, end row, opacity).
+    fn y_axis_background(&self) -> (usize, usize, f64) {
+        let (graph_h, t) = (self.graph_h, self.anim_lerp_t);
+        if t >= 1.0 || self.anim_old_scale <= 0.0 {
+            return (0, 0, 0.0);
+        }
+        let final_frac = if self.anim_is_up {
+            self.anim_old_scale / self.effective_scale
+        } else {
+            1.0 - self.effective_scale / self.anim_old_scale
+        };
+        let (covered, opacity): (usize, f64) = if t < 0.10 {
+            (graph_h, 1.0)
+        } else if t < 0.80 {
+            let p = (t - 0.10) / 0.70;
+            let phase2_t = p * p * (3.0 - 2.0 * p); // smoothstep within contraction
+            let frac = 1.0 + (final_frac - 1.0) * phase2_t;
+            ((graph_h as f64 * frac).round() as usize, 1.0)
+        } else {
+            let p = (t - 0.80) / 0.20;
+            ((graph_h as f64 * final_frac).round() as usize, 1.0 - p)
+        };
+        if covered == 0 || opacity < 0.05 {
+            (0, 0, 0.0)
+        } else if self.anim_is_up {
+            (graph_h.saturating_sub(covered), graph_h, opacity)
+        } else {
+            (0, covered, opacity)
+        }
+    }
+
+    /// Y-axis gridlines: fixed ms values that animate to new positions on
+    /// scale change, as (sub_row, cell_row, ms_value), at most one per row.
+    fn animated_grid_lines(&self) -> Vec<(usize, usize, u64)> {
+        let (old, new) = (self.anim_old_scale, self.effective_scale);
+        let mut all_grid_ms: Vec<u64> = vec![
+            (new * 0.25) as u64,
+            (new * 0.50) as u64,
+            (new * 0.75) as u64,
+        ];
+        for ms in [
+            (old * 0.25) as u64,
+            (old * 0.50) as u64,
+            (old * 0.75) as u64,
+        ] {
+            if !all_grid_ms.contains(&ms) {
+                all_grid_ms.push(ms);
+            }
+        }
         let mut result: Vec<(usize, usize, u64)> = Vec::new();
         let mut used_cells: Vec<usize> = Vec::new();
         for &ms in &all_grid_ms {
             if ms == 0 {
                 continue;
             }
-            let old_sub = (ms as f64 / anim_old_scale) * sub_rows as f64;
-            let new_sub = (ms as f64 / effective_scale) * sub_rows as f64;
-            let lerped =
-                (old_sub * (1.0 - anim_lerp_eased) + new_sub * anim_lerp_eased).round() as usize;
-            if lerped == 0 || lerped >= sub_rows {
+            let old_sub = (ms as f64 / old) * self.sub_rows as f64;
+            let new_sub = (ms as f64 / new) * self.sub_rows as f64;
+            let lerped = (old_sub * (1.0 - self.anim_lerp_eased) + new_sub * self.anim_lerp_eased)
+                .round() as usize;
+            if lerped == 0 || lerped >= self.sub_rows {
                 continue;
             }
-            let cell_row = sub_to_cell(lerped);
+            let cell_row = self.sub_to_cell(lerped);
             if used_cells.contains(&cell_row) {
                 continue;
             }
@@ -3246,24 +3130,46 @@ fn compute_graph_layout(area: Rect, states: &[TargetState], scale: f64) -> Graph
             result.push((lerped, cell_row, ms));
         }
         result
-    };
-    let grid_sub_rows: Vec<usize> = grid_lines.iter().map(|&(sr, _, _)| sr).collect();
+    }
 
-    GraphLayout {
-        graph_h,
-        blank_top_rows,
-        sub_rows,
-        bg_start,
-        bg_end,
-        bg_opacity,
-        grid_lines,
-        grid_sub_rows,
-        effective_scale,
-        lerped_scale,
-        anim_lerp_t,
-        anim_lerp_eased,
-        anim_old_scale,
-        anim_is_up,
+    /// Whether a gridline falls in the cell row whose lowest sub-row is `base_sub`.
+    fn is_grid_row(&self, base_sub: usize) -> bool {
+        self.grid_sub_rows
+            .iter()
+            .any(|&gs| gs >= base_sub && gs < base_sub + 4)
+    }
+}
+
+/// Box-drawing character of a step-line at `cell_row`, for a column whose line
+/// sits at row `curr` after the previous data column's row `prev`.
+fn step_line_char(cell_row: usize, curr: usize, prev: Option<usize>) -> Option<char> {
+    if cell_row == curr {
+        Some(match prev {
+            None => '─',
+            Some(p) if p == curr => '─',
+            Some(p) if p > curr => '╭',
+            _ => '╰',
+        })
+    } else if let Some(pc) = prev {
+        let (top_row, bot_row) = (curr.min(pc), curr.max(pc));
+        if cell_row > top_row && cell_row < bot_row {
+            Some('│')
+        } else if cell_row == pc {
+            Some(if pc > curr { '╯' } else { '╮' })
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+/// ASCII stand-in for a step-line character.
+fn step_line_ascii(c: char) -> &'static str {
+    if c == '│' {
+        "|"
+    } else {
+        "-"
     }
 }
 
@@ -3413,7 +3319,6 @@ fn render_scale_annotation(
 }
 
 /// Render a filled-area braille graph into `area`.
-#[expect(clippy::too_many_lines)]
 pub fn render_area_graph(f: &mut Frame, area: Rect, s: &TargetState, args: &Args, scale: f64) {
     if area.height < 2 || area.width < 4 {
         return;
@@ -3421,9 +3326,7 @@ pub fn render_area_graph(f: &mut Frame, area: Rect, s: &TargetState, args: &Args
 
     let y_label_w: u16 = 9;
     let layout = compute_graph_layout(area, std::slice::from_ref(s), scale);
-    let graph_w = area.width.saturating_sub(y_label_w) as usize;
-    let total_cols = graph_w;
-    let span_cols = args.graph_span_cols();
+    let total_cols = area.width.saturating_sub(y_label_w) as usize;
 
     // Update the per-target column cache (incremental scroll, stable columns).
     {
@@ -3432,128 +3335,25 @@ pub fn render_area_graph(f: &mut Frame, area: Rect, s: &TargetState, args: &Args
             &mut cache,
             &s.graph_history,
             s.graph_push_count,
-            span_cols,
+            args.graph_span_cols(),
             total_cols,
         );
     }
     let col_cache = s.graph_col_cache.borrow();
-    let samples = col_cache.cols.as_slice();
-    let data_end = col_cache.data_end;
+    let cols = SingleGraphCols::new(&col_cache, total_cols, &layout);
 
-    // Build column heights for a given vertical scale.
-    let build_heights = |sc: f64| -> (Vec<Option<usize>>, Vec<bool>) {
-        let mut heights = Vec::with_capacity(total_cols);
-        let mut flags = Vec::with_capacity(total_cols);
-        let mut last_h: Option<usize> = None;
-        for (col, smp) in samples.iter().enumerate() {
-            let h = smp.rtt().map(|ms| {
-                let norm = (ms / sc).clamp(0.0, 0.95);
-                ((norm * layout.sub_rows as f64).round() as usize).min(layout.sub_rows)
-            });
-            if h.is_some() {
-                last_h = h;
-            }
-            if smp.is_pending() && col < data_end {
-                heights.push(last_h); // hold last known; None if no prior hit yet
-                flags.push(true);
-            } else {
-                heights.push(h);
-                flags.push(false);
-            }
-        }
-        (heights, flags)
-    };
-
-    // Heights use the eased lerped scale so the step-line moves with the animation.
-    let (col_heights, col_is_pending) = build_heights(layout.lerped_scale);
-    let zone_heights: &[Option<usize>] = &col_heights;
-
-    // For each column, the cell_row of the most recent hit (used to place ✕ on drop columns)
-    let last_known_cell: Vec<Option<usize>> = {
-        let mut result = Vec::with_capacity(total_cols);
-        let mut last: Option<usize> = None;
-        for h in col_heights.iter().take(total_cols) {
-            if let Some(h) = h.filter(|&h| h > 0) {
-                let sr = h - 1;
-                last = Some(if sr >= layout.sub_rows {
-                    0
-                } else {
-                    layout.graph_h - 1 - sr / 4
-                });
-            }
-            result.push(last);
-        }
-        result
-    };
-
-    // For each column, the height of the most recent prior column with data -
-    // used by the step-line renderer.  Precomputed in O(N) so the inner loop
-    // doesn't re-scan back through earlier columns for every cell.
-    let prev_heights: Vec<Option<usize>> = {
-        let mut result = Vec::with_capacity(total_cols);
-        let mut last: Option<usize> = None;
-        for h in col_heights.iter().take(total_cols) {
-            result.push(last);
-            if h.is_some() {
-                last = *h;
-            }
-        }
-        result
-    };
+    // Reference lines for avg and p95
+    let avg_ms = s.win_avg();
+    let p95_ms = s.win_p95();
+    let refs = RefLines::new(avg_ms, p95_ms, &layout);
+    let claimed =
+        |row: usize| -> bool { row <= 1 || row == layout.graph_h - 1 || refs.claims(row) };
 
     // Build output: blank_top_rows spacer (height animation) + graph_h rows of content.
     let mut lines: Vec<Line> = Vec::with_capacity(area.height as usize + 1);
     for _ in 0..layout.blank_top_rows {
         lines.push(Line::from(""));
     }
-
-    let sub_to_cell = |sr: usize| -> usize {
-        if sr >= layout.sub_rows {
-            0
-        } else {
-            layout.graph_h - 1 - sr / 4
-        }
-    };
-
-    // Reference lines for avg and p95
-    let avg_ms = s.win_avg();
-    let p95_ms = s.win_p95();
-    let has_ref = avg_ms > 0.0;
-
-    let ms_to_sub = |ms: f64| -> usize {
-        ((ms / layout.lerped_scale).clamp(0.0, 1.0) * layout.sub_rows as f64).round() as usize
-    };
-    let avg_sub = if has_ref {
-        ms_to_sub(avg_ms)
-    } else {
-        usize::MAX
-    };
-    let p95_sub = if has_ref {
-        ms_to_sub(p95_ms)
-    } else {
-        usize::MAX
-    };
-    let avg_cell = if has_ref {
-        sub_to_cell(avg_sub)
-    } else {
-        usize::MAX
-    };
-    let p95_cell = if has_ref {
-        sub_to_cell(p95_sub)
-    } else {
-        usize::MAX
-    };
-
-    // Braille dot-bit for a single sub-row within a cell (left column only = dashed look)
-    let ref_left_bit: [u32; 4] = [0x40, 0x04, 0x02, 0x01];
-
-    let claimed = |row: usize| -> bool {
-        row <= 1
-            || row == layout.graph_h - 1
-            || (has_ref && row == avg_cell)
-            || (has_ref && row == p95_cell && p95_cell != avg_cell)
-    };
-
     for cell_row in 0..layout.graph_h {
         let mut spans: Vec<Span<'static>> = Vec::new();
         spans.push(render_y_axis_label(
@@ -3565,190 +3365,9 @@ pub fn render_area_graph(f: &mut Frame, area: Rect, s: &TargetState, args: &Args
             y_label_w,
             claimed,
         ));
-
-        let base_sub = (layout.graph_h - 1 - cell_row) * 4;
-        let avg_dot = if avg_sub >= base_sub && avg_sub < base_sub + 4 {
-            Some(avg_sub - base_sub)
-        } else {
-            None
-        };
-        let p95_dot = if p95_sub >= base_sub && p95_sub < base_sub + 4 {
-            Some(p95_sub - base_sub)
-        } else {
-            None
-        };
+        let row = refs.row(cell_row, &layout);
         for col in 0..total_cols {
-            let filled_sub = zone_heights[col];
-
-            // Real drop - subtle column shading with ✕ marker at last known line position
-            if samples[col].is_drop() && col < data_end {
-                let marker_row = last_known_cell[col].unwrap_or(layout.graph_h - 1);
-                let at_marker = cell_row == marker_row;
-                let show_x = (col_cache.drain_count + col).is_multiple_of(2);
-                let x_color = args.theme.c(args.theme.drop_marker);
-                let span = if args.ascii {
-                    if at_marker && show_x {
-                        Span::styled(
-                            "X",
-                            Style::default().fg(x_color).add_modifier(Modifier::BOLD),
-                        )
-                    } else {
-                        let c = if cell_row % 2 == 0 { "." } else { " " };
-                        Span::styled(
-                            c,
-                            Style::default().fg(args.theme.c(args.theme.drop_bg_ascii)),
-                        )
-                    }
-                } else if at_marker && show_x {
-                    Span::styled(
-                        "\u{2715}",
-                        Style::default().fg(x_color).add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    Span::styled(
-                        "\u{2591}",
-                        Style::default().fg(args.theme.c(args.theme.drop_bg_unicode)),
-                    )
-                };
-                spans.push(span);
-                continue;
-            }
-
-            let filled = match filled_sub {
-                None => {
-                    spans.push(Span::raw(" "));
-                    continue;
-                }
-                Some(h) => h,
-            };
-
-            // Step-line chart: determine box-drawing character for this (cell_row, col)
-            let curr_cell_pos = if filled > 0 {
-                sub_to_cell(filled - 1)
-            } else {
-                layout.graph_h - 1
-            };
-            let prev_cell_pos = prev_heights[col].map(|h| {
-                if h > 0 {
-                    sub_to_cell(h - 1)
-                } else {
-                    layout.graph_h - 1
-                }
-            });
-
-            let data_char: Option<char> = if col >= data_end {
-                None
-            } else if cell_row == curr_cell_pos {
-                Some(match prev_cell_pos {
-                    None => '─',
-                    Some(p) if p == curr_cell_pos => '─',
-                    Some(p) if p > curr_cell_pos => '╭',
-                    _ => '╰',
-                })
-            } else if let Some(pc) = prev_cell_pos {
-                let (top_row, bot_row) = (curr_cell_pos.min(pc), curr_cell_pos.max(pc));
-                if cell_row > top_row && cell_row < bot_row {
-                    Some('│')
-                } else if cell_row == pc {
-                    if pc > curr_cell_pos {
-                        Some('╯')
-                    } else {
-                        Some('╮')
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            let (ref_bits, ref_color) = if col < data_end {
-                let mut rb = 0u32;
-                let mut rc: Option<(u8, u8, u8)> = None;
-                if let Some(dot) = avg_dot {
-                    rb |= ref_left_bit[dot];
-                    rc = Some(args.theme.graph_avg);
-                }
-                if let Some(dot) = p95_dot {
-                    rb |= ref_left_bit[dot];
-                    rc = Some(args.theme.graph_p95);
-                }
-                (rb, rc)
-            } else {
-                (0, None)
-            };
-
-            let line_color = if col_is_pending[col] {
-                args.theme.c(args.theme.graph_pending)
-            } else {
-                args.theme.c(args.theme.targets[0])
-            };
-
-            let ch = if args.ascii {
-                let is_ref = col < data_end && (avg_dot.is_some() || p95_dot.is_some());
-                let ref_color_ascii = if p95_dot.is_some() {
-                    args.theme.graph_p95
-                } else {
-                    args.theme.graph_avg
-                };
-                if is_ref && data_char.is_some() {
-                    Span::styled(
-                        "-",
-                        Style::default().fg(Color::Rgb(
-                            ref_color_ascii.0,
-                            ref_color_ascii.1,
-                            ref_color_ascii.2,
-                        )),
-                    )
-                } else if let Some(dc) = data_char {
-                    let s = match dc {
-                        '│' => "|",
-                        _ => "-",
-                    };
-                    Span::styled(s, Style::default().fg(line_color))
-                } else {
-                    let is_grid = col < data_end
-                        && layout
-                            .grid_sub_rows
-                            .iter()
-                            .any(|&gs| gs >= base_sub && gs < base_sub + 4);
-                    if is_grid {
-                        Span::styled(
-                            "-",
-                            Style::default().fg(args.theme.c(args.theme.graph_grid)),
-                        )
-                    } else {
-                        Span::styled(" ", Style::default())
-                    }
-                }
-            } else if let Some(dc) = data_char {
-                Span::styled(dc.to_string(), Style::default().fg(line_color))
-            } else if ref_bits > 0 {
-                let bits_with_ref = 0x2800 + ref_bits;
-                let color = ref_color.unwrap_or(args.theme.graph_avg);
-                let ch = char::from_u32(bits_with_ref)
-                    .unwrap_or('\u{2508}')
-                    .to_string();
-                Span::styled(
-                    ch,
-                    Style::default().fg(Color::Rgb(color.0, color.1, color.2)),
-                )
-            } else {
-                let is_grid = col < data_end
-                    && layout
-                        .grid_sub_rows
-                        .iter()
-                        .any(|&gs| gs >= base_sub && gs < base_sub + 4);
-                if is_grid {
-                    Span::styled(
-                        "\u{2508}",
-                        Style::default().fg(args.theme.c(args.theme.graph_grid)),
-                    )
-                } else {
-                    Span::styled(" ", Style::default())
-                }
-            };
-            spans.push(ch);
+            spans.push(cols.cell(col, &row, &layout, args));
         }
         lines.push(Line::from(spans));
     }
@@ -3758,6 +3377,237 @@ pub fn render_area_graph(f: &mut Frame, area: Rect, s: &TargetState, args: &Args
         Rect::new(area.x, area.y, area.width, area.height),
     );
     render_scale_annotation(f, area, &layout, args, std::slice::from_ref(s), y_label_w);
+}
+
+/// Where the single-target graph's avg and p95 reference lines fall
+/// (usize::MAX = no line).
+struct RefLines {
+    has_ref: bool,
+    avg_sub: usize,
+    p95_sub: usize,
+    avg_cell: usize,
+    p95_cell: usize,
+}
+
+impl RefLines {
+    fn new(avg_ms: f64, p95_ms: f64, layout: &GraphLayout) -> Self {
+        let has_ref = avg_ms > 0.0;
+        if !has_ref {
+            return RefLines {
+                has_ref,
+                avg_sub: usize::MAX,
+                p95_sub: usize::MAX,
+                avg_cell: usize::MAX,
+                p95_cell: usize::MAX,
+            };
+        }
+        let ms_to_sub = |ms: f64| -> usize {
+            ((ms / layout.lerped_scale).clamp(0.0, 1.0) * layout.sub_rows as f64).round() as usize
+        };
+        let (avg_sub, p95_sub) = (ms_to_sub(avg_ms), ms_to_sub(p95_ms));
+        RefLines {
+            has_ref,
+            avg_sub,
+            p95_sub,
+            avg_cell: layout.sub_to_cell(avg_sub),
+            p95_cell: layout.sub_to_cell(p95_sub),
+        }
+    }
+
+    /// Whether a reference line's y-axis label takes cell row `row`.
+    fn claims(&self, row: usize) -> bool {
+        (self.has_ref && row == self.avg_cell)
+            || (self.has_ref && row == self.p95_cell && self.p95_cell != self.avg_cell)
+    }
+
+    /// Which sub-row (if any) of `cell_row` each reference line crosses.
+    fn row(&self, cell_row: usize, layout: &GraphLayout) -> GraphRow {
+        let base_sub = (layout.graph_h - 1 - cell_row) * 4;
+        let dot = |sub: usize| (sub >= base_sub && sub < base_sub + 4).then(|| sub - base_sub);
+        GraphRow {
+            cell_row,
+            base_sub,
+            avg_dot: dot(self.avg_sub),
+            p95_dot: dot(self.p95_sub),
+        }
+    }
+}
+
+/// One cell row of the single-target graph.
+struct GraphRow {
+    cell_row: usize,
+    /// Lowest sub-row in the cell row.
+    base_sub: usize,
+    /// Sub-row within the cell of the avg / p95 reference line, if it crosses it.
+    avg_dot: Option<usize>,
+    p95_dot: Option<usize>,
+}
+
+/// Per-column data of the single-target graph.
+struct SingleGraphCols<'a> {
+    samples: &'a [Sample],
+    data_end: usize,
+    drain_count: usize,
+    /// Line height per column, in sub-rows (eased lerped scale, so the
+    /// step-line moves with the animation).
+    heights: Vec<Option<usize>>,
+    /// Column is a pending probe holding the last known height.
+    pending: Vec<bool>,
+    /// Cell row of the most recent hit (used to place ✕ on drop columns).
+    last_known_cell: Vec<Option<usize>>,
+    /// Height of the most recent prior column with data - used by the
+    /// step-line renderer. Precomputed in O(N) so the inner loop doesn't
+    /// re-scan back through earlier columns for every cell.
+    prev_heights: Vec<Option<usize>>,
+}
+
+impl<'a> SingleGraphCols<'a> {
+    fn new(
+        cache: &'a crate::state::GraphColCache,
+        total_cols: usize,
+        layout: &GraphLayout,
+    ) -> Self {
+        let (samples, data_end) = (cache.cols.as_slice(), cache.data_end);
+        let mut heights = Vec::with_capacity(total_cols);
+        let mut pending = Vec::with_capacity(total_cols);
+        let mut last_h: Option<usize> = None;
+        for (col, smp) in samples.iter().enumerate() {
+            let h = smp.rtt().map(|ms| {
+                let norm = (ms / layout.lerped_scale).clamp(0.0, 0.95);
+                ((norm * layout.sub_rows as f64).round() as usize).min(layout.sub_rows)
+            });
+            if h.is_some() {
+                last_h = h;
+            }
+            if smp.is_pending() && col < data_end {
+                heights.push(last_h); // hold last known; None if no prior hit yet
+                pending.push(true);
+            } else {
+                heights.push(h);
+                pending.push(false);
+            }
+        }
+
+        let mut last_known_cell = Vec::with_capacity(total_cols);
+        let mut prev_heights = Vec::with_capacity(total_cols);
+        let (mut last_cell, mut prev): (Option<usize>, Option<usize>) = (None, None);
+        for h in heights.iter().take(total_cols) {
+            if let Some(h) = h.filter(|&h| h > 0) {
+                last_cell = Some(layout.sub_to_cell(h - 1));
+            }
+            last_known_cell.push(last_cell);
+            prev_heights.push(prev);
+            if h.is_some() {
+                prev = *h;
+            }
+        }
+        SingleGraphCols {
+            samples,
+            data_end,
+            drain_count: cache.drain_count,
+            heights,
+            pending,
+            last_known_cell,
+            prev_heights,
+        }
+    }
+
+    /// The graph cell at (`col`, `row`).
+    fn cell(&self, col: usize, row: &GraphRow, layout: &GraphLayout, args: &Args) -> Span<'static> {
+        let in_data = col < self.data_end;
+        // Real drop - subtle column shading with ✕ marker at last known line position
+        if self.samples[col].is_drop() && in_data {
+            let marker_row = self.last_known_cell[col].unwrap_or(layout.graph_h - 1);
+            let show_x = row.cell_row == marker_row && (self.drain_count + col).is_multiple_of(2);
+            return graph_drop_cell(show_x, row.cell_row, args);
+        }
+        let Some(filled) = self.heights[col] else {
+            return Span::raw(" ");
+        };
+
+        // Step-line chart: determine box-drawing character for this (cell_row, col)
+        let data_char = if in_data {
+            let curr = layout.height_cell(filled);
+            let prev = self.prev_heights[col].map(|h| layout.height_cell(h));
+            step_line_char(row.cell_row, curr, prev)
+        } else {
+            None
+        };
+        let theme = &args.theme;
+        let line_color = if self.pending[col] {
+            theme.c(theme.graph_pending)
+        } else {
+            theme.c(theme.targets[0])
+        };
+        let has_ref_dot = in_data && (row.avg_dot.is_some() || row.p95_dot.is_some());
+        let grid = |ch: &'static str| {
+            if in_data && layout.is_grid_row(row.base_sub) {
+                Span::styled(ch, Style::default().fg(theme.c(theme.graph_grid)))
+            } else {
+                Span::styled(" ", Style::default())
+            }
+        };
+
+        if args.ascii {
+            let ref_color = if row.p95_dot.is_some() {
+                theme.graph_p95
+            } else {
+                theme.graph_avg
+            };
+            return match data_char {
+                Some(_) if has_ref_dot => Span::styled(
+                    "-",
+                    Style::default().fg(Color::Rgb(ref_color.0, ref_color.1, ref_color.2)),
+                ),
+                Some(dc) => Span::styled(step_line_ascii(dc), Style::default().fg(line_color)),
+                None => grid("-"),
+            };
+        }
+        if let Some(dc) = data_char {
+            return Span::styled(dc.to_string(), Style::default().fg(line_color));
+        }
+        if has_ref_dot {
+            // Braille dot-bit for a single sub-row within a cell (left column only = dashed look)
+            const REF_LEFT_BIT: [u32; 4] = [0x40, 0x04, 0x02, 0x01];
+            let mut bits = 0u32;
+            let mut color = theme.graph_avg;
+            if let Some(dot) = row.avg_dot {
+                bits |= REF_LEFT_BIT[dot];
+            }
+            if let Some(dot) = row.p95_dot {
+                bits |= REF_LEFT_BIT[dot];
+                color = theme.graph_p95;
+            }
+            let ch = char::from_u32(0x2800 + bits)
+                .unwrap_or('\u{2508}')
+                .to_string();
+            return Span::styled(
+                ch,
+                Style::default().fg(Color::Rgb(color.0, color.1, color.2)),
+            );
+        }
+        grid("\u{2508}")
+    }
+}
+
+/// A cell in a dropped probe's column: the ✕ marker, or the column's shading.
+fn graph_drop_cell(show_x: bool, cell_row: usize, args: &Args) -> Span<'static> {
+    let theme = &args.theme;
+    let x_style = Style::default()
+        .fg(theme.c(theme.drop_marker))
+        .add_modifier(Modifier::BOLD);
+    match (args.ascii, show_x) {
+        (true, true) => Span::styled("X", x_style),
+        (true, false) => {
+            let c = if cell_row.is_multiple_of(2) { "." } else { " " };
+            Span::styled(c, Style::default().fg(theme.c(theme.drop_bg_ascii)))
+        }
+        (false, true) => Span::styled("\u{2715}", x_style),
+        (false, false) => Span::styled(
+            "\u{2591}",
+            Style::default().fg(theme.c(theme.drop_bg_unicode)),
+        ),
+    }
 }
 
 struct MultiGraphColCache {
@@ -3793,186 +3643,153 @@ struct MultiTargetInfo {
     line_color: Color,
 }
 
-#[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
-fn render_multi_column(
-    col: usize,
-    targets: &[MultiTargetInfo],
-    paint_order: &[usize],
-    prev_col_heights: &[Vec<Option<usize>>],
+/// Everything the multi-target graph's columns share for one frame.
+struct MultiColumns<'a> {
+    targets: &'a [MultiTargetInfo],
+    paint_order: &'a [usize],
     graph_h: usize,
     sub_rows: usize,
     render_scale: f64,
     ascii: bool,
-) -> (Vec<Option<Span<'static>>>, Vec<Option<usize>>) {
-    let sub_to_cell = |sr: usize| -> usize {
-        if sr >= sub_rows {
-            0
-        } else {
-            graph_h - 1 - sr / 4
+}
+
+impl MultiColumns<'_> {
+    /// Every column from scratch: (cells per column, heights per column).
+    #[allow(clippy::type_complexity)]
+    fn all(&self, total_cols: usize) -> (Vec<Vec<Option<Span<'static>>>>, Vec<Vec<Option<usize>>>) {
+        let mut col_spans = Vec::with_capacity(total_cols);
+        let mut col_heights: Vec<Vec<Option<usize>>> = Vec::with_capacity(total_cols);
+        for col in 0..total_cols {
+            let (sp, ht) = self.column(col, &col_heights);
+            col_spans.push(sp);
+            col_heights.push(ht);
         }
-    };
-    let nt = targets.len();
-
-    let mut heights: Vec<Option<usize>> = Vec::with_capacity(nt);
-    let mut drops: Vec<bool> = Vec::with_capacity(nt);
-    let mut pending: Vec<bool> = Vec::with_capacity(nt);
-    let mut prev_h: Vec<Option<usize>> = Vec::with_capacity(nt);
-
-    for (ti, t) in targets.iter().enumerate() {
-        let smp = &t.samples[col];
-        let in_range = col < t.data_end;
-        drops.push(smp.is_drop() && in_range);
-        let rtt = smp.rtt();
-
-        let h = rtt.map(|ms| {
-            let norm = (ms / render_scale).clamp(0.0, 0.95);
-            ((norm * sub_rows as f64).round() as usize).min(sub_rows)
-        });
-        let last_h = (0..prev_col_heights.len())
-            .rev()
-            .find_map(|c| prev_col_heights[c][ti]);
-        prev_h.push(last_h);
-
-        if smp.is_pending() && in_range {
-            heights.push(last_h);
-            pending.push(true);
-        } else {
-            heights.push(h);
-            pending.push(false);
-        }
+        (col_spans, col_heights)
     }
 
-    // Paint order is uniform for the whole graph (back-to-front): the caller
-    // ranks targets once per frame so the z-layering is identical in every
-    // column.  Positions come from `heights` (data only), so the layering never
-    // moves a line - it only decides which line wins a shared cell and which
-    // crossover glyph is drawn.
-    // Several targets dropping in one column share the single ▾ cell, so the
-    // marker cycles through them by absolute sample column: each dead target
-    // gets an equal share of the ▾ row, and a cell keeps its color as the
-    // graph scrolls (drain counts advance in lockstep across targets).
-    let droppers: Vec<usize> = paint_order
-        .iter()
-        .copied()
-        .filter(|&ti| drops[ti])
-        .collect();
-    let drop_owner = (!droppers.is_empty()).then(|| {
-        let abs_col = targets.first().map_or(0, |t| t.drain_count) + col;
-        droppers[abs_col % droppers.len()]
-    });
-
-    let mut spans: Vec<Option<Span<'static>>> = vec![None; graph_h];
-    for &ti in paint_order {
-        let t = &targets[ti];
-        if drops[ti] {
-            if drop_owner != Some(ti) {
-                continue;
-            }
-            let span = if ascii {
-                Span::styled(
-                    "v",
-                    Style::default()
-                        .fg(t.line_color)
-                        .add_modifier(Modifier::BOLD),
-                )
+    /// One column's cells (top row first; None = empty) and each target's line
+    /// height in it, given the heights of the columns to its left.
+    fn column(
+        &self,
+        col: usize,
+        prev_col_heights: &[Vec<Option<usize>>],
+    ) -> (Vec<Option<Span<'static>>>, Vec<Option<usize>>) {
+        let (graph_h, sub_rows) = (self.graph_h, self.sub_rows);
+        let sub_to_cell = |sr: usize| -> usize {
+            if sr >= sub_rows {
+                0
             } else {
-                Span::styled(
-                    "\u{25be}",
-                    Style::default()
-                        .fg(t.line_color)
-                        .add_modifier(Modifier::BOLD),
-                )
-            };
-            spans[graph_h - 1] = Some(span);
-            continue;
-        }
-        let filled = match heights[ti] {
-            None => continue,
-            Some(h) => h,
+                graph_h - 1 - sr / 4
+            }
         };
-        if col >= t.data_end {
-            continue;
-        }
-
-        let curr_cell = if filled > 0 {
-            sub_to_cell(filled - 1)
-        } else {
-            graph_h - 1
-        };
-        let prev_cell = prev_h[ti].map(|h| {
+        let height_cell = |h: usize| {
             if h > 0 {
                 sub_to_cell(h - 1)
             } else {
                 graph_h - 1
             }
-        });
-        let color = if pending[ti] {
-            Color::Rgb(t.cr / 4, t.cg / 4, t.cb / 4)
-        } else {
-            t.line_color
         };
+        let (heights, drops, pending, prev_h) = self.column_heights(col, prev_col_heights);
 
-        for (cell_row, span_slot) in spans.iter_mut().enumerate().take(graph_h) {
-            let data_char: Option<&'static str> = if cell_row == curr_cell {
-                Some(match prev_cell {
-                    None => {
-                        if ascii {
-                            "-"
-                        } else {
-                            "─"
-                        }
-                    }
-                    Some(p) if p == curr_cell => {
-                        if ascii {
-                            "-"
-                        } else {
-                            "─"
-                        }
-                    }
-                    Some(p) if p > curr_cell => {
-                        if ascii {
-                            "-"
-                        } else {
-                            "╭"
-                        }
-                    }
-                    _ => {
-                        if ascii {
-                            "-"
-                        } else {
-                            "╰"
-                        }
-                    }
-                })
-            } else if let Some(pc) = prev_cell {
-                let (top, bot) = (curr_cell.min(pc), curr_cell.max(pc));
-                if cell_row > top && cell_row < bot {
-                    Some(if ascii { "|" } else { "│" })
-                } else if cell_row == pc {
-                    if pc > curr_cell {
-                        Some(if ascii { "-" } else { "╯" })
-                    } else {
-                        Some(if ascii { "-" } else { "╮" })
-                    }
-                } else {
-                    None
+        // Paint order is uniform for the whole graph (back-to-front): the caller
+        // ranks targets once per frame so the z-layering is identical in every
+        // column.  Positions come from `heights` (data only), so the layering never
+        // moves a line - it only decides which line wins a shared cell and which
+        // crossover glyph is drawn.
+        // Several targets dropping in one column share the single ▾ cell, so the
+        // marker cycles through them by absolute sample column: each dead target
+        // gets an equal share of the ▾ row, and a cell keeps its color as the
+        // graph scrolls (drain counts advance in lockstep across targets).
+        let droppers: Vec<usize> = self
+            .paint_order
+            .iter()
+            .copied()
+            .filter(|&ti| drops[ti])
+            .collect();
+        let drop_owner = (!droppers.is_empty()).then(|| {
+            let abs_col = self.targets.first().map_or(0, |t| t.drain_count) + col;
+            droppers[abs_col % droppers.len()]
+        });
+
+        let mut spans: Vec<Option<Span<'static>>> = vec![None; graph_h];
+        for &ti in self.paint_order {
+            let t = &self.targets[ti];
+            if drops[ti] {
+                if drop_owner == Some(ti) {
+                    let mark = if self.ascii { "v" } else { "\u{25be}" };
+                    spans[graph_h - 1] = Some(Span::styled(
+                        mark,
+                        Style::default()
+                            .fg(t.line_color)
+                            .add_modifier(Modifier::BOLD),
+                    ));
                 }
+                continue;
+            }
+            let Some(filled) = heights[ti] else { continue };
+            if col >= t.data_end {
+                continue;
+            }
+            let curr_cell = height_cell(filled);
+            let prev_cell = prev_h[ti].map(height_cell);
+            let color = if pending[ti] {
+                Color::Rgb(t.cr / 4, t.cg / 4, t.cb / 4)
             } else {
-                None
+                t.line_color
             };
-
-            if let Some(ch) = data_char {
-                *span_slot = Some(Span::styled(ch, Style::default().fg(color)));
+            for (cell_row, span_slot) in spans.iter_mut().enumerate().take(graph_h) {
+                if let Some(c) = step_line_char(cell_row, curr_cell, prev_cell) {
+                    let ch = if self.ascii {
+                        step_line_ascii(c).to_string()
+                    } else {
+                        c.to_string()
+                    };
+                    *span_slot = Some(Span::styled(ch, Style::default().fg(color)));
+                }
             }
         }
+        (spans, heights)
     }
 
-    (spans, heights)
+    /// Per target in column `col`: line height (a pending probe holds the last
+    /// known one), whether it's a drop, whether it's pending, and the height of
+    /// the nearest earlier column with data.
+    #[allow(clippy::type_complexity)]
+    fn column_heights(
+        &self,
+        col: usize,
+        prev_col_heights: &[Vec<Option<usize>>],
+    ) -> (Vec<Option<usize>>, Vec<bool>, Vec<bool>, Vec<Option<usize>>) {
+        let nt = self.targets.len();
+        let mut heights: Vec<Option<usize>> = Vec::with_capacity(nt);
+        let mut drops: Vec<bool> = Vec::with_capacity(nt);
+        let mut pending: Vec<bool> = Vec::with_capacity(nt);
+        let mut prev_h: Vec<Option<usize>> = Vec::with_capacity(nt);
+        for (ti, t) in self.targets.iter().enumerate() {
+            let smp = &t.samples[col];
+            let in_range = col < t.data_end;
+            drops.push(smp.is_drop() && in_range);
+            let h = smp.rtt().map(|ms| {
+                let norm = (ms / self.render_scale).clamp(0.0, 0.95);
+                ((norm * self.sub_rows as f64).round() as usize).min(self.sub_rows)
+            });
+            let last_h = (0..prev_col_heights.len())
+                .rev()
+                .find_map(|c| prev_col_heights[c][ti]);
+            prev_h.push(last_h);
+            if smp.is_pending() && in_range {
+                heights.push(last_h);
+                pending.push(true);
+            } else {
+                heights.push(h);
+                pending.push(false);
+            }
+        }
+        (heights, drops, pending, prev_h)
+    }
 }
 
 /// Render an overlaid step-line graph for multiple targets.
-#[expect(clippy::too_many_lines)]
 pub fn render_area_graph_multi(
     f: &mut Frame,
     area: Rect,
@@ -4006,250 +3823,31 @@ pub fn render_area_graph_multi(
     let render_scale = layout.lerped_scale;
     let cache_key_scale = render_scale.to_bits();
 
-    let mut targets: Vec<MultiTargetInfo> = Vec::new();
-    for (ti, s) in states.iter().enumerate() {
-        // Waiting and no-data targets aren't plotted (see `no_data`).
-        if super::no_data::hidden_from_plot(s) {
-            continue;
-        }
-        let (cr, cg, cb) = args.theme.target_color(ti);
-        {
-            let mut cache = s.graph_col_cache.borrow_mut();
-            update_col_cache(
-                &mut cache,
-                &s.graph_history,
-                s.graph_push_count,
-                span_cols,
-                total_cols,
-            );
-        }
-        let col_cache = s.graph_col_cache.borrow();
-        targets.push(MultiTargetInfo {
-            state_idx: ti,
-            samples: col_cache.cols.clone(),
-            data_end: col_cache.data_end,
-            drain_count: col_cache.drain_count,
-            push_count: s.graph_push_count,
-            cr,
-            cg,
-            cb,
-            line_color: Color::Rgb(cr, cg, cb),
-        });
-    }
-
-    // Global z-order (back-to-front), uniform across every column.  Ranked by
-    // the active sort order: the target at sort_order[0] (top of the list -
-    // lowest MTR when sorted by mtr) is painted LAST so it sits in front.  When
-    // the sort order changes the layering changes with it; positions are
-    // unaffected because they derive solely from each target's cached samples.
-    let paint_order: Vec<usize> = {
-        let rank_of = |state_idx: usize| -> usize {
-            sort_order
-                .iter()
-                .position(|&s| s == state_idx)
-                .unwrap_or(usize::MAX)
-        };
-        let mut po: Vec<usize> = (0..targets.len()).collect();
-        // Descending by rank so rank 0 (top of the list) is painted last = in front.
-        po.sort_by(|&a, &b| rank_of(targets[b].state_idx).cmp(&rank_of(targets[a].state_idx)));
-        po
+    let targets = multi_graph_targets(states, args, span_cols, total_cols);
+    let paint_order = multi_paint_order(&targets, sort_order);
+    let columns = MultiColumns {
+        targets: &targets,
+        paint_order: &paint_order,
+        graph_h: layout.graph_h,
+        sub_rows: layout.sub_rows,
+        render_scale,
+        ascii: args.ascii,
     };
 
     MULTI_GRAPH_CACHE.with(|cell| {
         let mut borrow = cell.borrow_mut();
-
-        let needs_rebuild = match borrow.as_ref() {
-            None => true,
-            Some(c) => {
-                c.area != area
-                    || c.effective_scale != cache_key_scale
-                    || c.span_cols != span_cols
-                    || c.num_targets != targets.len()
-                    || c.graph_h != layout.graph_h
-                    || c.sub_rows != layout.sub_rows
-                    || c.paint_order != paint_order
-                    || c.theme_name != args.theme.name
-            }
-        };
-
-        if needs_rebuild {
-            let mut col_spans = Vec::with_capacity(total_cols);
-            let mut col_heights: Vec<Vec<Option<usize>>> = Vec::with_capacity(total_cols);
-            for col in 0..total_cols {
-                let (sp, ht) = render_multi_column(
-                    col,
-                    &targets,
-                    &paint_order,
-                    &col_heights,
-                    layout.graph_h,
-                    layout.sub_rows,
-                    render_scale,
-                    args.ascii,
-                );
-                col_spans.push(sp);
-                col_heights.push(ht);
-            }
-            *borrow = Some(MultiGraphColCache {
-                area,
-                effective_scale: cache_key_scale,
-                span_cols,
-                num_targets: targets.len(),
-                drain_counts: targets.iter().map(|t| t.drain_count).collect(),
-                push_counts: targets.iter().map(|t| t.push_count).collect(),
-                data_ends: targets.iter().map(|t| t.data_end).collect(),
-                graph_h: layout.graph_h,
-                sub_rows: layout.sub_rows,
-                blank_top_rows: layout.blank_top_rows,
-                paint_order: paint_order.clone(),
-                col_spans,
-                col_heights,
-                theme_name: args.theme.name,
-            });
-        } else {
-            let c = borrow.as_mut().unwrap();
-
-            let mut scroll_n = 0usize;
-            let mut ok = true;
-            for (i, t) in targets.iter().enumerate() {
-                let delta = t.drain_count.saturating_sub(c.drain_counts[i]);
-                if i == 0 {
-                    scroll_n = delta;
-                } else if delta != scroll_n {
-                    ok = false;
-                    break;
-                }
-            }
-            if !ok || scroll_n > total_cols {
-                let mut col_spans = Vec::with_capacity(total_cols);
-                let mut col_heights: Vec<Vec<Option<usize>>> = Vec::with_capacity(total_cols);
-                for col in 0..total_cols {
-                    let (sp, ht) = render_multi_column(
-                        col,
-                        &targets,
-                        &paint_order,
-                        &col_heights,
-                        c.graph_h,
-                        c.sub_rows,
-                        render_scale,
-                        args.ascii,
-                    );
-                    col_spans.push(sp);
-                    col_heights.push(ht);
-                }
-                c.col_spans = col_spans;
-                c.col_heights = col_heights;
-            } else if scroll_n > 0 {
-                c.col_spans.drain(..scroll_n);
-                c.col_heights.drain(..scroll_n);
-                for _ in 0..scroll_n {
-                    let col = c.col_spans.len();
-                    let (sp, ht) = render_multi_column(
-                        col,
-                        &targets,
-                        &paint_order,
-                        &c.col_heights,
-                        c.graph_h,
-                        c.sub_rows,
-                        render_scale,
-                        args.ascii,
-                    );
-                    c.col_spans.push(sp);
-                    c.col_heights.push(ht);
-                }
-            } else {
-                let data_end_changed = targets
-                    .iter()
-                    .enumerate()
-                    .any(|(i, t)| t.data_end != c.data_ends[i]);
-                let push_changed = targets
-                    .iter()
-                    .enumerate()
-                    .any(|(i, t)| t.push_count != c.push_counts[i]);
-                if data_end_changed {
-                    let mut col_spans = Vec::with_capacity(total_cols);
-                    let mut col_heights: Vec<Vec<Option<usize>>> = Vec::with_capacity(total_cols);
-                    for col in 0..total_cols {
-                        let (sp, ht) = render_multi_column(
-                            col,
-                            &targets,
-                            &paint_order,
-                            &col_heights,
-                            c.graph_h,
-                            c.sub_rows,
-                            render_scale,
-                            args.ascii,
-                        );
-                        col_spans.push(sp);
-                        col_heights.push(ht);
-                    }
-                    c.col_spans = col_spans;
-                    c.col_heights = col_heights;
-                } else if push_changed && !c.col_spans.is_empty() {
-                    let last = c.col_spans.len() - 1;
-                    c.col_heights.truncate(last);
-                    let (sp, ht) = render_multi_column(
-                        last,
-                        &targets,
-                        &paint_order,
-                        &c.col_heights,
-                        c.graph_h,
-                        c.sub_rows,
-                        render_scale,
-                        args.ascii,
-                    );
-                    c.col_spans[last] = sp;
-                    c.col_heights.push(ht);
-                }
-            }
-
-            c.drain_counts = targets.iter().map(|t| t.drain_count).collect();
-            c.push_counts = targets.iter().map(|t| t.push_count).collect();
-            c.data_ends = targets.iter().map(|t| t.data_end).collect();
-            c.blank_top_rows = layout.blank_top_rows;
-        }
-
+        update_multi_graph_cache(
+            &mut borrow,
+            &columns,
+            area,
+            span_cols,
+            total_cols,
+            &layout,
+            args.theme.name,
+        );
         let c = borrow.as_ref().unwrap();
-        let mut lines: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
-        for _ in 0..c.blank_top_rows {
-            lines.push(Line::from(""));
-        }
-
-        for cell_row in 0..c.graph_h {
-            let mut spans: Vec<Span<'static>> = Vec::new();
-            spans.push(render_y_axis_label(
-                cell_row,
-                &layout,
-                args,
-                None,
-                None,
-                y_label_w,
-                |r| r <= 1 || r == c.graph_h - 1,
-            ));
-
-            let base_sub = (c.graph_h - 1 - cell_row) * 4;
-            let is_grid_row = layout
-                .grid_sub_rows
-                .iter()
-                .any(|&gs| gs >= base_sub && gs < base_sub + 4);
-
-            for col in c.col_spans.iter().take(total_cols) {
-                if let Some(ref span) = col[cell_row] {
-                    spans.push(span.clone());
-                } else if is_grid_row {
-                    let ch = if args.ascii { "-" } else { "\u{2508}" };
-                    spans.push(Span::styled(
-                        ch,
-                        Style::default().fg(args.theme.c(args.theme.graph_grid)),
-                    ));
-                } else {
-                    spans.push(Span::raw(" "));
-                }
-            }
-            lines.push(Line::from(spans));
-        }
-
         f.render_widget(
-            Paragraph::new(lines),
+            Paragraph::new(multi_graph_lines(c, &layout, args, y_label_w, total_cols)),
             Rect::new(area.x, area.y, area.width, area.height),
         );
 
@@ -4286,6 +3884,212 @@ pub fn render_area_graph_multi(
     });
 
     render_scale_annotation(f, area, &layout, args, states, y_label_w);
+}
+
+/// Brings the thread's multi-graph column cache up to date for this frame:
+/// rebuilt from scratch when the geometry, scale, targets, z-order or theme
+/// changed, refreshed incrementally otherwise.
+fn update_multi_graph_cache(
+    slot: &mut Option<MultiGraphColCache>,
+    columns: &MultiColumns,
+    area: Rect,
+    span_cols: usize,
+    total_cols: usize,
+    layout: &GraphLayout,
+    theme_name: &'static str,
+) {
+    let targets = columns.targets;
+    let cache_key_scale = columns.render_scale.to_bits();
+    let needs_rebuild = match slot.as_ref() {
+        None => true,
+        Some(c) => {
+            c.area != area
+                || c.effective_scale != cache_key_scale
+                || c.span_cols != span_cols
+                || c.num_targets != targets.len()
+                || c.graph_h != layout.graph_h
+                || c.sub_rows != layout.sub_rows
+                || c.paint_order != columns.paint_order
+                || c.theme_name != theme_name
+        }
+    };
+    if needs_rebuild {
+        let (col_spans, col_heights) = columns.all(total_cols);
+        *slot = Some(MultiGraphColCache {
+            area,
+            effective_scale: cache_key_scale,
+            span_cols,
+            num_targets: targets.len(),
+            drain_counts: targets.iter().map(|t| t.drain_count).collect(),
+            push_counts: targets.iter().map(|t| t.push_count).collect(),
+            data_ends: targets.iter().map(|t| t.data_end).collect(),
+            graph_h: layout.graph_h,
+            sub_rows: layout.sub_rows,
+            blank_top_rows: layout.blank_top_rows,
+            paint_order: columns.paint_order.to_vec(),
+            col_spans,
+            col_heights,
+            theme_name,
+        });
+    } else {
+        let c = slot.as_mut().unwrap();
+        refresh_multi_graph_cache(c, columns, total_cols);
+        c.blank_top_rows = layout.blank_top_rows;
+    }
+}
+
+/// The plotted targets (waiting and no-data ones aren't, see `no_data`),
+/// with their column caches brought up to date.
+fn multi_graph_targets(
+    states: &[TargetState],
+    args: &Args,
+    span_cols: usize,
+    total_cols: usize,
+) -> Vec<MultiTargetInfo> {
+    let mut targets: Vec<MultiTargetInfo> = Vec::new();
+    for (ti, s) in states.iter().enumerate() {
+        if super::no_data::hidden_from_plot(s) {
+            continue;
+        }
+        let (cr, cg, cb) = args.theme.target_color(ti);
+        {
+            let mut cache = s.graph_col_cache.borrow_mut();
+            update_col_cache(
+                &mut cache,
+                &s.graph_history,
+                s.graph_push_count,
+                span_cols,
+                total_cols,
+            );
+        }
+        let col_cache = s.graph_col_cache.borrow();
+        targets.push(MultiTargetInfo {
+            state_idx: ti,
+            samples: col_cache.cols.clone(),
+            data_end: col_cache.data_end,
+            drain_count: col_cache.drain_count,
+            push_count: s.graph_push_count,
+            cr,
+            cg,
+            cb,
+            line_color: Color::Rgb(cr, cg, cb),
+        });
+    }
+    targets
+}
+
+/// Global z-order (back-to-front), uniform across every column.  Ranked by
+/// the active sort order: the target at sort_order[0] (top of the list -
+/// lowest MTR when sorted by mtr) is painted LAST so it sits in front.  When
+/// the sort order changes the layering changes with it; positions are
+/// unaffected because they derive solely from each target's cached samples.
+fn multi_paint_order(targets: &[MultiTargetInfo], sort_order: &[usize]) -> Vec<usize> {
+    let rank_of = |state_idx: usize| -> usize {
+        sort_order
+            .iter()
+            .position(|&s| s == state_idx)
+            .unwrap_or(usize::MAX)
+    };
+    let mut po: Vec<usize> = (0..targets.len()).collect();
+    // Descending by rank so rank 0 (top of the list) is painted last = in front.
+    po.sort_by(|&a, &b| rank_of(targets[b].state_idx).cmp(&rank_of(targets[a].state_idx)));
+    po
+}
+
+/// Brings a still-valid column cache up to date: scrolls it by the columns
+/// that drained off the left, or rebuilds it when the targets scrolled
+/// unevenly, too far, or their data ends moved; otherwise redraws the newest
+/// column when a sample landed in it.
+fn refresh_multi_graph_cache(
+    c: &mut MultiGraphColCache,
+    columns: &MultiColumns,
+    total_cols: usize,
+) {
+    let targets = columns.targets;
+    let mut scroll_n = 0usize;
+    let mut ok = true;
+    for (i, t) in targets.iter().enumerate() {
+        let delta = t.drain_count.saturating_sub(c.drain_counts[i]);
+        if i == 0 {
+            scroll_n = delta;
+        } else if delta != scroll_n {
+            ok = false;
+            break;
+        }
+    }
+    let data_end_changed = targets
+        .iter()
+        .enumerate()
+        .any(|(i, t)| t.data_end != c.data_ends[i]);
+    let push_changed = targets
+        .iter()
+        .enumerate()
+        .any(|(i, t)| t.push_count != c.push_counts[i]);
+    if !ok || scroll_n > total_cols || (scroll_n == 0 && data_end_changed) {
+        (c.col_spans, c.col_heights) = columns.all(total_cols);
+    } else if scroll_n > 0 {
+        c.col_spans.drain(..scroll_n);
+        c.col_heights.drain(..scroll_n);
+        for _ in 0..scroll_n {
+            let (sp, ht) = columns.column(c.col_spans.len(), &c.col_heights);
+            c.col_spans.push(sp);
+            c.col_heights.push(ht);
+        }
+    } else if push_changed && !c.col_spans.is_empty() {
+        let last = c.col_spans.len() - 1;
+        c.col_heights.truncate(last);
+        let (sp, ht) = columns.column(last, &c.col_heights);
+        c.col_spans[last] = sp;
+        c.col_heights.push(ht);
+    }
+    c.drain_counts = targets.iter().map(|t| t.drain_count).collect();
+    c.push_counts = targets.iter().map(|t| t.push_count).collect();
+    c.data_ends = targets.iter().map(|t| t.data_end).collect();
+}
+
+/// The multi-target graph's rows from its column cache: y-axis label, then
+/// each column's cell, gridline or blank.
+fn multi_graph_lines(
+    c: &MultiGraphColCache,
+    layout: &GraphLayout,
+    args: &Args,
+    y_label_w: u16,
+    total_cols: usize,
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(layout.graph_h + c.blank_top_rows);
+    for _ in 0..c.blank_top_rows {
+        lines.push(Line::from(""));
+    }
+    for cell_row in 0..c.graph_h {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        spans.push(render_y_axis_label(
+            cell_row,
+            layout,
+            args,
+            None,
+            None,
+            y_label_w,
+            |r| r <= 1 || r == c.graph_h - 1,
+        ));
+
+        let base_sub = (c.graph_h - 1 - cell_row) * 4;
+        let is_grid_row = layout.is_grid_row(base_sub);
+        for col in c.col_spans.iter().take(total_cols) {
+            if let Some(ref span) = col[cell_row] {
+                spans.push(span.clone());
+            } else if is_grid_row {
+                let ch = if args.ascii { "-" } else { "\u{2508}" };
+                spans.push(Span::styled(
+                    ch,
+                    Style::default().fg(args.theme.c(args.theme.graph_grid)),
+                ));
+            } else {
+                spans.push(Span::raw(" "));
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    lines
 }
 
 /// Writes each target's tag letter one column right of its newest point, on
@@ -4538,7 +4342,6 @@ fn place_captions(
 /// under the caption, settled over time so the caption doesn't hop as data
 /// scrolls. Front-most targets are placed first.
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 fn render_left_captions(
     f: &mut Frame,
     origin: (u16, u16),
@@ -4556,13 +4359,6 @@ fn render_left_captions(
     if graph_h < 2 {
         return;
     }
-    let sub_to_cell = |sr: usize| -> usize {
-        if sr >= sub_rows {
-            0
-        } else {
-            graph_h - 1 - sr / 4
-        }
-    };
     let order: Vec<usize> = paint_order.iter().rev().copied().collect(); // front-most first
     let raw: Vec<&str> = order
         .iter()
@@ -4573,56 +4369,14 @@ fn render_left_captions(
     } else {
         super::labels::condense_each(&raw, CAPTION_MAX_W)
     };
-    let now = Instant::now();
-
-    let mut items: Vec<(usize, String, usize)> = Vec::new(); // (target index, name, line row)
-    let mut grouped: Vec<(usize, String)> = Vec::new(); // dead targets, front-most first
-    CAPTION_ANCHORS.with(|cell| {
-        let mut store = cell.borrow_mut();
-        if store.geometry != Some(geometry) {
-            store.geometry = Some(geometry);
-            store.by_slot.clear();
-        }
-        let anchors = &mut store.by_slot;
-        for (&ti, name) in order.iter().zip(names) {
-            let t = &targets[ti];
-            let w = name.chars().count();
-            let mut line_rows: Vec<usize> = (0..w.min(t.data_end))
-                .filter_map(|col| {
-                    col_heights
-                        .get(col)
-                        .and_then(|h| h.get(ti))
-                        .copied()
-                        .flatten()
-                })
-                .map(|h| {
-                    if h > 0 {
-                        sub_to_cell(h - 1)
-                    } else {
-                        graph_h - 1
-                    }
-                })
-                .collect();
-            // A dead target's caption joins the drop group; the move goes
-            // through the same settle delay so a flapping target doesn't hop.
-            let want = if is_dead(t) {
-                CAPTION_GROUPED
-            } else {
-                if line_rows.is_empty() {
-                    continue;
-                }
-                line_rows.sort_unstable();
-                line_rows[line_rows.len() / 2]
-            };
-            let a = settle_anchor(anchors.get(&t.state_idx).copied(), want, now);
-            anchors.insert(t.state_idx, a);
-            if a.shown == CAPTION_GROUPED {
-                grouped.push((ti, name));
-            } else {
-                items.push((ti, name, a.shown.min(graph_h - 1)));
-            }
-        }
-    });
+    let (items, grouped) = caption_rows(
+        targets,
+        &order,
+        names,
+        col_heights,
+        (graph_h, sub_rows),
+        geometry,
+    );
 
     // Dead targets' captions go side by side on the drop label row, left of
     // their tags; live captions are then placed around them.
@@ -4675,6 +4429,79 @@ fn render_left_captions(
             put_cell(buf, origin, x + i, row, &ch.to_string(), style);
         }
     }
+}
+
+/// Settles where each caption goes, in `order` (front-most first): live
+/// targets as (target index, name, line row), dead ones (bound for the drop
+/// group) as (target index, name). The line row is the median of the line's
+/// rows under the caption, settled over time so the caption doesn't hop.
+#[allow(clippy::type_complexity)]
+fn caption_rows(
+    targets: &[MultiTargetInfo],
+    order: &[usize],
+    names: Vec<String>,
+    col_heights: &[Vec<Option<usize>>],
+    (graph_h, sub_rows): (usize, usize),
+    geometry: (Rect, usize, u64),
+) -> (Vec<(usize, String, usize)>, Vec<(usize, String)>) {
+    let sub_to_cell = |sr: usize| -> usize {
+        if sr >= sub_rows {
+            0
+        } else {
+            graph_h - 1 - sr / 4
+        }
+    };
+    let height_cell = |h: usize| {
+        if h > 0 {
+            sub_to_cell(h - 1)
+        } else {
+            graph_h - 1
+        }
+    };
+    let now = Instant::now();
+    let mut items: Vec<(usize, String, usize)> = Vec::new();
+    let mut grouped: Vec<(usize, String)> = Vec::new();
+    CAPTION_ANCHORS.with(|cell| {
+        let mut store = cell.borrow_mut();
+        if store.geometry != Some(geometry) {
+            store.geometry = Some(geometry);
+            store.by_slot.clear();
+        }
+        let anchors = &mut store.by_slot;
+        for (&ti, name) in order.iter().zip(names) {
+            let t = &targets[ti];
+            let w = name.chars().count();
+            let mut line_rows: Vec<usize> = (0..w.min(t.data_end))
+                .filter_map(|col| {
+                    col_heights
+                        .get(col)
+                        .and_then(|h| h.get(ti))
+                        .copied()
+                        .flatten()
+                })
+                .map(height_cell)
+                .collect();
+            // A dead target's caption joins the drop group; the move goes
+            // through the same settle delay so a flapping target doesn't hop.
+            let want = if is_dead(t) {
+                CAPTION_GROUPED
+            } else {
+                if line_rows.is_empty() {
+                    continue;
+                }
+                line_rows.sort_unstable();
+                line_rows[line_rows.len() / 2]
+            };
+            let a = settle_anchor(anchors.get(&t.state_idx).copied(), want, now);
+            anchors.insert(t.state_idx, a);
+            if a.shown == CAPTION_GROUPED {
+                grouped.push((ti, name));
+            } else {
+                items.push((ti, name, a.shown.min(graph_h - 1)));
+            }
+        }
+    });
+    (items, grouped)
 }
 
 /// Caption anchor value for a dead target: shown in the drop group, not on a line row.

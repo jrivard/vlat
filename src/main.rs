@@ -36,328 +36,363 @@ fn color_after_help(raw: &str) -> String {
         .join("\n")
 }
 
-#[expect(clippy::too_many_lines)]
-fn print_explain() {
-    use std::io::IsTerminal;
-    let color = std::io::stdout().is_terminal() && std::env::var("NO_COLOR").is_err();
+/// Styles for `--explain`: ANSI colours when stdout is a terminal and
+/// NO_COLOR is unset, plain text otherwise.
+#[derive(Clone, Copy)]
+struct ExplainStyle {
+    color: bool,
+}
 
-    let hdr = |s: &str| -> String {
-        if color {
-            format!("\x1b[1;36m{}\x1b[0m", s)
+impl ExplainStyle {
+    fn wrap(self, code: &str, s: &str) -> String {
+        if self.color {
+            format!("\x1b[{}m{}\x1b[0m", code, s)
         } else {
             s.to_string()
         }
-    };
-    let bld = |s: &str| -> String {
-        if color {
-            format!("\x1b[1m{}\x1b[0m", s)
-        } else {
-            s.to_string()
-        }
-    };
-    let dim = |s: &str| -> String {
-        if color {
-            format!("\x1b[2m{}\x1b[0m", s)
-        } else {
-            s.to_string()
-        }
-    };
-    let grn = |s: &str| -> String {
-        if color {
-            format!("\x1b[32m{}\x1b[0m", s)
-        } else {
-            s.to_string()
-        }
-    };
-    let yel = |s: &str| -> String {
-        if color {
-            format!("\x1b[33m{}\x1b[0m", s)
-        } else {
-            s.to_string()
-        }
-    };
-    let red = |s: &str| -> String {
-        if color {
-            format!("\x1b[31m{}\x1b[0m", s)
-        } else {
-            s.to_string()
-        }
-    };
-    let mag = |s: &str| -> String {
-        if color {
-            format!("\x1b[35m{}\x1b[0m", s)
-        } else {
-            s.to_string()
-        }
-    };
-    let red_bg = |s: &str| -> String {
-        if color {
+    }
+
+    fn hdr(self, s: &str) -> String {
+        self.wrap("1;36", s)
+    }
+
+    fn bld(self, s: &str) -> String {
+        self.wrap("1", s)
+    }
+
+    fn dim(self, s: &str) -> String {
+        self.wrap("2", s)
+    }
+
+    fn grn(self, s: &str) -> String {
+        self.wrap("32", s)
+    }
+
+    fn yel(self, s: &str) -> String {
+        self.wrap("33", s)
+    }
+
+    fn red(self, s: &str) -> String {
+        self.wrap("31", s)
+    }
+
+    fn mag(self, s: &str) -> String {
+        self.wrap("35", s)
+    }
+
+    fn red_bg(self, s: &str) -> String {
+        if self.color {
             format!("\x1b[41;1m{}\x1b[0m", s)
         } else {
             format!("[{}]", s)
         }
-    };
+    }
+}
+
+fn print_explain() {
+    use std::io::IsTerminal;
+    let color = std::io::stdout().is_terminal() && std::env::var("NO_COLOR").is_err();
+    let st = ExplainStyle { color };
 
     println!();
-    println!("{}", hdr("OUTPUT LEGEND"));
+    println!("{}", st.hdr("OUTPUT LEGEND"));
 
+    explain_numerical_stats(st);
+    explain_columns(st);
+    explain_trend(st);
+    explain_range_bar(st);
+    explain_timeline(st);
+    explain_views(st);
+    explain_window(st);
+    explain_sorting(st);
+    explain_exit_summary(st);
+    explain_probes(st);
+}
+
+/// --explain: The stats line, its symbols and the extra stat columns.
+fn explain_numerical_stats(st: ExplainStyle) {
     // Numerical stats (first)
     println!();
-    println!("{}", hdr("Numerical stats:"));
+    println!("{}", st.hdr("Numerical stats:"));
     println!(
         "  {}  {} 27.5ms  {} 21ms-34ms  {} 2.1ms  {}",
-        grn("23.3ms"),
-        bld("≈"),
-        bld("⇕"),
-        bld("δ"),
-        grn("⇣ 0·60"),
+        st.grn("23.3ms"),
+        st.bld("≈"),
+        st.bld("⇕"),
+        st.bld("δ"),
+        st.grn("⇣ 0·60"),
     );
     println!();
-    println!("  {}  window average RTT", bld("≈"));
+    println!("  {}  window average RTT", st.bld("≈"));
     println!(
         "  {}  range - best ↔ worst RTT seen in the window",
-        bld("⇕")
+        st.bld("⇕")
     );
     println!(
         "  {}  average jitter - mean abs. difference between consecutive RTTs",
-        bld("δ")
+        st.bld("δ")
     );
     println!(
         "  {}  drops / probes sent  ({} = none  {} = drops present)",
-        bld("⇣"),
-        grn("green"),
-        red("red")
+        st.bld("⇣"),
+        st.grn("green"),
+        st.red("red")
     );
     println!(
         "  {}  duplicate count and %  (shown only when non-zero)",
-        bld("⊕")
+        st.bld("⊕")
     );
     println!();
     println!(
         "  Optional extra stat columns - enable with {}  (on by default: quality, p95, events):",
-        bld("--columns")
+        st.bld("--columns")
     );
     println!(
         "    {}  loss    packet loss %  (~ = nothing sent yet)",
-        bld("ℓ")
+        st.bld("ℓ")
     );
     println!(
         "    {}  quality slow / degraded / jittery / spiky / good / no reply  (~ = too soon)  (*)",
-        bld("◇")
+        st.bld("◇")
     );
-    println!("    {}  p01     1st-percentile RTT", bld("₀"));
-    println!("    {}  p10     10th-percentile RTT", bld("₁"));
-    println!("    {}  p50     median RTT", bld("½"));
-    println!("    {}  p95     95th-percentile RTT", bld("₅"));
-    println!("    {}  p99     99th-percentile RTT", bld("₉"));
+    println!("    {}  p01     1st-percentile RTT", st.bld("₀"));
+    println!("    {}  p10     10th-percentile RTT", st.bld("₁"));
+    println!("    {}  p50     median RTT", st.bld("½"));
+    println!("    {}  p95     95th-percentile RTT", st.bld("₅"));
+    println!("    {}  p99     99th-percentile RTT", st.bld("₉"));
     println!(
         "    {}  mtr     mean time to reliability: avg ÷ (1 − loss)",
-        bld("Ω")
+        st.bld("Ω")
     );
-    println!("    {}  srtt    RFC 6298 smoothed RTT", bld("τ"));
-    println!("    {}  std     standard deviation of RTT", bld("±"));
+    println!("    {}  srtt    RFC 6298 smoothed RTT", st.bld("τ"));
+    println!("    {}  std     standard deviation of RTT", st.bld("±"));
     println!(
         "    {}  cv      coefficient of variation (stddev/avg %)",
-        bld("%")
+        st.bld("%")
     );
     println!(
         "    {}  jitpct  relative jitter: median jitter / median RTT %  (~ = too soon)",
-        bld("Δ")
+        st.bld("Δ")
     );
     println!(
         "    {}  seen    time since the last successful reply",
-        bld("↑")
+        st.bld("↑")
     );
     println!(
         "    {}  lost    time since the last drop  (~ = none yet)",
-        bld("↓")
+        st.bld("↓")
     );
     println!(
         "    {}  status  verdict, loss record and coverage, e.g. lossy, worsening  (*)",
-        bld("ℹ")
+        st.bld("ℹ")
     );
-    println!("    {}  events  last 30s: ✕ / ✕✕ / ✕✕✕ (drop / repeated / outage), ✕✕⤴ (recovered), ⇄ (new IP), ↘ ↗ (trend changed); else · steady; ◷ warming up", bld("⌁"));
+    println!("    {}  events  last 30s: ✕ / ✕✕ / ✕✕✕ (drop / repeated / outage), ✕✕⤴ (recovered), ⇄ (new IP), ↘ ↗ (trend changed); else · steady; ◷ warming up", st.bld("⌁"));
     println!(
         "         a changed glyph blinks once, then pulses and lightens on a 2s beat: ✕ → × → ˣ"
     );
     println!("    (*) {}", vlat::ui::dialogs::TEXT_COLUMNS_WINDOW_NOTE);
+}
+
+/// --explain: cv vs jitpct, and the identity columns.
+fn explain_columns(st: ExplainStyle) {
     println!();
     println!("  cv vs jitpct - both are variation relative to RTT, but not the same kind:");
     for (term, text) in vlat::ui::dialogs::cv_vs_jitpct_notes(false) {
-        println!("    {}  {}", bld(&format!("{term:<7}")), text);
+        println!("    {}  {}", st.bld(&format!("{term:<7}")), text);
     }
     println!();
     println!(
         "  Identity columns - automatic by default, force with {} / hide via {}:",
-        bld("--columns"),
-        bld("none")
+        st.bld("--columns"),
+        st.bld("none")
     );
     println!(
         "    {}     probe-type badge  (auto: shown when targets have mixed modes)",
-        bld("mode")
+        st.bld("mode")
     );
     println!(
         "    {}     custom label or hostname  (auto: shown when one exists)",
-        bld("name")
+        st.bld("name")
     );
     println!(
         "    {}     port suffix on the mode badge, e.g. tcp:443  (auto: non-default ports)",
-        bld("port")
+        st.bld("port")
     );
     println!(
         "    {}     resolved IP address  (auto: always shown)",
-        bld("addr")
+        st.bld("addr")
     );
     println!(
         "    {}  DNS re-resolve counter ↻N  (auto: shown after 2+ IP changes)",
-        bld("resolve")
+        st.bld("resolve")
     );
     println!(
         "  {}  all columns   {} no columns   {} default set (composable, e.g. {})",
-        bld("--columns all"),
-        bld("--columns none"),
-        bld("--columns default"),
-        bld("--columns default,mtr")
+        st.bld("--columns all"),
+        st.bld("--columns none"),
+        st.bld("--columns default"),
+        st.bld("--columns default,mtr")
     );
     println!();
     println!(
         "  Current RTT: {} stable   {} elevated   {} sustained spike (3+ in a row)",
-        grn("green"),
-        red("red text"),
-        red_bg(" red bg ")
+        st.grn("green"),
+        st.red("red text"),
+        st.red_bg(" red bg ")
     );
+}
 
+/// --explain: Trend indicators.
+fn explain_trend(st: ExplainStyle) {
     // Trend indicators
     println!();
-    println!("{}", hdr("Trend indicators:"));
+    println!("{}", st.hdr("Trend indicators:"));
     println!();
     println!("  MTR direction (shown left of target name):");
     println!();
-    println!("    {}  improving steeply", bld("↑"));
-    println!("    {}  improving gently", bld("↗"));
-    println!("    {}  stable", dim("→"));
-    println!("    {}  degrading gently", bld("↘"));
-    println!("    {}  degrading steeply", bld("↓"));
-    println!("    {}  all recent probes dropped", bld("✕"));
+    println!("    {}  improving steeply", st.bld("↑"));
+    println!("    {}  improving gently", st.bld("↗"));
+    println!("    {}  stable", st.dim("→"));
+    println!("    {}  degrading gently", st.bld("↘"));
+    println!("    {}  degrading steeply", st.bld("↓"));
+    println!("    {}  all recent probes dropped", st.bld("✕"));
     println!();
     println!("  Per-response history (shown right of stats, newest on left):");
     println!();
-    println!("    {}  fast     (RTT < 25% of recent baseline)", bld("○"));
-    println!("    {}  normal   (within normal range)", bld("○"));
-    println!("    {}  elevated (RTT > 175% of recent baseline)", bld("O"));
-    println!("    {}  dropped", bld("X"));
-    println!("    {}  pending / in-flight", dim("."));
+    println!(
+        "    {}  fast     (RTT < 25% of recent baseline)",
+        st.bld("○")
+    );
+    println!("    {}  normal   (within normal range)", st.bld("○"));
+    println!(
+        "    {}  elevated (RTT > 175% of recent baseline)",
+        st.bld("O")
+    );
+    println!("    {}  dropped", st.bld("X"));
+    println!("    {}  pending / in-flight", st.dim("."));
     println!();
     println!("  Baseline = recent p95 RTT.  fast and normal both use ○ - normal is dimmer.");
     println!("  All three speed levels use shades of the theme green - no red circles.");
+}
 
+/// --explain: The range bar.
+fn explain_range_bar(st: ExplainStyle) {
     // Range bar
     println!();
-    println!("{}", hdr("Range bar:"));
+    println!("{}", st.hdr("Range bar:"));
     println!(
         "  {}{}{}{}{}",
-        dim("range  0ms [────"),
-        grn("╷"),
-        dim("──────"),
-        yel("●"),
-        dim("────•··────────────────────]  100ms"),
+        st.dim("range  0ms [────"),
+        st.grn("╷"),
+        st.dim("──────"),
+        st.yel("●"),
+        st.dim("────•··────────────────────]  100ms"),
     );
     println!();
     println!(
         "  {}  window minimum - best RTT in the rolling window",
-        grn("╷")
+        st.grn("╷")
     );
     println!(
         "  {}  current RTT position  ({} rising  {} falling)",
-        yel("●"),
-        yel("↗"),
-        yel("↘")
+        st.yel("●"),
+        st.yel("↗"),
+        st.yel("↘")
     );
     println!(
         "  {}   fading trail - up to 4 previous positions",
-        dim("•··")
+        st.dim("•··")
     );
     println!("  X    most recent probe was a drop");
+}
 
+/// --explain: The timeline.
+fn explain_timeline(st: ExplainStyle) {
     // Timeline
     println!();
-    println!("{}", hdr("Timeline:"));
+    println!("{}", st.hdr("Timeline:"));
     println!(
         "  {}{}{}{}{}{}{}  {}",
-        dim("timeline  now "),
-        grn("⣀⣀⣀⣤⣤"),
-        yel("⣶⣶⣷⣷"),
-        red("⣿⣿⣿"),
-        mag("⣷"),
-        yel("⣶⣤"),
-        grn("⣀⣀⣀⣀"),
-        dim("30s"),
+        st.dim("timeline  now "),
+        st.grn("⣀⣀⣀⣤⣤"),
+        st.yel("⣶⣶⣷⣷"),
+        st.red("⣿⣿⣿"),
+        st.mag("⣷"),
+        st.yel("⣶⣤"),
+        st.grn("⣀⣀⣀⣀"),
+        st.dim("30s"),
     );
     println!();
     println!("  Past on the left; newest samples on the right (now).");
     println!("  Each braille cell encodes 2 samples across 4 height levels.");
     println!(
         "  {}  {}  {}  {} = drop or no data",
-        grn("green (low)"),
-        yel("yellow (mid)"),
-        red("red (high)"),
-        mag("magenta")
+        st.grn("green (low)"),
+        st.yel("yellow (mid)"),
+        st.red("red (high)"),
+        st.mag("magenta")
     );
     println!("  Use --ascii for block characters instead of braille.");
+}
 
+/// --explain: View switching.
+fn explain_views(st: ExplainStyle) {
     // View switching
     println!();
-    println!("{}", hdr("View switching  (v / 0-8):"));
+    println!("{}", st.hdr("View switching  (v / 0-8):"));
     println!(
         "  v opens a picker:  list/single  graph  ekg  bars  cards  scatter  radar  worm  bubble"
     );
     println!("  0=list/single  1=graph  2=ekg  3=bars  4=cards  5=scatter  6=radar  7=worm  8=bubble  (jump directly)");
     println!("  0 shows single with exactly one target, list otherwise");
     println!();
-    println!("  {}   one line per target, no graph", bld("list   "));
+    println!("  {}   one line per target, no graph", st.bld("list   "));
     println!(
         "  {}   detailed view for one target - only available with a single target",
-        bld("single ")
+        st.bld("single ")
     );
-    println!("  {}   fullscreen area chart - Y-axis, gridlines, {} / {} reference lines  ({} sets the chart scale, {} the time axis)", bld("graph  "), dim("avg"), dim("p95"), bld("y"), bld("x"));
+    println!("  {}   fullscreen area chart - Y-axis, gridlines, {} / {} reference lines  ({} sets the chart scale, {} the time axis)", st.bld("graph  "), st.dim("avg"), st.dim("p95"), st.bld("y"), st.bld("x"));
     println!("           arrow keys adjust them directly: Up/Down scale (also in ekg, bars), Left/Right time axis (also in ekg)");
     println!(
         "  {}   EKG monitor - scrolling latency trace",
-        bld("ekg    ")
+        st.bld("ekg    ")
     );
     println!(
         "  {}   radar sweep - targets plotted by RTT",
-        bld("radar  ")
+        st.bld("radar  ")
     );
-    println!("  {}   vertical bar chart", bld("bars   "));
-    println!("         bar height = current RTT  {}  avg RTT (window or lifetime)  {}  p95 RTT (wide columns)", bld("─"), bld("╌"));
+    println!("  {}   vertical bar chart", st.bld("bars   "));
+    println!("         bar height = current RTT  {}  avg RTT (window or lifetime)  {}  p95 RTT (wide columns)", st.bld("─"), st.bld("╌"));
     println!(
         "         ghost trail = 1–4 previous probe RTTs, fading left by age   {}  = drop",
-        bld("✗")
+        st.bld("✗")
     );
     println!("         Y-axis: scale labels at 25 / 50 / 75 / 100 %%");
     println!("         footer per column: target label, current RTT, avg");
     println!(
         "  {}   grid of per-target panels - RTT, recent sparkline, range bar, and stats",
-        bld("cards  ")
+        st.bld("cards  ")
     );
     println!("         panels are capped in size; ~3 per row on a typical console, extra targets clipped");
     println!(
         "  {}   scatter plot - average RTT vs packet loss ({} to pick axes)",
-        bld("scatter"),
-        bld("a")
+        st.bld("scatter"),
+        st.bld("a")
     );
-    println!("  {}   retro worm screensaver", bld("worm   "));
+    println!("  {}   retro worm screensaver", st.bld("worm   "));
     println!(
         "  {}   floating latency bubbles - bubble size tracks average RTT",
-        bld("bubble ")
+        st.bld("bubble ")
     );
     // pong (--view pong) is intentionally left out of this list and the in-app
     // picker/hotkeys - it's still WIP. See ui/pong.rs for details; do not delete.
+}
 
+/// --explain: The rolling window.
+fn explain_window(st: ExplainStyle) {
     // Rolling window
     println!();
-    println!("{}", hdr("Rolling window  (-w):"));
+    println!("{}", st.hdr("Rolling window  (-w):"));
     println!();
     println!(
         "  Stats are computed over a sliding time window (10s–24h; default 1h) or lifetime (-w 0)."
@@ -389,7 +424,7 @@ fn print_explain() {
             "green/red trend is relative to the window average",
         ),
     ] {
-        println!("    {}  {}", bld(name), what);
+        println!("    {}  {}", st.bld(name), what);
     }
     println!(
         "  Every numeric column (cv, jitpct, p50, ...) and every sort key follows the setting."
@@ -408,29 +443,32 @@ fn print_explain() {
             "everything printed on exit, quality word included",
         ),
     ] {
-        println!("    {}  {}", bld(name), what);
+        println!("    {}  {}", st.bld(name), what);
     }
     println!();
     println!(
         "  Press {} to set the window at runtime (0 = lifetime; resets the graph).",
-        bld("w")
+        st.bld("w")
     );
     println!(
         "  Use {} or {} to set the graph and ekg time axis, and {} to set the starting window.",
-        bld("x"),
-        bld("--span"),
-        bld("-w")
+        st.bld("x"),
+        st.bld("--span"),
+        st.bld("-w")
     );
+}
 
+/// --explain: Sorting.
+fn explain_sorting(st: ExplainStyle) {
     // Sorting
     println!();
-    println!("{}", hdr("Sorting  (multi-target):"));
+    println!("{}", st.hdr("Sorting  (multi-target):"));
     println!();
     println!("  When watching multiple targets, rows can be sorted automatically.");
     println!(
         "  Press {} to cycle through modes, or set a default with {}.",
-        bld("s"),
-        bld("--sort")
+        st.bld("s"),
+        st.bld("--sort")
     );
     println!();
     for (mode, desc) in [
@@ -452,23 +490,26 @@ fn print_explain() {
             "specified order matching the command-line argument list",
         ),
     ] {
-        println!("    {}  {}", bld(mode), desc);
+        println!("    {}  {}", st.bld(mode), desc);
     }
     println!();
     println!(
         "  In {} mode a {} or {} arrow appears next to a target's label when it moves up or down.",
-        bld("mtr"),
-        grn("▲"),
-        red("▼")
+        st.bld("mtr"),
+        st.grn("▲"),
+        st.red("▼")
     );
     println!(
         "  mtr sort key: {} - penalises both high latency and packet loss.",
-        bld("avg ÷ (1 − loss rate)")
+        st.bld("avg ÷ (1 − loss rate)")
     );
     println!("  Targets with fewer than 3 samples or still waiting for a reply are not reordered.");
+}
 
+/// --explain: The exit summary.
+fn explain_exit_summary(st: ExplainStyle) {
     println!();
-    println!("{}", hdr("Exit summary:"));
+    println!("{}", st.hdr("Exit summary:"));
     println!("  (every value covers the whole session, whatever the -w window)");
     println!();
     println!("  One target: three lines shaped like the single view, in every view:");
@@ -499,7 +540,7 @@ fn print_explain() {
         ("sent    ", "total probes transmitted"),
         ("received", "probes that got a response"),
     ] {
-        println!("    {}  {}", bld(name), desc);
+        println!("    {}  {}", st.bld(name), desc);
     }
     println!(
         "  One line per target, times in milliseconds. Too wide for the terminal: columns drop"
@@ -509,10 +550,13 @@ fn print_explain() {
     println!(
         "  and how to see it: vlat --summary prints a saved session's summary with every column."
     );
+}
 
+/// --explain: Probe modes and ICMP permissions.
+fn explain_probes(st: ExplainStyle) {
     // Probe modes
     println!();
-    println!("{}", hdr("Probe modes:"));
+    println!("{}", st.hdr("Probe modes:"));
     println!("  (RTT is measured from probe start to first valid response for all types)");
     println!();
     for (name, desc) in [
@@ -530,7 +574,7 @@ fn print_explain() {
         ("exec ", "Run a shell command via sh -c; exit 0 = Hit, non-zero = Drop. RTT = wall-clock duration."),
         ("quic ", "QUIC handshake - UDP-based, measures QUIC+TLS 1.3 setup time (default port: 443)."),
     ] {
-        println!("  {}  {}", bld(name), desc);
+        println!("  {}  {}", st.bld(name), desc);
     }
     println!();
     println!("  exec probes set VLAT_HOST, VLAT_IP, VLAT_PORT in the child environment.");
@@ -538,7 +582,7 @@ fn print_explain() {
 
     // ICMP permissions
     println!();
-    println!("{}", hdr("ICMP permissions:"));
+    println!("{}", st.hdr("ICMP permissions:"));
     println!("  ICMP is the default mode; if it is unavailable vlat exits with an error.");
     println!(
         "  Use --mode udp (or host:udp / host:tcp:443 per target) to probe without privileges."
@@ -773,7 +817,6 @@ fn enable_vt_processing() {
 }
 
 #[tokio::main]
-#[expect(clippy::too_many_lines)]
 async fn main() {
     #[cfg(target_os = "windows")]
     enable_vt_processing();
@@ -787,6 +830,79 @@ async fn main() {
         print_explain();
         process::exit(0);
     }
+    let (mut args, matches, cfg_path, color) = parse_cli_args();
+    check_flag_combinations(&mut args, &matches);
+    let (restart_choice, summary_only) = choose_session(&args, color);
+
+    // Restarting: rebuild argv as [saved settings] + [user CLI args] and reparse.
+    let mut restart_loaded: Option<(std::path::PathBuf, session::SessionFile)> = None;
+    let mut user_set_columns = false;
+    if let Some((path, sess)) = restart_choice {
+        let (a, cols, loaded) = reparse_for_restart(path, sess);
+        args = a;
+        user_set_columns = cols;
+        restart_loaded = Some(loaded);
+    }
+    args.input_files = input_files(
+        cfg_path.as_deref(),
+        restart_loaded.as_ref().map(|(p, _)| p.as_path()),
+        args.tls_cert.as_deref(),
+    );
+    finish_args(&mut args);
+    // The single view shows its status text by default; an explicit --columns decides it.
+    if user_set_columns {
+        args.single_status = args.extra_stats.contains(&cli::ExtraStat::Status);
+    }
+    // Saved runtime column state ('c' dialog) isn't CLI-expressible - apply it
+    // after resolve_columns, unless the user passed --columns explicitly.
+    let is_restart = restart_loaded.is_some();
+    let session_ctx = match restart_loaded {
+        Some((path, sess)) => {
+            session::apply_saved_columns(&mut args, &sess, user_set_columns);
+            if summary_only {
+                // Plain text when piped or redirected (or NO_COLOR is set), so
+                // `vlat --summary > file` doesn't fill the file with escapes.
+                use std::io::IsTerminal;
+                if !std::io::stdout().is_terminal() || std::env::var_os("NO_COLOR").is_some() {
+                    args.no_color = true;
+                }
+                app::print_saved_summary(&sess, &args);
+                process::exit(0);
+            }
+            session::SessionCtx::restarted(
+                !args.no_session,
+                args.session_name.clone(),
+                path,
+                sess.name.clone(),
+            )
+        }
+        None => session::SessionCtx::new(!args.no_session, args.session_name.clone()),
+    };
+    if let Some(ref path) = args.debug_log {
+        if let Err(e) = logfile::init(path) {
+            eprintln!("vlat: cannot open log file '{}': {}", path, e);
+            process::exit(1);
+        }
+    }
+    for line in args.config_log_lines() {
+        logfile::write(&line);
+    }
+    if is_restart {
+        logfile::write(&format!(
+            "session: restarting from '{}'",
+            session_ctx.path.display()
+        ));
+    }
+    if let Err(e) = app::run(args, session_ctx).await {
+        eprintln!("vlat: {}", e);
+        process::exit(1);
+    }
+}
+
+/// Parses the command line, with the defaults file's arguments ahead of it
+/// (so CLI flags win), after handling `--completions`. Returns the arguments,
+/// clap's matches, the defaults file's path and whether stdout takes colour.
+fn parse_cli_args() -> (Args, clap::ArgMatches, Option<String>, bool) {
     // Build effective argv: program name + defaults file args + CLI args.
     // This lets CLI flags override anything in the defaults file.
     let mut raw_args: Vec<String> = std::env::args().collect();
@@ -829,9 +945,14 @@ async fn main() {
         Ok(m) => m,
         Err(e) => clap_exit(e, &argv, &argv_origins),
     };
-    let mut args = Args::from_arg_matches(&matches)
+    let args = Args::from_arg_matches(&matches)
         .unwrap_or_else(|e: clap::Error| clap_exit(e, &argv, &argv_origins));
+    (args, matches, cfg_path, color)
+}
 
+/// Checks the flags that only make sense in some combinations, and settles
+/// what `--demo` implies.
+fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) {
     // ── demo mode ─────────────────────────────────────────────────────────────
     // --demo runs synthetic targets instead of real ones (see vlat::demo), so
     // it has no real target list to restart later - keep it out of the session
@@ -877,7 +998,15 @@ async fn main() {
         eprintln!("vlat: --summary-json-interval requires --summary-json");
         process::exit(1);
     }
+}
 
+/// The saved session to restart (or summarize), from `--summary`, `--restart`
+/// or - with no targets at all - the session picker; and whether only its
+/// summary is wanted.
+fn choose_session(
+    args: &Args,
+    color: bool,
+) -> (Option<(std::path::PathBuf, session::SessionFile)>, bool) {
     // ── session restart / picker ─────────────────────────────────────────────
     // --restart <name> loads a saved session by name.  --summary [name] prints
     // a saved session's exit summary (the most recent one without a name), the
@@ -916,30 +1045,12 @@ async fn main() {
                 );
                 process::exit(1);
             }
-            None => {
-                eprintln!("vlat: no saved session named '{}'", name);
-                let names = session::named_sessions();
-                if names.is_empty() {
-                    eprintln!("  (no named sessions exist - name one with --session-name)");
-                } else {
-                    eprintln!("  named sessions: {}", names.join(", "));
-                }
-                process::exit(1);
-            }
+            None => no_saved_session(name),
         }
     } else if let Some(ref name) = args.restart {
         match session::find_by_name(name) {
             Some(found) => restart_choice = Some(found),
-            None => {
-                eprintln!("vlat: no saved session named '{}'", name);
-                let names = session::named_sessions();
-                if names.is_empty() {
-                    eprintln!("  (no named sessions exist - name one with --session-name)");
-                } else {
-                    eprintln!("  named sessions: {}", names.join(", "));
-                }
-                process::exit(1);
-            }
+            None => no_saved_session(name),
         }
     } else if args.targets.is_empty() {
         if session::list_sessions().is_empty() {
@@ -969,60 +1080,76 @@ async fn main() {
             }
         }
     }
+    (restart_choice, summary_only)
+}
 
-    // Restarting: rebuild argv as [saved settings] + [user CLI args] and reparse.
-    // Flags the user passed explicitly are dropped from the saved set, so the
-    // CLI wins; the defaults file is skipped entirely (the session already
-    // captures the full setting state).
-    let mut restart_loaded: Option<(std::path::PathBuf, session::SessionFile)> = None;
-    let mut user_set_columns = false;
-    if let Some((path, sess)) = restart_choice {
-        // Which args did the user set explicitly? Parsed WITHOUT the defaults
-        // file so that saved session settings override defaults-file settings.
-        let (user_argv, user_origins) =
-            expand_arg_files(std::env::args(), None).unwrap_or_else(|_| {
-                let a: Vec<String> = std::env::args().collect();
-                let o = vec![None; a.len()];
-                (a, o)
-            });
-        let probe_cmd = Args::command();
-        let user_set: std::collections::HashSet<String> =
-            match probe_cmd.clone().try_get_matches_from(&user_argv) {
-                Ok(m) => probe_cmd
-                    .get_arguments()
-                    .filter(|a| {
-                        m.value_source(a.get_id().as_str())
-                            == Some(clap::parser::ValueSource::CommandLine)
-                    })
-                    .map(|a| a.get_id().to_string())
-                    .collect(),
-                Err(_) => Default::default(),
-            };
-        user_set_columns = user_set.contains("extra_stats");
-
-        let saved = session::restart_argv(&sess, &probe_cmd, &user_set);
-        let mut final_origins: Vec<Option<String>> = vec![None];
-        final_origins.extend(std::iter::repeat_n(
-            Some(format!("saved session '{}'", path.display())),
-            saved.len(),
-        ));
-        final_origins.extend(user_origins.into_iter().skip(1));
-        let mut final_argv: Vec<String> = vec![user_argv[0].clone()];
-        final_argv.extend(saved);
-        final_argv.extend(user_argv.into_iter().skip(1));
-
-        let m2 = Args::command()
-            .try_get_matches_from(&final_argv)
-            .unwrap_or_else(|e| clap_exit(e, &final_argv, &final_origins));
-        args = Args::from_arg_matches(&m2)
-            .unwrap_or_else(|e: clap::Error| clap_exit(e, &final_argv, &final_origins));
-        restart_loaded = Some((path, sess));
+/// Says there's no saved session called `name`, lists the named ones, and exits.
+fn no_saved_session(name: &str) -> ! {
+    eprintln!("vlat: no saved session named '{}'", name);
+    let names = session::named_sessions();
+    if names.is_empty() {
+        eprintln!("  (no named sessions exist - name one with --session-name)");
+    } else {
+        eprintln!("  named sessions: {}", names.join(", "));
     }
-    args.input_files = input_files(
-        cfg_path.as_deref(),
-        restart_loaded.as_ref().map(|(p, _)| p.as_path()),
-        args.tls_cert.as_deref(),
-    );
+    process::exit(1);
+}
+
+/// Reparses the arguments for restarting saved session `sess`: its saved
+/// settings, then the user's own CLI args. Flags the user passed explicitly
+/// are dropped from the saved set, so the CLI wins; the defaults file is
+/// skipped entirely (the session already captures the full setting state).
+/// Also says whether the user passed `--columns`.
+fn reparse_for_restart(
+    path: std::path::PathBuf,
+    sess: session::SessionFile,
+) -> (Args, bool, (std::path::PathBuf, session::SessionFile)) {
+    use clap::{CommandFactory, FromArgMatches};
+    // Which args did the user set explicitly? Parsed WITHOUT the defaults
+    // file so that saved session settings override defaults-file settings.
+    let (user_argv, user_origins) = expand_arg_files(std::env::args(), None).unwrap_or_else(|_| {
+        let a: Vec<String> = std::env::args().collect();
+        let o = vec![None; a.len()];
+        (a, o)
+    });
+    let probe_cmd = Args::command();
+    let user_set: std::collections::HashSet<String> =
+        match probe_cmd.clone().try_get_matches_from(&user_argv) {
+            Ok(m) => probe_cmd
+                .get_arguments()
+                .filter(|a| {
+                    m.value_source(a.get_id().as_str())
+                        == Some(clap::parser::ValueSource::CommandLine)
+                })
+                .map(|a| a.get_id().to_string())
+                .collect(),
+            Err(_) => Default::default(),
+        };
+    let user_set_columns = user_set.contains("extra_stats");
+
+    let saved = session::restart_argv(&sess, &probe_cmd, &user_set);
+    let mut final_origins: Vec<Option<String>> = vec![None];
+    final_origins.extend(std::iter::repeat_n(
+        Some(format!("saved session '{}'", path.display())),
+        saved.len(),
+    ));
+    final_origins.extend(user_origins.into_iter().skip(1));
+    let mut final_argv: Vec<String> = vec![user_argv[0].clone()];
+    final_argv.extend(saved);
+    final_argv.extend(user_argv.into_iter().skip(1));
+
+    let m2 = Args::command()
+        .try_get_matches_from(&final_argv)
+        .unwrap_or_else(|e| clap_exit(e, &final_argv, &final_origins));
+    let args = Args::from_arg_matches(&m2)
+        .unwrap_or_else(|e: clap::Error| clap_exit(e, &final_argv, &final_origins));
+    (args, user_set_columns, (path, sess))
+}
+
+/// Settles what the parsed flags imply: ASCII on a terminal without UTF-8,
+/// the theme (`--no-color`, worm's palette, a random pick), the internal view
+/// flags and the resolved columns.
+fn finish_args(args: &mut Args) {
     // Auto-detect: force ASCII mode if terminal doesn't appear to support UTF-8
     if !args.ascii && !detect_unicode_terminal() {
         args.ascii = true;
@@ -1101,54 +1228,6 @@ async fn main() {
             eprintln!("vlat: {}", e);
             process::exit(1);
         }
-    }
-    // The single view shows its status text by default; an explicit --columns decides it.
-    if user_set_columns {
-        args.single_status = args.extra_stats.contains(&cli::ExtraStat::Status);
-    }
-    // Saved runtime column state ('c' dialog) isn't CLI-expressible - apply it
-    // after resolve_columns, unless the user passed --columns explicitly.
-    let is_restart = restart_loaded.is_some();
-    let session_ctx = match restart_loaded {
-        Some((path, sess)) => {
-            session::apply_saved_columns(&mut args, &sess, user_set_columns);
-            if summary_only {
-                // Plain text when piped or redirected (or NO_COLOR is set), so
-                // `vlat --summary > file` doesn't fill the file with escapes.
-                use std::io::IsTerminal;
-                if !std::io::stdout().is_terminal() || std::env::var_os("NO_COLOR").is_some() {
-                    args.no_color = true;
-                }
-                app::print_saved_summary(&sess, &args);
-                process::exit(0);
-            }
-            session::SessionCtx::restarted(
-                !args.no_session,
-                args.session_name.clone(),
-                path,
-                sess.name.clone(),
-            )
-        }
-        None => session::SessionCtx::new(!args.no_session, args.session_name.clone()),
-    };
-    if let Some(ref path) = args.debug_log {
-        if let Err(e) = logfile::init(path) {
-            eprintln!("vlat: cannot open log file '{}': {}", path, e);
-            process::exit(1);
-        }
-    }
-    for line in args.config_log_lines() {
-        logfile::write(&line);
-    }
-    if is_restart {
-        logfile::write(&format!(
-            "session: restarting from '{}'",
-            session_ctx.path.display()
-        ));
-    }
-    if let Err(e) = app::run(args, session_ctx).await {
-        eprintln!("vlat: {}", e);
-        process::exit(1);
     }
 }
 

@@ -14,9 +14,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use super::{
-    compute_no_data,
     dialogs::{draw_metric_picker_dialog, DialogMode},
-    layout::{render_dialogs, render_window_label},
+    layout::render_window_label,
     scatter::axis_scale_max,
 };
 use super::{AxisMetric, ViewCtx};
@@ -328,13 +327,10 @@ fn render_radar_field(
 
 // ── public draw entry point ───────────────────────────────────────────────────
 
-#[expect(clippy::too_many_lines)]
 pub fn draw_radar(frame: &mut Frame, states: &[TargetState], radar: &RadarState, ctx: &ViewCtx) {
     let &ViewCtx {
         args,
         mode_labels,
-        col_widths,
-        log_fmt,
         tick,
         dialog,
         sort_order,
@@ -349,27 +345,9 @@ pub fn draw_radar(frame: &mut Frame, states: &[TargetState], radar: &RadarState,
     let col_keys = super::col_keys_visible("radar", show_col_keys, show_headers);
     let area = frame.area();
     let n = states.len() as u16;
-    {
-        let (min_w, min_h) = super::min_size(
-            "radar",
-            states.len(),
-            show_col_keys,
-            show_headers,
-            col_widths,
-            mode_labels,
-            args.column_vis.mode,
-        );
-        if area.width < min_w || area.height < min_h {
-            super::layout::draw_too_small(
-                frame,
-                area.width,
-                area.height,
-                min_w,
-                min_h,
-                &args.theme,
-            );
-            return;
-        }
+    let keys_headers = (show_col_keys, show_headers);
+    if super::layout::too_small_for(frame, "radar", states.len(), keys_headers, mode_labels, ctx) {
+        return;
     }
 
     let rows_per_target: u16 = if !show_headers { 0 } else { 1 };
@@ -430,93 +408,10 @@ pub fn draw_radar(frame: &mut Frame, states: &[TargetState], radar: &RadarState,
 
     // ── target labels just outside the radar circle ───────────────────────────
     if radar_area.width >= 8 && radar_area.height >= 4 {
-        let cx = radar_area.x as f64 + (radar_area.width as f64 - 1.0) / 2.0;
-        let cy = radar_area.y as f64 + (radar_area.height as f64 - 1.0) / 2.0;
-        let rv = r_visual(radar_area.width, radar_area.height);
-
-        for (i, &slot) in sort_order.iter().enumerate() {
-            if slot >= states.len() || i >= radar.target_angles.len() {
-                break;
-            }
-            let ta = radar.target_angles[slot];
-            let label = &states[slot].label;
-            // Strip " (ip)" suffix if present
-            let display = if let Some(pos) = label.rfind(" (") {
-                if label.ends_with(')') {
-                    &label[..pos]
-                } else {
-                    label.as_str()
-                }
-            } else {
-                label.as_str()
-            };
-            let label_len = display.chars().count() as u16;
-
-            let (col_off, row_off) = polar_to_cell(rv * 1.11, 1.0, ta);
-            let anchor_col = (cx + col_off).round() as i32;
-            let anchor_row = (cy - row_off).round() as i32;
-
-            // Horizontal alignment based on east/west position
-            let col_start = if ta.sin() > 0.15 {
-                anchor_col // east: left-align
-            } else if ta.sin() < -0.15 {
-                anchor_col - label_len as i32 // west: right-align
-            } else {
-                anchor_col - label_len as i32 / 2 // north/south: center
-            };
-
-            // Bounds check
-            let col_start = col_start.clamp(
-                radar_area.x as i32,
-                (radar_area.x + radar_area.width) as i32 - label_len as i32,
-            );
-            let row_clamped = anchor_row.clamp(
-                radar_area.y as i32,
-                (radar_area.y + radar_area.height - 1) as i32,
-            );
-            if col_start < 0 {
-                continue;
-            }
-
-            let (cr, cg, cb) = args.theme.target_color(slot);
-            frame.render_widget(
-                Paragraph::new(Span::styled(
-                    display,
-                    Style::default()
-                        .fg(Color::Rgb(cr, cg, cb))
-                        .add_modifier(Modifier::BOLD),
-                )),
-                Rect::new(col_start as u16, row_clamped as u16, label_len, 1),
-            );
-        }
-
+        render_target_labels(frame, radar_area, states, sort_order, radar, args);
         // ── scale labels on reference circles (east of north, small arc) ─────
         if radar.metric_scale > 0.0 {
-            let scale_angle = TAU / 18.0; // 20° from north
-            for &ref_r in &REF_RADII {
-                let v = ref_r * radar.metric_scale;
-                let label = fmt_ring_label(v, radar.metric);
-                let llen = label.len() as u16;
-                let (col_off, row_off) = polar_to_cell(rv * ref_r + 1.2, 1.0, scale_angle);
-                let lcol = (cx + col_off).round() as i32;
-                let lrow = (cy - row_off).round() as i32;
-                if lcol < radar_area.x as i32 || lrow < radar_area.y as i32 {
-                    continue;
-                }
-                if lcol + llen as i32 > (radar_area.x + radar_area.width) as i32 {
-                    continue;
-                }
-                if lrow >= (radar_area.y + radar_area.height) as i32 {
-                    continue;
-                }
-                frame.render_widget(
-                    Paragraph::new(Span::styled(
-                        label,
-                        Style::default().fg(Color::Rgb(REF_COL.0, REF_COL.1, REF_COL.2)),
-                    )),
-                    Rect::new(lcol as u16, lrow as u16, llen, 1),
-                );
-            }
+            render_scale_labels(frame, radar_area, radar);
         }
     }
 
@@ -537,26 +432,112 @@ pub fn draw_radar(frame: &mut Frame, states: &[TargetState], radar: &RadarState,
     if let DialogMode::MetricPicker { cursor } = dialog {
         draw_metric_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, "radar");
     } else {
-        let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-        render_dialogs(
-            frame,
-            area,
-            args,
-            dialog,
-            frozen,
-            sort_mode,
-            states.len(),
-            "radar",
-            tick,
-            !log_fmt.is_empty(),
-            0,
-            no_data,
-            show_col_keys,
-            show_headers,
-        );
+        super::layout::render_view_dialogs(frame, states, ctx, "radar", 0);
     }
 
     if frozen {
         super::dialogs::draw_frozen_notice(frame, area, args.ascii, &args.theme, tick);
+    }
+}
+
+/// Each target's name just outside the circle at its bearing, east-side names
+/// left-aligned, west-side right-aligned.
+fn render_target_labels(
+    frame: &mut Frame,
+    radar_area: Rect,
+    states: &[TargetState],
+    sort_order: &[usize],
+    radar: &RadarState,
+    args: &Args,
+) {
+    let cx = radar_area.x as f64 + (radar_area.width as f64 - 1.0) / 2.0;
+    let cy = radar_area.y as f64 + (radar_area.height as f64 - 1.0) / 2.0;
+    let rv = r_visual(radar_area.width, radar_area.height);
+    for (i, &slot) in sort_order.iter().enumerate() {
+        if slot >= states.len() || i >= radar.target_angles.len() {
+            break;
+        }
+        let ta = radar.target_angles[slot];
+        let label = &states[slot].label;
+        // Strip " (ip)" suffix if present
+        let display = if let Some(pos) = label.rfind(" (") {
+            if label.ends_with(')') {
+                &label[..pos]
+            } else {
+                label.as_str()
+            }
+        } else {
+            label.as_str()
+        };
+        let label_len = display.chars().count() as u16;
+
+        let (col_off, row_off) = polar_to_cell(rv * 1.11, 1.0, ta);
+        let anchor_col = (cx + col_off).round() as i32;
+        let anchor_row = (cy - row_off).round() as i32;
+
+        // Horizontal alignment based on east/west position
+        let col_start = if ta.sin() > 0.15 {
+            anchor_col // east: left-align
+        } else if ta.sin() < -0.15 {
+            anchor_col - label_len as i32 // west: right-align
+        } else {
+            anchor_col - label_len as i32 / 2 // north/south: center
+        };
+
+        // Bounds check
+        let col_start = col_start.clamp(
+            radar_area.x as i32,
+            (radar_area.x + radar_area.width) as i32 - label_len as i32,
+        );
+        let row_clamped = anchor_row.clamp(
+            radar_area.y as i32,
+            (radar_area.y + radar_area.height - 1) as i32,
+        );
+        if col_start < 0 {
+            continue;
+        }
+
+        let (cr, cg, cb) = args.theme.target_color(slot);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                display,
+                Style::default()
+                    .fg(Color::Rgb(cr, cg, cb))
+                    .add_modifier(Modifier::BOLD),
+            )),
+            Rect::new(col_start as u16, row_clamped as u16, label_len, 1),
+        );
+    }
+}
+
+/// The metric value of each reference circle, just east of north.
+fn render_scale_labels(frame: &mut Frame, radar_area: Rect, radar: &RadarState) {
+    let cx = radar_area.x as f64 + (radar_area.width as f64 - 1.0) / 2.0;
+    let cy = radar_area.y as f64 + (radar_area.height as f64 - 1.0) / 2.0;
+    let rv = r_visual(radar_area.width, radar_area.height);
+    let scale_angle = TAU / 18.0; // 20° from north
+    for &ref_r in &REF_RADII {
+        let v = ref_r * radar.metric_scale;
+        let label = fmt_ring_label(v, radar.metric);
+        let llen = label.len() as u16;
+        let (col_off, row_off) = polar_to_cell(rv * ref_r + 1.2, 1.0, scale_angle);
+        let lcol = (cx + col_off).round() as i32;
+        let lrow = (cy - row_off).round() as i32;
+        if lcol < radar_area.x as i32 || lrow < radar_area.y as i32 {
+            continue;
+        }
+        if lcol + llen as i32 > (radar_area.x + radar_area.width) as i32 {
+            continue;
+        }
+        if lrow >= (radar_area.y + radar_area.height) as i32 {
+            continue;
+        }
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                label,
+                Style::default().fg(Color::Rgb(REF_COL.0, REF_COL.1, REF_COL.2)),
+            )),
+            Rect::new(lcol as u16, lrow as u16, llen, 1),
+        );
     }
 }

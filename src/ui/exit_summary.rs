@@ -132,7 +132,6 @@ fn flow(items: Vec<Item>, term_w: usize) -> Vec<Line<'static>> {
 
 /// The summary lines. `ran` is the formatted run time; `term_w` bounds line 1
 /// (exec commands are truncated to fit) and decides where line 2 wraps.
-#[expect(clippy::too_many_lines)]
 pub fn single_exit_lines(
     state: &TargetState,
     mode_label: &str,
@@ -144,54 +143,7 @@ pub fn single_exit_lines(
     let dim = Style::default().add_modifier(Modifier::DIM);
     let hidden = |b: BaseStat| args.hidden_base_stats.contains(&b);
     let mut lines = Vec::with_capacity(3);
-
-    // ── Line 1: wordmark + the single view's header line + run time ──────────
-    // The wordmark in the theme's dark muted tint: it marks whose output this
-    // is without competing with the target name beside it.
-    let mut head: Vec<Span<'static>> = vec![
-        Span::styled("vlat:", Style::default().fg(theme.c(theme.xaxis_dim))),
-        Span::raw(" "),
-    ];
-    {
-        // A mid-flash hostname or an in-flight re-resolve would freeze into the
-        // printed line; the summary wants the plain resting look.
-        let mut s = state.clone();
-        s.threshold_flash = 0;
-        s.resolving = false;
-        let show_badge = super::mode_badge_visible(args.column_vis.mode, &[mode_label.to_string()]);
-        let header = build_header_line(
-            &s,
-            args,
-            false,
-            mode_label,
-            "",
-            0,
-            None,
-            show_badge,
-            mode_label.len(),
-            term_w.saturating_sub(INDENT) as u16,
-            None,
-            false,
-        );
-        // Drop the sort-arrow slot it leads with (the wordmark's space already
-        // separates) and the `↻N` IP-change counter, which line 3 says in words.
-        // It's the ip_change-colored span opening with the counter's glyph.
-        let arrow = if args.ascii { "~" } else { "\u{21bb}" };
-        let is_counter = |sp: &Span| {
-            sp.style.fg == Some(theme.ip_change) && sp.content.trim_start().starts_with(arrow)
-        };
-        head.extend(
-            header
-                .spans
-                .into_iter()
-                .skip(1)
-                .filter(|sp| !is_counter(sp))
-                .map(|sp| Span::styled(sp.content.into_owned(), sp.style)),
-        );
-    }
-    head.push(Span::styled("  ran ", dim));
-    head.push(Span::raw(ran.to_string()));
-    lines.push(Line::from(head));
+    lines.push(exit_head_line(state, mode_label, args, ran, term_w));
 
     // ── Line 2: the stats line, over the whole run ────────────────────────────
     let sent = state.total_sent;
@@ -247,53 +199,130 @@ pub fn single_exit_lines(
         items.push(item("loss", v));
     }
     if replied {
-        for stat in &args.extra_stats {
-            if *stat == ExtraStat::Quality {
-                // Styled like the single view's quality cell.
-                let cell = run_quality_cell(state, args.warn_rtt);
-                let style = match cell {
-                    QualityCell::NoData => dim,
-                    QualityCell::NoReply => Style::default().fg(theme.drop_color),
-                    QualityCell::Good => Style::default()
-                        .fg(theme.rtt_good)
-                        .add_modifier(Modifier::DIM),
-                    QualityCell::Word(Quality::Slow | Quality::Degraded, _) => {
-                        Style::default().fg(theme.rtt_warn)
-                    }
-                    QualityCell::Word(_, _) => Style::default().fg(theme.ip_change),
-                };
-                items.push(item(
-                    "quality",
-                    vec![Span::styled(cell.text(args.ascii), style)],
-                ));
-                continue;
-            }
-            let it = match stat {
-                ExtraStat::Mtr => Some((
-                    "mtr",
-                    state
-                        .life_mtr()
-                        .map_or_else(|| "\u{221e}".to_string(), fmt_rtt),
-                )),
-                ExtraStat::Std => Some(("std", fmt_rtt(state.life_stddev()))),
-                ExtraStat::P01 => Some(("p01", fmt_rtt(state.life_p01()))),
-                ExtraStat::P10 => Some(("p10", fmt_rtt(state.life_p10()))),
-                ExtraStat::P50 => Some(("p50", fmt_rtt(state.life_median()))),
-                ExtraStat::P95 => Some(("p95", fmt_rtt(state.life_p95()))),
-                ExtraStat::P99 => Some(("p99", fmt_rtt(state.life_p99()))),
-                ExtraStat::Cv => Some(("cv", fmt_cv(state.life_cv()))),
-                ExtraStat::Jitpct => Some(("jitpct", fmt_jitpct(state.life_jitter_pct()))),
-                ExtraStat::Srtt if state.srtt > 0.0 => Some(("srtt", fmt_rtt(state.srtt))),
-                // Widgets, the live status text and ages: nothing to say after the run.
-                _ => None,
-            };
-            if let Some((label, v)) = it {
-                items.push(item(label, val(v)));
-            }
-        }
+        items.extend(
+            args.extra_stats
+                .iter()
+                .filter_map(|stat| exit_extra_item(stat, state, args)),
+        );
     }
     lines.extend(flow(items, term_w));
 
+    lines.extend(flow(exit_count_items(state, args), term_w));
+    lines
+}
+
+/// Line 1: the wordmark, the single view's header line, and the run time.
+fn exit_head_line(
+    state: &TargetState,
+    mode_label: &str,
+    args: &Args,
+    ran: &str,
+    term_w: usize,
+) -> Line<'static> {
+    let theme = &args.theme;
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    // ── Line 1: wordmark + the single view's header line + run time ──────────
+    // The wordmark in the theme's dark muted tint: it marks whose output this
+    // is without competing with the target name beside it.
+    let mut head: Vec<Span<'static>> = vec![
+        Span::styled("vlat:", Style::default().fg(theme.c(theme.xaxis_dim))),
+        Span::raw(" "),
+    ];
+    {
+        // A mid-flash hostname or an in-flight re-resolve would freeze into the
+        // printed line; the summary wants the plain resting look.
+        let mut s = state.clone();
+        s.threshold_flash = 0;
+        s.resolving = false;
+        let show_badge = super::mode_badge_visible(args.column_vis.mode, &[mode_label.to_string()]);
+        let header = build_header_line(
+            &s,
+            args,
+            false,
+            mode_label,
+            "",
+            0,
+            None,
+            show_badge,
+            mode_label.len(),
+            term_w.saturating_sub(INDENT) as u16,
+            None,
+            false,
+        );
+        // Drop the sort-arrow slot it leads with (the wordmark's space already
+        // separates) and the `↻N` IP-change counter, which line 3 says in words.
+        // It's the ip_change-colored span opening with the counter's glyph.
+        let arrow = if args.ascii { "~" } else { "\u{21bb}" };
+        let is_counter = |sp: &Span| {
+            sp.style.fg == Some(theme.ip_change) && sp.content.trim_start().starts_with(arrow)
+        };
+        head.extend(
+            header
+                .spans
+                .into_iter()
+                .skip(1)
+                .filter(|sp| !is_counter(sp))
+                .map(|sp| Span::styled(sp.content.into_owned(), sp.style)),
+        );
+    }
+    head.push(Span::styled("  ran ", dim));
+    head.push(Span::raw(ran.to_string()));
+    Line::from(head)
+}
+
+/// One extra stat for line 2, over the whole run; `None` for the widgets, the
+/// live status text and ages, which have nothing to say after the run.
+fn exit_extra_item(stat: &ExtraStat, state: &TargetState, args: &Args) -> Option<Item> {
+    let theme = &args.theme;
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    if *stat == ExtraStat::Quality {
+        // Styled like the single view's quality cell.
+        let cell = run_quality_cell(state, args.warn_rtt);
+        let style = match cell {
+            QualityCell::NoData => dim,
+            QualityCell::NoReply => Style::default().fg(theme.drop_color),
+            QualityCell::Good => Style::default()
+                .fg(theme.rtt_good)
+                .add_modifier(Modifier::DIM),
+            QualityCell::Word(Quality::Slow | Quality::Degraded, _) => {
+                Style::default().fg(theme.rtt_warn)
+            }
+            QualityCell::Word(_, _) => Style::default().fg(theme.ip_change),
+        };
+        return Some(item(
+            "quality",
+            vec![Span::styled(cell.text(args.ascii), style)],
+        ));
+    }
+    let it = match stat {
+        ExtraStat::Mtr => Some((
+            "mtr",
+            state
+                .life_mtr()
+                .map_or_else(|| "\u{221e}".to_string(), fmt_rtt),
+        )),
+        ExtraStat::Std => Some(("std", fmt_rtt(state.life_stddev()))),
+        ExtraStat::P01 => Some(("p01", fmt_rtt(state.life_p01()))),
+        ExtraStat::P10 => Some(("p10", fmt_rtt(state.life_p10()))),
+        ExtraStat::P50 => Some(("p50", fmt_rtt(state.life_median()))),
+        ExtraStat::P95 => Some(("p95", fmt_rtt(state.life_p95()))),
+        ExtraStat::P99 => Some(("p99", fmt_rtt(state.life_p99()))),
+        ExtraStat::Cv => Some(("cv", fmt_cv(state.life_cv()))),
+        ExtraStat::Jitpct => Some(("jitpct", fmt_jitpct(state.life_jitter_pct()))),
+        ExtraStat::Srtt if state.srtt > 0.0 => Some(("srtt", fmt_rtt(state.srtt))),
+        // Widgets, the live status text and ages: nothing to say after the run.
+        _ => None,
+    };
+    it.map(|(label, v)| item(label, val(v)))
+}
+
+/// Line 3: sent and received, then dups and address changes when there were
+/// any.
+fn exit_count_items(state: &TargetState, args: &Args) -> Vec<Item> {
+    let theme = &args.theme;
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let sent = state.total_sent;
+    let received = sent.saturating_sub(state.drops as u64);
     // ── Line 3: the counts ────────────────────────────────────────────────────
     let recv_style = if sent > 0 && received == 0 {
         Style::default()
@@ -330,8 +359,7 @@ pub fn single_exit_lines(
             )],
         ));
     }
-    lines.extend(flow(counts, term_w));
-    lines
+    counts
 }
 
 #[cfg(test)]

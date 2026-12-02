@@ -536,7 +536,6 @@ impl TargetState {
     }
 
     /// `record_result` with an explicit clock (tests and simulations).
-    #[expect(clippy::too_many_lines)]
     pub fn record_result_at(
         &mut self,
         now: Instant,
@@ -563,145 +562,166 @@ impl TargetState {
         let prev_up = self.last_up;
 
         match outcome {
-            Ok(rtt_ms) => {
-                self.last_was_drop = false;
-                self.last_up = Some(now);
-                if self.first_success_idx.is_none() {
-                    self.first_success_idx = Some(idx);
-                }
-
-                // Compute p95 of the last 20 window entries BEFORE adding the current sample,
-                // so the new probe is scored against prior behavior, not its own influence.
-                let pre_push_len = self.window.len();
-                let recent_p95 = self.recent_p95_n(20);
-
-                self.window.push((now, rtt_ms));
-                self.life_rtt_hist.insert(rtt_ms);
-
-                // pct deviation of current probe relative to the pre-push p95.
-                // Negative = better than usual, positive = worse than usual.
-                let pct = if recent_p95 > 0.0 {
-                    (rtt_ms - recent_p95) / recent_p95
-                } else {
-                    0.0
-                };
-                self.current_pct = pct;
-
-                // warning_streak: consecutive probes above recent p95.
-                // Guard: require at least 10 pre-push samples so p95 is meaningful.
-                if pre_push_len >= 10 && pct > 0.0 {
-                    self.warning_streak += 1;
-                } else {
-                    self.warning_streak = 0;
-                }
-
-                if self.last_rtt > 0.0 {
-                    self.current_jitter = (rtt_ms - self.last_rtt).abs();
-                    self.jitter_sum += self.current_jitter;
-                    self.jitter_count += 1;
-                    self.life_jitter_hist.insert(self.current_jitter);
-                    // Tagged with the earlier reply's time (see `jitter_window`).
-                    let pair_start = prev_up.unwrap_or(now);
-                    if !self.is_expired(pair_start, now, window_secs) {
-                        self.jitter_window.push((pair_start, self.current_jitter));
-                    }
-                }
-
-                // color_score momentum: pushed by pct deviation, decays 12% per probe.
-                // Dead band: no push unless probe is meaningfully above p95 (+25%) or
-                // clearly below average (-50%).  Keeps stable targets at score ≈ 0.
-                if self.window.len() >= 3 {
-                    let push = if pct > 0.25 {
-                        pct * 3.0
-                    } else if pct < -0.50 {
-                        pct * 2.0
-                    } else {
-                        0.0
-                    };
-                    self.color_score = (self.color_score + push).clamp(-3.0, 3.0);
-                }
-                self.color_score *= 0.88;
-
-                self.latency_sum += rtt_ms;
-                self.latency_sq_sum += rtt_ms * rtt_ms;
-                self.lifetime_min = self.lifetime_min.min(rtt_ms);
-                self.lifetime_max = self.lifetime_max.max(rtt_ms);
-                self.history[idx] = Sample::Hit(rtt_ms);
-
-                // Bake the circle tier at arrival time using the pre-push p95.
-                // Enough history required; fall back to tier 1 (normal) during warmup.
-                let tier = if pre_push_len >= 5 {
-                    pct_to_circle_tier(pct)
-                } else {
-                    1
-                };
-                if idx < self.circle_history.len() {
-                    self.circle_history[idx] = tier;
-                }
-                if dup {
-                    self.dups += 1;
-                    self.win_dups += 1;
-                    self.win_dup_times.push(now);
-                }
-
-                self.last_scale = scale_bucket(self.win_max());
-                self.last_rtt = rtt_ms;
-                self.graph_interval_max = self.graph_interval_max.max(rtt_ms);
-
-                // RFC 6298 smoothed RTT (α=1/8) and variance (β=1/4)
-                if self.srtt == 0.0 {
-                    self.srtt = rtt_ms;
-                    self.rttvar = rtt_ms / 2.0;
-                } else {
-                    self.rttvar = 0.75 * self.rttvar + 0.25 * (self.srtt - rtt_ms).abs();
-                    self.srtt = 0.875 * self.srtt + 0.125 * rtt_ms;
-                }
-                if self.cur_drop_streak >= crate::constants::GRADE_OUTAGE_MIN_DROPS {
-                    self.recovered_at = Some(now);
-                }
-                self.cur_drop_streak = 0;
-
-                // EMA toward max(500ms, 1.5 × win_mtr). Falls back to win_avg when
-                // mtr is undefined (100% loss window). Alpha=0.15: ~7 samples to track.
-                let target_ms = {
-                    let mtr = self
-                        .win_mtr()
-                        .unwrap_or_else(|| self.win_avg().max(500.0 / 1.5));
-                    (mtr * 1.5).max(500.0)
-                };
-                self.display_timeout_ms = self.display_timeout_ms * 0.85 + target_ms * 0.15;
-            }
-            Err(()) => {
-                self.last_was_drop = true;
-                self.graph_interval_drop = true;
-                self.drop_flash = 6;
-                self.drops += 1;
-                self.win_drops += 1;
-                self.win_drop_times.push(now);
-                self.last_drop_at = Some(now);
-                self.history[idx] = Sample::Drop;
-                if idx < self.circle_history.len() {
-                    self.circle_history[idx] = 255; // drop sentinel - tier lookup not used for drops
-                }
-                self.cur_drop_streak += 1;
-                if self.cur_drop_streak == 1 {
-                    self.win_drop_event_times.push(now);
-                    self.last_drop_events = [Some(now), self.last_drop_events[0]];
-                }
-                if self.cur_drop_streak == crate::constants::GRADE_OUTAGE_MIN_DROPS {
-                    self.win_outage_times.push(now);
-                    self.last_outage_at = Some(now);
-                }
-                if self.cur_drop_streak > self.max_drop_streak {
-                    self.max_drop_streak = self.cur_drop_streak;
-                }
-            }
+            Ok(rtt_ms) => self.record_hit(now, idx, rtt_ms, window_secs, dup, prev_up),
+            Err(()) => self.record_drop(now, idx),
         }
         self.refresh_medians(now);
         if outcome.is_ok() {
             self.update_baseline(now);
         }
         self.regrade_fresh(now);
+    }
+
+    /// The bookkeeping for a reply of `rtt_ms` in history slot `idx`.
+    /// `prev_up` is when the previous reply came in.
+    fn record_hit(
+        &mut self,
+        now: Instant,
+        idx: usize,
+        rtt_ms: f64,
+        window_secs: u64,
+        dup: bool,
+        prev_up: Option<Instant>,
+    ) {
+        self.last_was_drop = false;
+        self.last_up = Some(now);
+        if self.first_success_idx.is_none() {
+            self.first_success_idx = Some(idx);
+        }
+
+        // Compute p95 of the last 20 window entries BEFORE adding the current sample,
+        // so the new probe is scored against prior behavior, not its own influence.
+        let pre_push_len = self.window.len();
+        let recent_p95 = self.recent_p95_n(20);
+
+        self.window.push((now, rtt_ms));
+        self.life_rtt_hist.insert(rtt_ms);
+
+        // pct deviation of current probe relative to the pre-push p95.
+        // Negative = better than usual, positive = worse than usual.
+        let pct = if recent_p95 > 0.0 {
+            (rtt_ms - recent_p95) / recent_p95
+        } else {
+            0.0
+        };
+        self.current_pct = pct;
+
+        // warning_streak: consecutive probes above recent p95.
+        // Guard: require at least 10 pre-push samples so p95 is meaningful.
+        if pre_push_len >= 10 && pct > 0.0 {
+            self.warning_streak += 1;
+        } else {
+            self.warning_streak = 0;
+        }
+
+        if self.last_rtt > 0.0 {
+            self.current_jitter = (rtt_ms - self.last_rtt).abs();
+            self.jitter_sum += self.current_jitter;
+            self.jitter_count += 1;
+            self.life_jitter_hist.insert(self.current_jitter);
+            // Tagged with the earlier reply's time (see `jitter_window`).
+            let pair_start = prev_up.unwrap_or(now);
+            if !self.is_expired(pair_start, now, window_secs) {
+                self.jitter_window.push((pair_start, self.current_jitter));
+            }
+        }
+
+        // color_score momentum: pushed by pct deviation, decays 12% per probe.
+        // Dead band: no push unless probe is meaningfully above p95 (+25%) or
+        // clearly below average (-50%).  Keeps stable targets at score ≈ 0.
+        if self.window.len() >= 3 {
+            let push = if pct > 0.25 {
+                pct * 3.0
+            } else if pct < -0.50 {
+                pct * 2.0
+            } else {
+                0.0
+            };
+            self.color_score = (self.color_score + push).clamp(-3.0, 3.0);
+        }
+        self.color_score *= 0.88;
+
+        self.latency_sum += rtt_ms;
+        self.latency_sq_sum += rtt_ms * rtt_ms;
+        self.lifetime_min = self.lifetime_min.min(rtt_ms);
+        self.lifetime_max = self.lifetime_max.max(rtt_ms);
+        self.history[idx] = Sample::Hit(rtt_ms);
+
+        // Bake the circle tier at arrival time using the pre-push p95.
+        // Enough history required; fall back to tier 1 (normal) during warmup.
+        let tier = if pre_push_len >= 5 {
+            pct_to_circle_tier(pct)
+        } else {
+            1
+        };
+        if idx < self.circle_history.len() {
+            self.circle_history[idx] = tier;
+        }
+        if dup {
+            self.dups += 1;
+            self.win_dups += 1;
+            self.win_dup_times.push(now);
+        }
+
+        self.last_scale = scale_bucket(self.win_max());
+        self.last_rtt = rtt_ms;
+        self.graph_interval_max = self.graph_interval_max.max(rtt_ms);
+
+        self.update_smoothed(now, rtt_ms);
+    }
+
+    /// Smoothed RTT and variance, outage recovery, and the display timeout,
+    /// after a reply of `rtt_ms`.
+    fn update_smoothed(&mut self, now: Instant, rtt_ms: f64) {
+        // RFC 6298 smoothed RTT (α=1/8) and variance (β=1/4)
+        if self.srtt == 0.0 {
+            self.srtt = rtt_ms;
+            self.rttvar = rtt_ms / 2.0;
+        } else {
+            self.rttvar = 0.75 * self.rttvar + 0.25 * (self.srtt - rtt_ms).abs();
+            self.srtt = 0.875 * self.srtt + 0.125 * rtt_ms;
+        }
+        if self.cur_drop_streak >= crate::constants::GRADE_OUTAGE_MIN_DROPS {
+            self.recovered_at = Some(now);
+        }
+        self.cur_drop_streak = 0;
+
+        // EMA toward max(500ms, 1.5 × win_mtr). Falls back to win_avg when
+        // mtr is undefined (100% loss window). Alpha=0.15: ~7 samples to track.
+        let target_ms = {
+            let mtr = self
+                .win_mtr()
+                .unwrap_or_else(|| self.win_avg().max(500.0 / 1.5));
+            (mtr * 1.5).max(500.0)
+        };
+        self.display_timeout_ms = self.display_timeout_ms * 0.85 + target_ms * 0.15;
+    }
+
+    /// The bookkeeping for a drop in history slot `idx`.
+    fn record_drop(&mut self, now: Instant, idx: usize) {
+        self.last_was_drop = true;
+        self.graph_interval_drop = true;
+        self.drop_flash = 6;
+        self.drops += 1;
+        self.win_drops += 1;
+        self.win_drop_times.push(now);
+        self.last_drop_at = Some(now);
+        self.history[idx] = Sample::Drop;
+        if idx < self.circle_history.len() {
+            self.circle_history[idx] = 255; // drop sentinel - tier lookup not used for drops
+        }
+        self.cur_drop_streak += 1;
+        if self.cur_drop_streak == 1 {
+            self.win_drop_event_times.push(now);
+            self.last_drop_events = [Some(now), self.last_drop_events[0]];
+        }
+        if self.cur_drop_streak == crate::constants::GRADE_OUTAGE_MIN_DROPS {
+            self.win_outage_times.push(now);
+            self.last_outage_at = Some(now);
+        }
+        if self.cur_drop_streak > self.max_drop_streak {
+            self.max_drop_streak = self.cur_drop_streak;
+        }
     }
 
     /// Moves `baseline_rtt` toward the current window median, weighted by the

@@ -385,7 +385,6 @@ pub(super) struct SummaryOpts<'a> {
 /// `opts.width` leaves columns out and says which. Returns the width of the
 /// widest row printed.
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub(super) fn print_summary(
     states: &[TargetState],
     mode_labels: &[String],
@@ -402,110 +401,13 @@ pub(super) fn print_summary(
     // nothing out - they only flow onto more lines - so they fit the terminal
     // even when `opts.width` asks for full width.
     if states.len() == 1 && deleted.is_empty() {
-        let term_w = opts.width.or_else(summary_width).unwrap_or(usize::MAX);
-        let mode = mode_labels.first().map(String::as_str).unwrap_or("");
-        let mut widest = 0;
-        for line in crate::ui::exit_summary::single_exit_lines(
-            &states[0],
-            mode,
-            args,
-            &fmt_duration(elapsed_secs),
-            term_w,
-        ) {
-            widest = widest.max(line.width());
-            println!("{}", line_to_ansi(&line, args.no_color));
-        }
-        return widest;
+        return print_single_summary(&states[0], mode_labels, args, elapsed_secs, opts);
     }
-    use ratatui::style::Color;
-    let nc = args.no_color;
-    let theme = &args.theme;
-
-    // ANSI helpers - all return plain strings when no_color is set.
-    let dim = |s: &str| -> String {
-        if nc {
-            s.to_string()
-        } else {
-            format!("\x1b[2m{}\x1b[0m", s)
-        }
-    };
-    let bold = |s: &str| -> String {
-        if nc {
-            s.to_string()
-        } else {
-            format!("\x1b[1m{}\x1b[0m", s)
-        }
-    };
-    let rgb = |r: u8, g: u8, b: u8, s: &str| -> String {
-        if nc {
-            s.to_string()
-        } else {
-            format!("\x1b[38;2;{};{};{}m{}\x1b[0m", r, g, b, s)
-        }
-    };
-    // Apply a ratatui Color as an ANSI foreground escape.
-    let color_ansi = |c: Color, s: &str| -> String {
-        if nc {
-            return s.to_string();
-        }
-        match c {
-            Color::Rgb(r, g, b) => format!("\x1b[38;2;{};{};{}m{}\x1b[0m", r, g, b, s),
-            Color::Red => format!("\x1b[31m{}\x1b[0m", s),
-            Color::Yellow => format!("\x1b[33m{}\x1b[0m", s),
-            Color::Green => format!("\x1b[32m{}\x1b[0m", s),
-            Color::Cyan => format!("\x1b[36m{}\x1b[0m", s),
-            Color::White => format!("\x1b[97m{}\x1b[0m", s),
-            _ => format!("\x1b[37m{}\x1b[0m", s),
-        }
-    };
-    // Same, but bold - matches the live stats view's name-column style
-    // (`Style::default().fg(color).add_modifier(Modifier::BOLD)`).
-    let bold_color_ansi = |c: Color, s: &str| -> String {
-        if nc {
-            return s.to_string();
-        }
-        match c {
-            Color::Rgb(r, g, b) => format!("\x1b[1;38;2;{};{};{}m{}\x1b[0m", r, g, b, s),
-            Color::Red => format!("\x1b[1;31m{}\x1b[0m", s),
-            Color::Yellow => format!("\x1b[1;33m{}\x1b[0m", s),
-            Color::Green => format!("\x1b[1;32m{}\x1b[0m", s),
-            Color::Cyan => format!("\x1b[1;36m{}\x1b[0m", s),
-            Color::White => format!("\x1b[1;97m{}\x1b[0m", s),
-            _ => format!("\x1b[1;37m{}\x1b[0m", s),
-        }
-    };
-
-    // Color an avg-latency value using the theme gradient.
-    let latency_color = |ms: f64, text: &str| -> String {
-        if nc || text == "—" {
-            return text.to_string();
-        }
-        color_ansi(theme.latency_threshold_color(ms), text)
-    };
-
-    // Color a protocol mode string using theme mode colors - matches the live
-    // stats view's mode badge (`Style::default().fg(mode_color).add_modifier(Modifier::DIM)`).
-    let fmt_type = |proto: &str, width: usize| -> String {
-        let padded = format!("{:<width$}", proto, width = width);
-        if nc {
-            return padded;
-        }
-        let (r, g, b) = match proto {
-            "icmp" => theme.mode_icmp,
-            "udp" => theme.mode_udp,
-            "tcp" => theme.mode_tcp,
-            "http" => theme.mode_http,
-            "https" => theme.mode_https,
-            "dns" => theme.mode_dns,
-            "tls" => theme.mode_tls,
-            _ => theme.mode_other,
-        };
-        format!("\x1b[2;38;2;{};{};{}m{}\x1b[0m", r, g, b, padded)
-    };
+    let ansi = Ansi(args.no_color);
 
     // Build a combined list: (state_ref, mode_label, was_deleted, exec_cmd)
     let empty_exec = String::new();
-    let all: Vec<(&TargetState, &str, bool, &str)> = states
+    let all: Vec<SummaryRow> = states
         .iter()
         .zip(mode_labels.iter())
         .zip(exec_cmds.iter())
@@ -523,19 +425,6 @@ pub(super) fn print_summary(
         )
         .collect();
 
-    // Per-target identity color for the name column - matches the live stats
-    // view: a cycling palette color per target when multiple targets are
-    // shown, or the single-target hostname color otherwise.
-    let all_len = all.len();
-    let ident_color = |idx: usize| -> Color {
-        if all_len > 1 {
-            let (r, g, b) = theme.target_color(idx);
-            Color::Rgb(r, g, b)
-        } else {
-            theme.hostname
-        }
-    };
-
     if all.is_empty() {
         return 0;
     }
@@ -543,8 +432,6 @@ pub(super) fn print_summary(
     let any_deleted = !deleted.is_empty();
     let term_w = opts.width.unwrap_or(usize::MAX);
     let rule_char = if args.ascii { "-" } else { "\u{2500}" };
-    let ell = if args.ascii { "..." } else { "\u{2026}" };
-    let ell_w = ell.chars().count();
 
     // ── Stat columns ────────────────────────────────────────────────────────
     // The live views' columns, over the whole run: avg, range, jitter and loss
@@ -552,72 +439,263 @@ pub(super) fn print_summary(
     // any target had some, the number columns that are on (p95 by default),
     // then sent and received. No units on the values (times are all ms); each
     // column is as wide as its widest value; one line per target, never wrapped.
-    use crate::cli::{BaseStat, ExtraStat};
-    use crate::ui::{fmt_cv, fmt_jitpct, fmt_rtt, fmt_rtt_nodec};
-    let hidden = |b: BaseStat| args.hidden_base_stats.contains(&b);
-    let dash = "\u{2014}";
-    let answered = |s: &TargetState| s.life_replies() > 0;
-    let any_dups = all.iter().any(|(s, _, _, _)| s.dups > 0);
-    let any_changes = all.iter().any(|(s, _, _, _)| s.ip_changes > 0);
-    let show_totals = all.len() > 1;
-    let count_pct = |n: u64, of: u64| -> String {
-        if n == 0 {
-            "0".to_string()
+    let mut items: Vec<Item> = Vec::new();
+    push_rtt_columns(&mut items, &all, args, ansi);
+    push_delivery_columns(&mut items, &all, args, ansi);
+    push_extra_columns(&mut items, &all, args, ansi);
+    push_count_columns(&mut items, &all, args, ansi);
+
+    // ── Identity columns ─────────────────────────────────────────────────────
+    let ident = SummaryIdent::new(&all, args, any_deleted);
+
+    // ── Fit to the terminal ──────────────────────────────────────────────────
+    let widths: Vec<usize> = items.iter().map(|it| it.width()).collect();
+    let prios: Vec<Option<u32>> = items.iter().map(|it| it.prio).collect();
+    let fit = fit_summary_columns(
+        term_w,
+        &widths,
+        &prios,
+        ident.del_w,
+        ident.full_label_w,
+        &|label_w, addr_on| ident.width(label_w, addr_on),
+    );
+    let SummaryFit {
+        keep,
+        label_w: label_width,
+        addr_on,
+    } = fit;
+    let group: Vec<usize> = (0..items.len()).filter(|&i| keep[i]).collect();
+    let stats_w = summary_stats_width(&widths, &keep);
+    let line_w = ident.width(label_width, addr_on)
+        + if group.is_empty() { 0 } else { 2 + stats_w }
+        + ident.del_w;
+
+    let table = SummaryTable {
+        all: &all,
+        items: &items,
+        group: &group,
+        ident: &ident,
+        label_width,
+        addr_on,
+        args,
+        ansi,
+    };
+    println!("{}", ansi.dim(&table.header()));
+    let rule = format!(
+        "  {}",
+        ansi.dim(&rule_char.repeat(line_w.saturating_sub(2)))
+    );
+    println!("{}", rule);
+    for row_idx in 0..all.len() {
+        println!("{}", table.row(row_idx));
+    }
+
+    // ── Totals: sums the delivery columns so a multi-target run has an
+    // at-a-glance health check without adding up rows by eye.
+    if all.len() > 1 {
+        println!("{}", rule);
+        println!("{}", table.totals().trim_end());
+    }
+
+    // ── What didn't fit, so nothing vanishes silently ───────────────────────
+    let mut left_out: Vec<&str> = (0..items.len())
+        .filter(|&i| !keep[i])
+        .map(|i| items[i].labels[0].as_str())
+        .collect();
+    if !addr_on {
+        left_out.push("addr");
+    }
+    println!();
+    if !left_out.is_empty() {
+        print_left_out(&left_out, opts.more_cmd, term_w, ansi);
+    }
+    println!(
+        "  {}",
+        ansi.dim(&format!(
+            "total time running: {}",
+            fmt_duration(elapsed_secs)
+        ))
+    );
+    line_w
+}
+
+/// The one-target summary: three lines shaped like the single view. Returns
+/// the widest line's width.
+fn print_single_summary(
+    state: &TargetState,
+    mode_labels: &[String],
+    args: &Args,
+    elapsed_secs: u64,
+    opts: &SummaryOpts,
+) -> usize {
+    let term_w = opts.width.or_else(summary_width).unwrap_or(usize::MAX);
+    let mode = mode_labels.first().map(String::as_str).unwrap_or("");
+    let mut widest = 0;
+    for line in crate::ui::exit_summary::single_exit_lines(
+        state,
+        mode,
+        args,
+        &fmt_duration(elapsed_secs),
+        term_w,
+    ) {
+        widest = widest.max(line.width());
+        println!("{}", line_to_ansi(&line, args.no_color));
+    }
+    widest
+}
+
+/// One summary row: (state, mode label, was deleted, exec command).
+type SummaryRow<'a> = (&'a TargetState, &'a str, bool, &'a str);
+
+/// ANSI styling for the summary; every method returns the text unstyled when
+/// colour is off (the flag).
+#[derive(Clone, Copy)]
+struct Ansi(bool);
+
+impl Ansi {
+    fn dim(self, s: &str) -> String {
+        if self.0 {
+            s.to_string()
         } else {
-            format!(
-                "{} ({:.1}%)",
-                fmt_thousands(n),
-                n as f64 / of.max(1) as f64 * 100.0
-            )
+            format!("\x1b[2m{}\x1b[0m", s)
+        }
+    }
+
+    fn bold(self, s: &str) -> String {
+        if self.0 {
+            s.to_string()
+        } else {
+            format!("\x1b[1m{}\x1b[0m", s)
+        }
+    }
+
+    fn rgb(self, r: u8, g: u8, b: u8, s: &str) -> String {
+        if self.0 {
+            s.to_string()
+        } else {
+            format!("\x1b[38;2;{};{};{}m{}\x1b[0m", r, g, b, s)
+        }
+    }
+
+    /// A ratatui Color as an ANSI foreground escape.
+    fn color(self, c: ratatui::style::Color, s: &str) -> String {
+        use ratatui::style::Color;
+        if self.0 {
+            return s.to_string();
+        }
+        match c {
+            Color::Rgb(r, g, b) => format!("\x1b[38;2;{};{};{}m{}\x1b[0m", r, g, b, s),
+            Color::Red => format!("\x1b[31m{}\x1b[0m", s),
+            Color::Yellow => format!("\x1b[33m{}\x1b[0m", s),
+            Color::Green => format!("\x1b[32m{}\x1b[0m", s),
+            Color::Cyan => format!("\x1b[36m{}\x1b[0m", s),
+            Color::White => format!("\x1b[97m{}\x1b[0m", s),
+            _ => format!("\x1b[37m{}\x1b[0m", s),
+        }
+    }
+
+    /// Same, but bold - matches the live stats view's name-column style
+    /// (`Style::default().fg(color).add_modifier(Modifier::BOLD)`).
+    fn bold_color(self, c: ratatui::style::Color, s: &str) -> String {
+        use ratatui::style::Color;
+        if self.0 {
+            return s.to_string();
+        }
+        match c {
+            Color::Rgb(r, g, b) => format!("\x1b[1;38;2;{};{};{}m{}\x1b[0m", r, g, b, s),
+            Color::Red => format!("\x1b[1;31m{}\x1b[0m", s),
+            Color::Yellow => format!("\x1b[1;33m{}\x1b[0m", s),
+            Color::Green => format!("\x1b[1;32m{}\x1b[0m", s),
+            Color::Cyan => format!("\x1b[1;36m{}\x1b[0m", s),
+            Color::White => format!("\x1b[1;97m{}\x1b[0m", s),
+            _ => format!("\x1b[1;37m{}\x1b[0m", s),
+        }
+    }
+}
+
+const SUMMARY_DASH: &str = "\u{2014}";
+
+// Drop priority when the table is too wide: higher goes first, `None`
+// never goes. Extra columns go right to left, then dup/changes, then
+// received, sent, jitter and range; avg and loss always stay.
+const P_RANGE: u32 = 10;
+const P_JITTER: u32 = 20;
+const P_SENT: u32 = 30;
+const P_RECV: u32 = 40;
+const P_DUP: u32 = 50;
+const P_CHANGES: u32 = 60;
+const P_EXTRA: u32 = 100;
+
+fn answered(s: &TargetState) -> bool {
+    s.life_replies() > 0
+}
+
+fn is_dash(v: &str) -> bool {
+    v.trim() == SUMMARY_DASH || v.trim() == "~"
+}
+
+fn count_pct(n: u64, of: u64) -> String {
+    if n == 0 {
+        "0".to_string()
+    } else {
+        format!(
+            "{} ({:.1}%)",
+            fmt_thousands(n),
+            n as f64 / of.max(1) as f64 * 100.0
+        )
+    }
+}
+
+/// One column from plain per-row values (right-aligned to the widest of
+/// value, label and total), each cell colored by `paint(row, padded)`.
+fn push_column(
+    items: &mut Vec<Item>,
+    label: &str,
+    prio: Option<u32>,
+    vals: Vec<String>,
+    total: Option<String>,
+    paint: &dyn Fn(usize, &str) -> String,
+    paint_total: &dyn Fn(&str) -> String,
+) {
+    let w = vals
+        .iter()
+        .chain(total.iter())
+        .map(|v| v.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(label.chars().count());
+    let cells = vals
+        .iter()
+        .enumerate()
+        .map(|(i, v)| paint(i, &format!("{:>w$}", v)))
+        .collect();
+    let total = total.map(|t| paint_total(&format!("{:>w$}", t)));
+    items.push(Item {
+        labels: vec![label.to_string()],
+        widths: vec![w],
+        cells: vec![cells],
+        totals: vec![total],
+        prio,
+    });
+}
+
+fn plain_total(v: &str) -> String {
+    v.to_string()
+}
+
+/// avg, range and jitter, unless hidden.
+fn push_rtt_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, ansi: Ansi) {
+    use crate::cli::BaseStat;
+    use crate::ui::{fmt_rtt, fmt_rtt_nodec};
+    let hidden = |b: BaseStat| args.hidden_base_stats.contains(&b);
+    let dash = SUMMARY_DASH;
+    let dim_dash = |_: usize, v: &str| {
+        if is_dash(v) {
+            ansi.dim(v)
+        } else {
+            v.to_string()
         }
     };
-
-    // Drop priority when the table is too wide: higher goes first, `None`
-    // never goes. Extra columns go right to left, then dup/changes, then
-    // received, sent, jitter and range; avg and loss always stay.
-    const P_RANGE: u32 = 10;
-    const P_JITTER: u32 = 20;
-    const P_SENT: u32 = 30;
-    const P_RECV: u32 = 40;
-    const P_DUP: u32 = 50;
-    const P_CHANGES: u32 = 60;
-    const P_EXTRA: u32 = 100;
-
-    let mut items: Vec<Item> = Vec::new();
-    // One column from plain per-row values (right-aligned to the widest of
-    // value, label and total), each cell colored by `paint(row, padded)`.
-    let mut push = |label: &str,
-                    prio: Option<u32>,
-                    vals: Vec<String>,
-                    total: Option<String>,
-                    paint: &dyn Fn(usize, &str) -> String,
-                    paint_total: &dyn Fn(&str) -> String| {
-        let w = vals
-            .iter()
-            .chain(total.iter())
-            .map(|v| v.chars().count())
-            .max()
-            .unwrap_or(0)
-            .max(label.chars().count());
-        let cells = vals
-            .iter()
-            .enumerate()
-            .map(|(i, v)| paint(i, &format!("{:>w$}", v)))
-            .collect();
-        let total = total.map(|t| paint_total(&format!("{:>w$}", t)));
-        items.push(Item {
-            labels: vec![label.to_string()],
-            widths: vec![w],
-            cells: vec![cells],
-            totals: vec![total],
-            prio,
-        });
-    };
-    let plain = |_: usize, v: &str| v.to_string();
-    let plain_total = |v: &str| v.to_string();
-    let is_dash = |v: &str| v.trim() == dash || v.trim() == "~";
-    let dim_dash = |_: usize, v: &str| if is_dash(v) { dim(v) } else { v.to_string() };
-
     if !hidden(BaseStat::Avg) {
         let vals = all
             .iter()
@@ -629,14 +707,22 @@ pub(super) fn print_summary(
                 }
             })
             .collect();
-        push(
+        // Color an avg-latency value using the theme gradient.
+        let latency_color = |ms: f64, text: &str| -> String {
+            if ansi.0 || text == "—" {
+                return text.to_string();
+            }
+            ansi.color(args.theme.latency_threshold_color(ms), text)
+        };
+        push_column(
+            items,
             "avg",
             None,
             vals,
             None,
             &|i, v| {
                 if is_dash(v) {
-                    dim(v)
+                    ansi.dim(v)
                 } else {
                     latency_color(all[i].0.avg_latency(), v)
                 }
@@ -659,7 +745,15 @@ pub(super) fn print_summary(
                 }
             })
             .collect();
-        push("range", Some(P_RANGE), vals, None, &dim_dash, &plain_total);
+        push_column(
+            items,
+            "range",
+            Some(P_RANGE),
+            vals,
+            None,
+            &dim_dash,
+            &plain_total,
+        );
     }
     if !hidden(BaseStat::Jitter) {
         let vals = all
@@ -673,7 +767,8 @@ pub(super) fn print_summary(
                 }
             })
             .collect();
-        push(
+        push_column(
+            items,
             "jitter",
             Some(P_JITTER),
             vals,
@@ -682,23 +777,32 @@ pub(super) fn print_summary(
             &plain_total,
         );
     }
+}
+
+/// loss (unless hidden), then dup and address changes when any target had
+/// some.
+fn push_delivery_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, ansi: Ansi) {
+    use crate::cli::BaseStat;
+    let theme = &args.theme;
+    let show_totals = all.len() > 1;
     let total_sent: u64 = all.iter().map(|(s, _, _, _)| s.total_sent).sum();
     let total_drops: u64 = all.iter().map(|(s, _, _, _)| s.drops as u64).sum();
     let total_dups: u64 = all.iter().map(|(s, _, _, _)| s.dups as u64).sum();
     let drop_paint = |v: &str, n: u64| {
         if n > 0 {
             let (r, g, b) = theme.drop_marker;
-            rgb(r, g, b, v)
+            ansi.rgb(r, g, b, v)
         } else {
-            dim(v)
+            ansi.dim(v)
         }
     };
-    if !hidden(BaseStat::Drops) {
+    if !args.hidden_base_stats.contains(&BaseStat::Drops) {
         let vals = all
             .iter()
             .map(|(s, _, _, _)| count_pct(s.drops as u64, s.total_sent))
             .collect();
-        push(
+        push_column(
+            items,
             "loss",
             None,
             vals,
@@ -707,19 +811,20 @@ pub(super) fn print_summary(
             &|v| drop_paint(v, total_drops),
         );
     }
-    if any_dups {
+    if all.iter().any(|(s, _, _, _)| s.dups > 0) {
         let dup_paint = |v: &str, n: u64| {
             if n > 0 {
-                color_ansi(theme.rtt_warn, v)
+                ansi.color(theme.rtt_warn, v)
             } else {
-                dim(v)
+                ansi.dim(v)
             }
         };
         let vals = all
             .iter()
             .map(|(s, _, _, _)| count_pct(s.dups as u64, s.total_sent))
             .collect();
-        push(
+        push_column(
+            items,
             "dup",
             Some(P_DUP),
             vals,
@@ -728,7 +833,7 @@ pub(super) fn print_summary(
             &|v| dup_paint(v, total_dups),
         );
     }
-    if any_changes {
+    if all.iter().any(|(s, _, _, _)| s.ip_changes > 0) {
         let vals = all
             .iter()
             .map(|(s, _, _, _)| {
@@ -739,99 +844,42 @@ pub(super) fn print_summary(
                 }
             })
             .collect();
-        push(
+        push_column(
+            items,
             "changes",
             Some(P_CHANGES),
             vals,
             None,
             &|i, v| {
                 if all[i].0.ip_changes > 0 {
-                    color_ansi(theme.ip_change, v)
+                    ansi.color(theme.ip_change, v)
                 } else {
-                    dim(v)
+                    ansi.dim(v)
                 }
             },
             &plain_total,
         );
     }
+}
+
+/// The number columns that are on (p95 by default), in `--columns` order.
+fn push_extra_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, ansi: Ansi) {
+    let dim_dash = |_: usize, v: &str| {
+        if is_dash(v) {
+            ansi.dim(v)
+        } else {
+            v.to_string()
+        }
+    };
     let mut extra_rank = 0u32;
     for stat in &args.extra_stats {
-        let (label, val): (&str, &dyn Fn(&TargetState) -> String) = match stat {
-            ExtraStat::Mtr => ("mtr", &|s: &TargetState| {
-                s.life_mtr().map_or_else(
-                    || {
-                        if s.total_sent > 0 && !answered(s) {
-                            "\u{221e}".to_string()
-                        } else {
-                            dash.to_string()
-                        }
-                    },
-                    fmt_rtt,
-                )
-            }),
-            ExtraStat::Std => ("std", &|s: &TargetState| {
-                if answered(s) {
-                    fmt_rtt(s.life_stddev())
-                } else {
-                    dash.into()
-                }
-            }),
-            ExtraStat::P01 => ("p01", &|s: &TargetState| {
-                if s.has_life_rtts() {
-                    fmt_rtt(s.life_p01())
-                } else {
-                    dash.into()
-                }
-            }),
-            ExtraStat::P10 => ("p10", &|s: &TargetState| {
-                if s.has_life_rtts() {
-                    fmt_rtt(s.life_p10())
-                } else {
-                    dash.into()
-                }
-            }),
-            ExtraStat::P50 => ("p50", &|s: &TargetState| {
-                if s.has_life_rtts() {
-                    fmt_rtt(s.life_median())
-                } else {
-                    dash.into()
-                }
-            }),
-            ExtraStat::P95 => ("p95", &|s: &TargetState| {
-                if s.has_life_rtts() {
-                    fmt_rtt(s.life_p95())
-                } else {
-                    dash.into()
-                }
-            }),
-            ExtraStat::P99 => ("p99", &|s: &TargetState| {
-                if s.has_life_rtts() {
-                    fmt_rtt(s.life_p99())
-                } else {
-                    dash.into()
-                }
-            }),
-            ExtraStat::Cv => ("cv", &|s: &TargetState| {
-                let cv = s.life_cv();
-                if cv > 0.0 {
-                    fmt_cv(cv)
-                } else {
-                    dash.into()
-                }
-            }),
-            ExtraStat::Jitpct => ("jitpct", &|s: &TargetState| fmt_jitpct(s.life_jitter_pct())),
-            ExtraStat::Srtt => ("srtt", &|s: &TargetState| {
-                if s.srtt > 0.0 {
-                    fmt_rtt(s.srtt)
-                } else {
-                    dash.into()
-                }
-            }),
+        let Some((label, val)) = extra_stat_value(stat) else {
             // Widgets, live-only text and ages: nothing to tabulate after the run.
-            _ => continue,
+            continue;
         };
         let vals = all.iter().map(|(s, _, _, _)| val(s)).collect();
-        push(
+        push_column(
+            items,
             label,
             Some(P_EXTRA + extra_rank),
             vals,
@@ -841,12 +889,104 @@ pub(super) fn print_summary(
         );
         extra_rank += 1;
     }
+}
+
+/// A number column's label and its whole-run value for one target, or None
+/// for columns with nothing to tabulate after the run.
+#[allow(clippy::type_complexity)]
+fn extra_stat_value(
+    stat: &crate::cli::ExtraStat,
+) -> Option<(&'static str, &'static dyn Fn(&TargetState) -> String)> {
+    use crate::cli::ExtraStat;
+    use crate::ui::{fmt_cv, fmt_jitpct, fmt_rtt};
+    Some(match stat {
+        ExtraStat::Mtr => ("mtr", &|s: &TargetState| {
+            s.life_mtr().map_or_else(
+                || {
+                    if s.total_sent > 0 && !answered(s) {
+                        "\u{221e}".to_string()
+                    } else {
+                        SUMMARY_DASH.to_string()
+                    }
+                },
+                fmt_rtt,
+            )
+        }),
+        ExtraStat::Std => ("std", &|s: &TargetState| {
+            if answered(s) {
+                fmt_rtt(s.life_stddev())
+            } else {
+                SUMMARY_DASH.into()
+            }
+        }),
+        ExtraStat::P01 => ("p01", &|s: &TargetState| {
+            if s.has_life_rtts() {
+                fmt_rtt(s.life_p01())
+            } else {
+                SUMMARY_DASH.into()
+            }
+        }),
+        ExtraStat::P10 => ("p10", &|s: &TargetState| {
+            if s.has_life_rtts() {
+                fmt_rtt(s.life_p10())
+            } else {
+                SUMMARY_DASH.into()
+            }
+        }),
+        ExtraStat::P50 => ("p50", &|s: &TargetState| {
+            if s.has_life_rtts() {
+                fmt_rtt(s.life_median())
+            } else {
+                SUMMARY_DASH.into()
+            }
+        }),
+        ExtraStat::P95 => ("p95", &|s: &TargetState| {
+            if s.has_life_rtts() {
+                fmt_rtt(s.life_p95())
+            } else {
+                SUMMARY_DASH.into()
+            }
+        }),
+        ExtraStat::P99 => ("p99", &|s: &TargetState| {
+            if s.has_life_rtts() {
+                fmt_rtt(s.life_p99())
+            } else {
+                SUMMARY_DASH.into()
+            }
+        }),
+        ExtraStat::Cv => ("cv", &|s: &TargetState| {
+            let cv = s.life_cv();
+            if cv > 0.0 {
+                fmt_cv(cv)
+            } else {
+                SUMMARY_DASH.into()
+            }
+        }),
+        ExtraStat::Jitpct => ("jitpct", &|s: &TargetState| fmt_jitpct(s.life_jitter_pct())),
+        ExtraStat::Srtt => ("srtt", &|s: &TargetState| {
+            if s.srtt > 0.0 {
+                fmt_rtt(s.srtt)
+            } else {
+                SUMMARY_DASH.into()
+            }
+        }),
+        _ => return None,
+    })
+}
+
+/// sent and received.
+fn push_count_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, ansi: Ansi) {
+    let show_totals = all.len() > 1;
+    let total_sent: u64 = all.iter().map(|(s, _, _, _)| s.total_sent).sum();
+    let total_drops: u64 = all.iter().map(|(s, _, _, _)| s.drops as u64).sum();
+    let plain = |_: usize, v: &str| v.to_string();
     {
         let vals = all
             .iter()
             .map(|(s, _, _, _)| fmt_thousands(s.total_sent))
             .collect();
-        push(
+        push_column(
+            items,
             "sent",
             Some(P_SENT),
             vals,
@@ -861,15 +1001,16 @@ pub(super) fn print_summary(
             .map(|(s, _, _, _)| fmt_thousands(s.total_sent.saturating_sub(s.drops as u64)))
             .collect();
         let none_back = |s: &TargetState| s.total_sent > 0 && s.drops as u64 == s.total_sent;
-        push(
+        push_column(
+            items,
             "received",
             Some(P_RECV),
             vals,
             show_totals.then(|| fmt_thousands(total_sent.saturating_sub(total_drops))),
             &|i, v| {
                 if none_back(all[i].0) {
-                    let (r, g, b) = theme.drop_marker;
-                    rgb(r, g, b, v)
+                    let (r, g, b) = args.theme.drop_marker;
+                    ansi.rgb(r, g, b, v)
                 } else {
                     v.to_string()
                 }
@@ -877,132 +1018,167 @@ pub(super) fn print_summary(
             &plain_total,
         );
     }
+}
 
-    // ── Identity columns ─────────────────────────────────────────────────────
-    let protos: Vec<String> = all
-        .iter()
-        .map(|(_, m, _, _)| m.split(':').next().unwrap_or(m).to_string())
-        .collect();
-    let show_mode = crate::ui::mode_badge_visible(args.column_vis.mode, &protos);
-    let type_w = if show_mode {
-        protos
+/// Widths of the summary's identity columns: mode, name, address and port,
+/// and the "[deleted]" status.
+struct SummaryIdent {
+    show_mode: bool,
+    type_w: usize,
+    full_label_w: usize,
+    show_port: bool,
+    port_w: usize,
+    addr_w: usize,
+    del_w: usize,
+}
+
+const DEL_TAG: &str = "  [deleted]";
+
+impl SummaryIdent {
+    fn new(all: &[SummaryRow], args: &Args, any_deleted: bool) -> Self {
+        let protos: Vec<String> = all
             .iter()
-            .map(|p| p.len())
+            .map(|(_, m, _, _)| m.split(':').next().unwrap_or(m).to_string())
+            .collect();
+        let show_mode = crate::ui::mode_badge_visible(args.column_vis.mode, &protos);
+        let type_w = if show_mode {
+            protos
+                .iter()
+                .map(|p| p.len())
+                .max()
+                .unwrap_or(0)
+                .max("mode".len())
+        } else {
+            0
+        };
+        let full_label_w = all
+            .iter()
+            .map(|(s, _, _, _)| summary_label(s).chars().count())
             .max()
             .unwrap_or(0)
-            .max("mode".len())
-    } else {
-        0
-    };
-    let display_label = |s: &TargetState| -> String {
-        if !s.custom_label {
-            if let Some(i) = s.label.rfind(" (") {
-                return s.label[..i].to_string();
-            }
+            .max("name".len());
+        let show_port = all.iter().any(|(_, m, _, _)| m.contains(':'));
+        let port_w = if show_port {
+            all.iter()
+                .map(|(_, m, _, _)| m.find(':').map_or(0, |i| m[i + 1..].len()))
+                .max()
+                .unwrap_or(0)
+                .max("port".len())
+        } else {
+            0
+        };
+        let addr_w = all
+            .iter()
+            .filter(|(_, m, _, _)| *m != "exec")
+            .map(|(s, _, _, _)| summary_addr(s).len())
+            .max()
+            .unwrap_or(0)
+            .max("addr".len());
+        let del_w = if any_deleted { DEL_TAG.len() } else { 0 };
+        SummaryIdent {
+            show_mode,
+            type_w,
+            full_label_w,
+            show_port,
+            port_w,
+            addr_w,
+            del_w,
         }
-        s.label.clone()
-    };
-    let full_label_w = all
-        .iter()
-        .map(|(s, _, _, _)| display_label(s).chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("name".len());
-    let show_port = all.iter().any(|(_, m, _, _)| m.contains(':'));
-    let port_w = if show_port {
-        all.iter()
-            .map(|(_, m, _, _)| m.find(':').map_or(0, |i| m[i + 1..].len()))
-            .max()
-            .unwrap_or(0)
-            .max("port".len())
-    } else {
-        0
-    };
-    let addr_txt = |s: &TargetState| s.current_ip.map(|ip| ip.to_string()).unwrap_or_default();
-    let addr_w = all
-        .iter()
-        .filter(|(_, m, _, _)| *m != "exec")
-        .map(|(s, _, _, _)| addr_txt(s).len())
-        .max()
-        .unwrap_or(0)
-        .max("addr".len());
-    let del_tag = "  [deleted]";
-    let del_w = if any_deleted { del_tag.len() } else { 0 };
-    let ident_w = |label_w: usize, addr_on: bool| -> usize {
-        2 + if show_mode { type_w + 2 } else { 0 }
+    }
+
+    /// Width of the identity columns with the name `label_w` wide.
+    fn width(&self, label_w: usize, addr_on: bool) -> usize {
+        2 + if self.show_mode { self.type_w + 2 } else { 0 }
             + label_w
             + if addr_on {
-                2 + addr_w + if show_port { 2 + port_w } else { 0 }
+                2 + self.addr_w + if self.show_port { 2 + self.port_w } else { 0 }
             } else {
                 0
             }
-    };
+    }
+}
 
-    // ── Fit to the terminal ──────────────────────────────────────────────────
-    let widths: Vec<usize> = items.iter().map(|it| it.width()).collect();
-    let prios: Vec<Option<u32>> = items.iter().map(|it| it.prio).collect();
-    let fit = fit_summary_columns(term_w, &widths, &prios, del_w, full_label_w, &ident_w);
-    let SummaryFit {
-        keep,
-        label_w: label_width,
-        addr_on,
-    } = fit;
-    let group: Vec<usize> = (0..items.len()).filter(|&i| keep[i]).collect();
-    let stats_w = summary_stats_width(&widths, &keep);
-    let line_w =
-        ident_w(label_width, addr_on) + if group.is_empty() { 0 } else { 2 + stats_w } + del_w;
+/// A target's name without the " (ip)" suffix a resolved hostname carries.
+fn summary_label(s: &TargetState) -> String {
+    if !s.custom_label {
+        if let Some(i) = s.label.rfind(" (") {
+            return s.label[..i].to_string();
+        }
+    }
+    s.label.clone()
+}
 
-    let fmt_label = |s: &TargetState| -> (String, usize) {
-        let l = display_label(s);
-        let n = l.chars().count();
-        if n > label_width {
-            let cut: String = l.chars().take(label_width.saturating_sub(ell_w)).collect();
-            (format!("{}{}", cut, ell), label_width)
+fn summary_addr(s: &TargetState) -> String {
+    s.current_ip.map(|ip| ip.to_string()).unwrap_or_default()
+}
+
+/// The fitted summary table, ready to print line by line.
+struct SummaryTable<'a> {
+    all: &'a [SummaryRow<'a>],
+    items: &'a [Item],
+    /// The stat columns kept.
+    group: &'a [usize],
+    ident: &'a SummaryIdent,
+    label_width: usize,
+    addr_on: bool,
+    args: &'a Args,
+    ansi: Ansi,
+}
+
+impl SummaryTable<'_> {
+    fn ell(&self) -> &'static str {
+        if self.args.ascii {
+            "..."
         } else {
-            (l, n)
-        }
-    };
-
-    // ── Header ───────────────────────────────────────────────────────────
-    let mut header = String::from("  ");
-    if show_mode {
-        header.push_str(&format!("{:<tw$}  ", "mode", tw = type_w));
-    }
-    header.push_str(&format!("{:<lw$}", "name", lw = label_width));
-    if addr_on {
-        header.push_str(&format!("  {:>aw$}", "addr", aw = addr_w));
-        if show_port {
-            header.push_str(&format!("  {:>pw$}", "port", pw = port_w));
+            "\u{2026}"
         }
     }
-    if !group.is_empty() {
-        header.push_str("  ");
-        header.push_str(&render_group(&items, &group, &|gi, si| {
-            format!("{:>w$}", items[gi].labels[si], w = items[gi].widths[si])
-        }));
-    }
-    if any_deleted {
-        header.push_str("  status");
-    }
-    println!("{}", dim(&header));
-    let rule = format!("  {}", dim(&rule_char.repeat(line_w.saturating_sub(2))));
-    println!("{}", rule);
 
-    // ── Data rows ─────────────────────────────────────────────────────────
-    for (row_idx, (s, mode, was_deleted, exec_cmd)) in all.iter().enumerate() {
+    /// The column labels (printed dim).
+    fn header(&self) -> String {
+        let (ident, items) = (self.ident, self.items);
+        let mut header = String::from("  ");
+        if ident.show_mode {
+            header.push_str(&format!("{:<tw$}  ", "mode", tw = ident.type_w));
+        }
+        header.push_str(&format!("{:<lw$}", "name", lw = self.label_width));
+        if self.addr_on {
+            header.push_str(&format!("  {:>aw$}", "addr", aw = ident.addr_w));
+            if ident.show_port {
+                header.push_str(&format!("  {:>pw$}", "port", pw = ident.port_w));
+            }
+        }
+        if !self.group.is_empty() {
+            header.push_str("  ");
+            header.push_str(&render_group(items, self.group, &|gi, si| {
+                format!("{:>w$}", items[gi].labels[si], w = items[gi].widths[si])
+            }));
+        }
+        if ident.del_w > 0 {
+            header.push_str("  status");
+        }
+        header
+    }
+
+    /// One target's line.
+    fn row(&self, row_idx: usize) -> String {
+        let (ident, items, ansi) = (self.ident, self.items, self.ansi);
+        let (s, mode, was_deleted, exec_cmd) = self.all[row_idx];
+        let ell = self.ell();
+        let ell_w = ell.chars().count();
         let (mode_proto, mode_port) = mode.split_once(':').unwrap_or((mode, ""));
         let mut line = String::from("  ");
-        if show_mode {
-            line.push_str(&fmt_type(mode_proto, type_w));
+        if ident.show_mode {
+            line.push_str(&self.fmt_type(mode_proto));
             line.push_str("  ");
         }
-        let (label_str, label_vis) = fmt_label(s);
-        line.push_str(&bold_color_ansi(ident_color(row_idx), &label_str));
-        line.push_str(&" ".repeat(label_width.saturating_sub(label_vis)));
-        if addr_on {
+        let (label_str, label_vis) = self.fmt_label(s);
+        line.push_str(&ansi.bold_color(self.ident_color(row_idx), &label_str));
+        line.push_str(&" ".repeat(self.label_width.saturating_sub(label_vis)));
+        if self.addr_on {
             if mode_proto == "exec" {
                 // exec rows show the command across the address and port columns.
-                let merge_w = addr_w + if show_port { 2 + port_w } else { 0 };
+                let merge_w = ident.addr_w + if ident.show_port { 2 + ident.port_w } else { 0 };
                 let chars: Vec<char> = exec_cmd.chars().collect();
                 let shown = if chars.len() <= merge_w {
                     format!("{:<merge_w$}", exec_cmd)
@@ -1015,99 +1191,136 @@ pub(super) fn print_summary(
                         ell
                     )
                 };
-                line.push_str(&format!("  {}", dim(&shown)));
+                line.push_str(&format!("  {}", ansi.dim(&shown)));
             } else {
                 line.push_str(&format!(
                     "  {}",
-                    dim(&format!("{:>aw$}", addr_txt(s), aw = addr_w))
+                    ansi.dim(&format!("{:>aw$}", summary_addr(s), aw = ident.addr_w))
                 ));
-                if show_port {
-                    line.push_str(&format!("  {:>pw$}", mode_port, pw = port_w));
+                if ident.show_port {
+                    line.push_str(&format!("  {:>pw$}", mode_port, pw = ident.port_w));
                 }
             }
         }
-        if !group.is_empty() {
+        if !self.group.is_empty() {
             line.push_str("  ");
-            line.push_str(&render_group(&items, &group, &|gi, si| {
+            line.push_str(&render_group(items, self.group, &|gi, si| {
                 items[gi].cells[si][row_idx].clone()
             }));
         }
-        if *was_deleted {
-            line.push_str(&dim(del_tag));
+        if was_deleted {
+            line.push_str(&ansi.dim(DEL_TAG));
         }
-        println!("{}", line);
+        line
     }
 
-    // ── Totals: sums the delivery columns so a multi-target run has an
-    // at-a-glance health check without adding up rows by eye.
-    if show_totals {
-        println!("{}", rule);
+    /// The totals line (before trimming).
+    fn totals(&self) -> String {
+        let (ident, items) = (self.ident, self.items);
         let mut trow = String::from("  ");
-        if show_mode {
-            trow.push_str(&" ".repeat(type_w + 2));
+        if ident.show_mode {
+            trow.push_str(&" ".repeat(ident.type_w + 2));
         }
-        trow.push_str(&bold("totals"));
-        trow.push_str(&" ".repeat(label_width.saturating_sub("totals".len())));
-        if addr_on {
-            trow.push_str(&" ".repeat(2 + addr_w + if show_port { 2 + port_w } else { 0 }));
+        trow.push_str(&self.ansi.bold("totals"));
+        trow.push_str(&" ".repeat(self.label_width.saturating_sub("totals".len())));
+        if self.addr_on {
+            trow.push_str(
+                &" ".repeat(2 + ident.addr_w + if ident.show_port { 2 + ident.port_w } else { 0 }),
+            );
         }
-        if !group.is_empty() {
+        if !self.group.is_empty() {
             trow.push_str("  ");
-            trow.push_str(&render_group(&items, &group, &|gi, si| {
+            trow.push_str(&render_group(items, self.group, &|gi, si| {
                 items[gi].totals[si]
                     .clone()
                     .unwrap_or_else(|| " ".repeat(items[gi].widths[si]))
             }));
         }
-        println!("{}", trow.trim_end());
+        trow
     }
 
-    // ── What didn't fit, so nothing vanishes silently ───────────────────────
-    let mut left_out: Vec<&str> = (0..items.len())
-        .filter(|&i| !keep[i])
-        .map(|i| items[i].labels[0].as_str())
-        .collect();
-    if !addr_on {
-        left_out.push("addr");
-    }
-    println!();
-    if !left_out.is_empty() {
-        // The command stays on one line (non-breaking spaces while wrapping)
-        // and stands out from the dim note around it.
-        let cmd_token = opts.more_cmd.map(|c| c.replace(' ', "\u{a0}"));
-        let note = match &cmd_token {
-            Some(t) => format!(
-                "left out to fit: {}. To see everything, run {}",
-                left_out.join(", "),
-                t
-            ),
-            None => format!(
-                "left out to fit: {} (widen the terminal to see them)",
-                left_out.join(", ")
-            ),
-        };
-        for (i, l) in wrap_words(&note, term_w.saturating_sub(4))
-            .iter()
-            .enumerate()
-        {
-            let styled = match (&cmd_token, opts.more_cmd) {
-                (Some(t), Some(cmd)) if l.contains(t.as_str()) => {
-                    let (before, after) = l.split_once(t.as_str()).unwrap_or((l, ""));
-                    format!("{}{}{}", dim(before), bold(cmd), dim(after))
-                }
-                _ => dim(l),
-            };
-            println!("{}{}", if i == 0 { "  " } else { "    " }, styled);
+    /// The name, cut with an ellipsis to the name column, and its width.
+    fn fmt_label(&self, s: &TargetState) -> (String, usize) {
+        let ell = self.ell();
+        let l = summary_label(s);
+        let n = l.chars().count();
+        if n > self.label_width {
+            let cut: String = l
+                .chars()
+                .take(self.label_width.saturating_sub(ell.chars().count()))
+                .collect();
+            (format!("{}{}", cut, ell), self.label_width)
+        } else {
+            (l, n)
         }
     }
-    println!(
-        "  {}",
-        dim(&format!(
-            "total time running: {}",
-            fmt_duration(elapsed_secs)
-        ))
-    );
-    line_w
+
+    /// Per-target identity color for the name column - matches the live stats
+    /// view: a cycling palette color per target when multiple targets are
+    /// shown, or the single-target hostname color otherwise.
+    fn ident_color(&self, idx: usize) -> ratatui::style::Color {
+        let theme = &self.args.theme;
+        if self.all.len() > 1 {
+            let (r, g, b) = theme.target_color(idx);
+            ratatui::style::Color::Rgb(r, g, b)
+        } else {
+            theme.hostname
+        }
+    }
+
+    /// A protocol mode padded to the mode column and colored with the theme's
+    /// mode colors - matches the live stats view's mode badge
+    /// (`Style::default().fg(mode_color).add_modifier(Modifier::DIM)`).
+    fn fmt_type(&self, proto: &str) -> String {
+        let theme = &self.args.theme;
+        let padded = format!("{:<width$}", proto, width = self.ident.type_w);
+        if self.ansi.0 {
+            return padded;
+        }
+        let (r, g, b) = match proto {
+            "icmp" => theme.mode_icmp,
+            "udp" => theme.mode_udp,
+            "tcp" => theme.mode_tcp,
+            "http" => theme.mode_http,
+            "https" => theme.mode_https,
+            "dns" => theme.mode_dns,
+            "tls" => theme.mode_tls,
+            _ => theme.mode_other,
+        };
+        format!("\x1b[2;38;2;{};{};{}m{}\x1b[0m", r, g, b, padded)
+    }
+}
+
+/// The note naming the columns that didn't fit, pointing to `more_cmd` (or
+/// suggesting a wider terminal), wrapped to `term_w`.
+fn print_left_out(left_out: &[&str], more_cmd: Option<&str>, term_w: usize, ansi: Ansi) {
+    // The command stays on one line (non-breaking spaces while wrapping)
+    // and stands out from the dim note around it.
+    let cmd_token = more_cmd.map(|c| c.replace(' ', "\u{a0}"));
+    let note = match &cmd_token {
+        Some(t) => format!(
+            "left out to fit: {}. To see everything, run {}",
+            left_out.join(", "),
+            t
+        ),
+        None => format!(
+            "left out to fit: {} (widen the terminal to see them)",
+            left_out.join(", ")
+        ),
+    };
+    for (i, l) in wrap_words(&note, term_w.saturating_sub(4))
+        .iter()
+        .enumerate()
+    {
+        let styled = match (&cmd_token, more_cmd) {
+            (Some(t), Some(cmd)) if l.contains(t.as_str()) => {
+                let (before, after) = l.split_once(t.as_str()).unwrap_or((l, ""));
+                format!("{}{}{}", ansi.dim(before), ansi.bold(cmd), ansi.dim(after))
+            }
+            _ => ansi.dim(l),
+        };
+        println!("{}{}", if i == 0 { "  " } else { "    " }, styled);
+    }
 }
 
 /// Split `text` into lines of at most `width` columns at spaces (a word

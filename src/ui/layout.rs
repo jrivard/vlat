@@ -274,7 +274,6 @@ fn render_theme_label(f: &mut Frame, area: Rect, theme: &Theme, theme_changed: O
 
 /// Helper to render floating dialogs (warning, help, explain, filename, freeze notice).
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 pub fn render_dialogs(
     f: &mut Frame,
     area: Rect,
@@ -293,58 +292,25 @@ pub fn render_dialogs(
 ) {
     match dialog {
         DialogMode::None => {}
-        DialogMode::Warning {
-            message,
-            dismiss_at,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(crate::time::Instant::now())
-                .as_secs();
-            draw_warning_dialog(f, area, message, secs_left, args.ascii, &args.theme);
-        }
-        DialogMode::Help {
-            page,
-            scroll,
-            dismiss_at,
-            logo,
-            cursor,
-            sub_menu,
-            collapsed,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(crate::time::Instant::now())
-                .as_secs();
-            let sort_name = if target_count <= 1 {
-                "n/a"
-            } else {
-                sort_mode.as_str()
-            };
-            let extra_cols_on = !args.extra_stats.is_empty();
-            draw_help_dialog(
-                f,
-                area,
-                *page,
-                *scroll,
-                args.ascii,
-                &args.theme,
-                secs_left,
-                sort_name,
-                frozen,
-                current_view,
-                logo,
-                args.window,
-                *cursor,
-                sub_menu.as_ref(),
-                is_logging,
-                show_col_keys,
-                show_headers,
-                extra_cols_on,
-                collapsed,
-                target_count,
-                args.max_range,
-                args.span,
-            );
-        }
+        DialogMode::Warning { .. }
+        | DialogMode::FreezeNotice { .. }
+        | DialogMode::SortNotice { .. }
+        | DialogMode::AxisNotice { .. }
+        | DialogMode::ThemeNotice { .. }
+        | DialogMode::ViewNotice { .. } => render_notice(f, area, args, dialog),
+        DialogMode::Help { .. } => render_help(
+            f,
+            area,
+            args,
+            dialog,
+            frozen,
+            sort_mode,
+            target_count,
+            current_view,
+            is_logging,
+            show_col_keys,
+            show_headers,
+        ),
         DialogMode::Explain { scroll } => {
             draw_explain_dialog(f, area, *scroll, args.ascii, &args.theme);
         }
@@ -362,57 +328,6 @@ pub fn render_dialogs(
         DialogMode::FilenameInput { format, input } => {
             draw_filename_dialog(f, area, format, input, &args.theme);
         }
-        DialogMode::FreezeNotice {
-            dismiss_at,
-            now_frozen,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(crate::time::Instant::now())
-                .as_secs();
-            draw_freeze_notice_dialog(f, area, args.ascii, &args.theme, *now_frozen, secs_left);
-        }
-        DialogMode::SortNotice {
-            dismiss_at,
-            sort_mode: mode,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(crate::time::Instant::now())
-                .as_secs();
-            draw_sort_notice_dialog(f, area, args.ascii, &args.theme, mode, secs_left);
-        }
-        DialogMode::AxisNotice { dismiss_at, notice } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(crate::time::Instant::now())
-                .as_secs();
-            super::dialogs::draw_axis_notice_dialog(f, area, &args.theme, notice, secs_left);
-        }
-        DialogMode::ThemeNotice {
-            dismiss_at,
-            theme_name,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(crate::time::Instant::now())
-                .as_secs();
-            draw_theme_notice_dialog(f, area, args.ascii, &args.theme, theme_name, secs_left);
-        }
-        DialogMode::ViewNotice {
-            dismiss_at,
-            view_name,
-            view_desc,
-        } => {
-            let secs_left = dismiss_at
-                .saturating_duration_since(crate::time::Instant::now())
-                .as_secs();
-            draw_view_notice_dialog(
-                f,
-                area,
-                args.ascii,
-                &args.theme,
-                view_name,
-                view_desc,
-                secs_left,
-            );
-        }
         DialogMode::WindowPicker(p) => {
             super::dialogs::draw_window_picker_dialog(f, area, args.ascii, &args.theme, p);
         }
@@ -422,98 +337,16 @@ pub fn render_dialogs(
         DialogMode::SpanPicker(p) => {
             super::dialogs::draw_span_picker_dialog(f, area, args.ascii, &args.theme, p);
         }
-        DialogMode::SaveDefaults {
-            view_name,
-            theme_name,
-            sort_name,
-            config_path,
-            save_view,
-            save_theme,
-            save_sort,
-            save_keys,
-            save_window,
-            save_scale,
-            save_span,
-            save_cols,
-            cursor,
-            keys_current,
-            window_current,
-            scale_current,
-            span_current,
-            cols_delta,
-            file_view,
-            file_theme,
-            file_sort,
-            file_keys,
-            file_window,
-            file_scale,
-            file_span,
-            file_cols,
-            ..
-        } => {
-            draw_save_defaults_dialog(
-                f,
-                area,
-                *view_name,
-                theme_name,
-                sort_name,
-                config_path,
-                *save_view,
-                *save_theme,
-                *save_sort,
-                *save_keys,
-                *save_window,
-                *save_scale,
-                *save_span,
-                *save_cols,
-                *cursor,
-                *keys_current,
-                *window_current,
-                *scale_current,
-                *span_current,
-                cols_delta,
-                file_view.as_deref(),
-                file_theme.as_deref(),
-                file_sort.as_deref(),
-                file_keys.as_deref(),
-                file_window.as_deref(),
-                *file_scale,
-                *file_span,
-                file_cols.as_deref(),
-                args.ascii,
-                &args.theme,
-            );
-        }
-        DialogMode::StatColumnToggle { cursor, identity } => {
-            // The single view's 'status' row reflects its own flag, not the list column.
-            let single_extra: Vec<ExtraStat>;
-            let extra_stats: &[ExtraStat] = if current_view == "single" {
-                single_extra = args
-                    .extra_stats
-                    .iter()
-                    .filter(|s| **s != ExtraStat::Status)
-                    .cloned()
-                    .chain(args.single_status.then_some(ExtraStat::Status))
-                    .collect();
-                &single_extra
-            } else {
-                &args.extra_stats
-            };
-            draw_stat_column_toggle_dialog(
-                f,
-                area,
-                *cursor,
-                identity,
-                extra_stats,
-                &args.hidden_base_stats,
-                space_hidden,
-                no_data,
-                super::dialogs::stat_toggles_not_in_view(current_view),
-                super::dialogs::columns_hidden_by_headers(current_view, show_headers),
-                args.ascii,
-                &args.theme,
-            );
-        }
+        DialogMode::SaveDefaults { .. } => render_save_defaults(f, area, args, dialog),
+        DialogMode::StatColumnToggle { cursor, identity } => render_stat_toggle(
+            f,
+            area,
+            args,
+            (*cursor, identity),
+            (space_hidden, no_data),
+            current_view,
+            show_headers,
+        ),
         DialogMode::SortPicker { cursor, .. } => {
             draw_sort_picker_dialog(f, area, args.ascii, &args.theme, *cursor, args.reverse_sort);
         }
@@ -535,6 +368,293 @@ pub fn render_dialogs(
     if frozen {
         draw_frozen_notice(f, area, args.ascii, &args.theme, tick);
     }
+}
+
+/// The auto-dismissing notices, with their countdowns.
+fn render_notice(f: &mut Frame, area: Rect, args: &Args, dialog: &DialogMode) {
+    match dialog {
+        DialogMode::Warning {
+            message,
+            dismiss_at,
+        } => {
+            let secs_left = secs_left(dismiss_at);
+            draw_warning_dialog(f, area, message, secs_left, args.ascii, &args.theme);
+        }
+        DialogMode::FreezeNotice {
+            dismiss_at,
+            now_frozen,
+        } => {
+            let secs_left = secs_left(dismiss_at);
+            draw_freeze_notice_dialog(f, area, args.ascii, &args.theme, *now_frozen, secs_left);
+        }
+        DialogMode::SortNotice {
+            dismiss_at,
+            sort_mode: mode,
+        } => {
+            let secs_left = secs_left(dismiss_at);
+            draw_sort_notice_dialog(f, area, args.ascii, &args.theme, mode, secs_left);
+        }
+        DialogMode::AxisNotice { dismiss_at, notice } => {
+            let secs_left = secs_left(dismiss_at);
+            super::dialogs::draw_axis_notice_dialog(f, area, &args.theme, notice, secs_left);
+        }
+        DialogMode::ThemeNotice {
+            dismiss_at,
+            theme_name,
+        } => {
+            let secs_left = secs_left(dismiss_at);
+            draw_theme_notice_dialog(f, area, args.ascii, &args.theme, theme_name, secs_left);
+        }
+        DialogMode::ViewNotice {
+            dismiss_at,
+            view_name,
+            view_desc,
+        } => {
+            let secs_left = secs_left(dismiss_at);
+            draw_view_notice_dialog(
+                f,
+                area,
+                args.ascii,
+                &args.theme,
+                view_name,
+                view_desc,
+                secs_left,
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Seconds until an auto-dismissing dialog closes.
+fn secs_left(dismiss_at: &crate::time::Instant) -> u64 {
+    dismiss_at
+        .saturating_duration_since(crate::time::Instant::now())
+        .as_secs()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_help(
+    f: &mut Frame,
+    area: Rect,
+    args: &Args,
+    dialog: &DialogMode,
+    frozen: bool,
+    sort_mode: &SortMode,
+    target_count: usize,
+    current_view: &str,
+    is_logging: bool,
+    show_col_keys: bool,
+    show_headers: bool,
+) {
+    let DialogMode::Help {
+        page,
+        scroll,
+        dismiss_at,
+        logo,
+        cursor,
+        sub_menu,
+        collapsed,
+    } = dialog
+    else {
+        return;
+    };
+    let secs_left = secs_left(dismiss_at);
+    let sort_name = if target_count <= 1 {
+        "n/a"
+    } else {
+        sort_mode.as_str()
+    };
+    let extra_cols_on = !args.extra_stats.is_empty();
+    draw_help_dialog(
+        f,
+        area,
+        *page,
+        *scroll,
+        args.ascii,
+        &args.theme,
+        secs_left,
+        sort_name,
+        frozen,
+        current_view,
+        logo,
+        args.window,
+        *cursor,
+        sub_menu.as_ref(),
+        is_logging,
+        show_col_keys,
+        show_headers,
+        extra_cols_on,
+        collapsed,
+        target_count,
+        args.max_range,
+        args.span,
+    );
+}
+
+fn render_save_defaults(f: &mut Frame, area: Rect, args: &Args, dialog: &DialogMode) {
+    let DialogMode::SaveDefaults {
+        view_name,
+        theme_name,
+        sort_name,
+        config_path,
+        save_view,
+        save_theme,
+        save_sort,
+        save_keys,
+        save_window,
+        save_scale,
+        save_span,
+        save_cols,
+        cursor,
+        keys_current,
+        window_current,
+        scale_current,
+        span_current,
+        cols_delta,
+        file_view,
+        file_theme,
+        file_sort,
+        file_keys,
+        file_window,
+        file_scale,
+        file_span,
+        file_cols,
+        ..
+    } = dialog
+    else {
+        return;
+    };
+    draw_save_defaults_dialog(
+        f,
+        area,
+        *view_name,
+        theme_name,
+        sort_name,
+        config_path,
+        *save_view,
+        *save_theme,
+        *save_sort,
+        *save_keys,
+        *save_window,
+        *save_scale,
+        *save_span,
+        *save_cols,
+        *cursor,
+        *keys_current,
+        *window_current,
+        *scale_current,
+        *span_current,
+        cols_delta,
+        file_view.as_deref(),
+        file_theme.as_deref(),
+        file_sort.as_deref(),
+        file_keys.as_deref(),
+        file_window.as_deref(),
+        *file_scale,
+        *file_span,
+        file_cols.as_deref(),
+        args.ascii,
+        &args.theme,
+    );
+}
+
+/// The column toggle dialog; the single view's 'status' row reflects its own
+/// flag, not the list column.
+fn render_stat_toggle(
+    f: &mut Frame,
+    area: Rect,
+    args: &Args,
+    (cursor, identity): (usize, &[bool; 5]),
+    (space_hidden, no_data): (u32, u32),
+    current_view: &str,
+    show_headers: bool,
+) {
+    // The single view's 'status' row reflects its own flag, not the list column.
+    let single_extra: Vec<ExtraStat>;
+    let extra_stats: &[ExtraStat] = if current_view == "single" {
+        single_extra = args
+            .extra_stats
+            .iter()
+            .filter(|s| **s != ExtraStat::Status)
+            .cloned()
+            .chain(args.single_status.then_some(ExtraStat::Status))
+            .collect();
+        &single_extra
+    } else {
+        &args.extra_stats
+    };
+    draw_stat_column_toggle_dialog(
+        f,
+        area,
+        cursor,
+        identity,
+        extra_stats,
+        &args.hidden_base_stats,
+        space_hidden,
+        no_data,
+        super::dialogs::stat_toggles_not_in_view(current_view),
+        super::dialogs::columns_hidden_by_headers(current_view, show_headers),
+        args.ascii,
+        &args.theme,
+    );
+}
+
+/// The dialog (if any) and freeze notice over a full-screen view, with
+/// `space_hidden` columns the view had no room for.
+pub fn render_view_dialogs(
+    frame: &mut Frame,
+    states: &[TargetState],
+    ctx: &ViewCtx,
+    view: &str,
+    space_hidden: u32,
+) {
+    let args = ctx.args;
+    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
+    render_dialogs(
+        frame,
+        frame.area(),
+        args,
+        ctx.dialog,
+        ctx.frozen,
+        ctx.sort_mode,
+        states.len(),
+        view,
+        ctx.tick,
+        !ctx.log_fmt.is_empty(),
+        space_hidden,
+        no_data,
+        ctx.show_col_keys,
+        ctx.show_headers,
+    );
+}
+
+/// Draws the "terminal too small" notice when the frame is smaller than
+/// `view` needs for `n` targets (with column keys and headers as given), and
+/// says whether it did.
+pub fn too_small_for(
+    f: &mut Frame,
+    view: &str,
+    n: usize,
+    (show_col_keys, show_headers): (bool, bool),
+    mode_labels: &[String],
+    ctx: &ViewCtx,
+) -> bool {
+    let args = ctx.args;
+    let area = f.area();
+    let (min_w, min_h) = super::min_size(
+        view,
+        n,
+        show_col_keys,
+        show_headers,
+        ctx.col_widths,
+        mode_labels,
+        args.column_vis.mode,
+    );
+    let small = area.width < min_w || area.height < min_h;
+    if small {
+        draw_too_small(f, area.width, area.height, min_w, min_h, &args.theme);
+    }
+    small
 }
 
 /// Full-screen "terminal too small" replacement overlay — btop-style.
@@ -631,7 +751,6 @@ fn dim_color(color: Color, factor: f64) -> Color {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines)]
 fn render_single_target_history(
     f: &mut Frame,
     chunks: &[Rect],
@@ -677,274 +796,219 @@ fn render_single_target_history(
         let bar_w = (content_w - RTT_W - GAP).min(max_bar_w);
 
         let (ref sample, tier) = recent[row];
-        let effective_scale = if state.scale_anim.is_some() && state.bar_anim_old > 0.0 {
-            let elapsed = state
-                .bar_anim_start
-                .map(|t| t.elapsed().as_secs_f64())
-                .unwrap_or(0.0);
-            let frac = (elapsed / BAR_ANIM_SECS).clamp(0.0, 1.0);
-            state.bar_anim_old + (shared_scale - state.bar_anim_old) * frac
-        } else {
-            shared_scale
+        let Some(spans) =
+            history_row_spans(sample, tier, bar_w, brightness, state, args, shared_scale)
+        else {
+            continue;
         };
-        let (rtt_label, base_color, fill_ratio): (String, Color, f64) = match sample {
-            Sample::Hit(rtt) => {
-                let color = match tier {
-                    0 => args.theme.rtt_good,
-                    2 => args.theme.rtt_warn,
-                    255 => args.theme.drop_color,
-                    _ => args.theme.rtt_normal,
-                };
-                let ratio = if effective_scale > 0.0 {
-                    rtt / effective_scale
-                } else {
-                    0.0
-                };
-                (
-                    format!("{:>5}", super::fmt_rtt(*rtt)),
-                    color,
-                    ratio.clamp(0.0, 1.0),
-                )
-            }
-            Sample::Drop => {
-                let sym = if args.ascii { "x" } else { "\u{d7}" };
-                (format!("{:^5}", sym), args.theme.drop_color, 0.0)
-            }
-            Sample::Pending => continue,
-        };
-
-        let label_col = dim_color(base_color, brightness);
-        let bar_col = dim_color(base_color, brightness * 0.8);
-        let is_animating = state.scale_anim.is_some() && state.bar_anim_old > 0.0;
-
-        // Avg RTT for the ⋮ marker — non-zero only for Hit samples.
-        let avg_rtt: f64 = if matches!(sample, Sample::Hit(_)) {
-            // Use window avg when in window mode; fall back to lifetime avg when window is
-            // empty (e.g. early in session or after a window-size change).
-            let r = if args.is_window() {
-                state.win_avg()
-            } else {
-                0.0
-            };
-            if r > 0.0 {
-                r
-            } else {
-                state.avg_latency()
-            }
-        } else {
-            0.0
-        };
-
-        // Avg marker position in character units (full bar_w, used for non-animation rendering).
-        let avg_char: Option<usize> = if avg_rtt > 0.0 && effective_scale > 0.0 && bar_w > 0 {
-            let pos = ((avg_rtt / effective_scale) * bar_w as f64).round() as usize;
-            Some(pos.min(bar_w - 1))
-        } else {
-            None
-        };
-
-        let mut spans = vec![
-            Span::styled(rtt_label, Style::default().fg(label_col)),
-            Span::raw(" "),
-        ];
-
-        if args.ascii {
-            let fill_n = (fill_ratio * bar_w as f64).round() as usize;
-            if is_animating {
-                // Border arrows at the outermost columns; fill renders in inner_w columns.
-                let (left_arrow, right_arrow) = if state.bar_anim_up {
-                    (">", ">")
-                } else {
-                    ("<", "<")
-                };
-                spans.push(Span::styled(left_arrow, Style::default().fg(label_col)));
-                let inner_w = bar_w.saturating_sub(2);
-                if inner_w > 0 {
-                    let fill_i = (fill_ratio * inner_w as f64).round() as usize;
-                    let ap_i: Option<usize> = if avg_rtt > 0.0 && effective_scale > 0.0 {
-                        let pos = ((avg_rtt / effective_scale) * inner_w as f64).round() as usize;
-                        Some(pos.min(inner_w - 1))
-                    } else {
-                        None
-                    };
-                    if let Some(ap) = ap_i {
-                        let good_col = dim_color(args.theme.rtt_good, brightness * 0.8);
-                        let warn_col = dim_color(args.theme.rtt_warn, brightness * 0.8);
-                        let avg_col = dim_color(Color::White, brightness);
-                        if fill_i <= ap {
-                            spans.push(Span::styled(
-                                "-".repeat(fill_i),
-                                Style::default().fg(good_col),
-                            ));
-                            spans.push(Span::raw(" ".repeat(ap - fill_i)));
-                            spans.push(Span::styled("|", Style::default().fg(avg_col)));
-                            spans.push(Span::raw(" ".repeat(inner_w - ap - 1)));
-                        } else {
-                            spans.push(Span::styled("-".repeat(ap), Style::default().fg(good_col)));
-                            spans.push(Span::styled("|", Style::default().fg(avg_col)));
-                            spans.push(Span::styled(
-                                "-".repeat(fill_i - ap - 1),
-                                Style::default().fg(warn_col),
-                            ));
-                            spans.push(Span::raw(" ".repeat(inner_w - fill_i)));
-                        }
-                    } else {
-                        spans.push(Span::styled(
-                            "-".repeat(fill_i),
-                            Style::default().fg(bar_col),
-                        ));
-                        spans.push(Span::raw(" ".repeat(inner_w - fill_i)));
-                    }
-                }
-                spans.push(Span::styled(right_arrow, Style::default().fg(label_col)));
-            } else if let Some(ap) = avg_char {
-                let good_col = dim_color(args.theme.rtt_good, brightness * 0.8);
-                let warn_col = dim_color(args.theme.rtt_warn, brightness * 0.8);
-                let avg_col = dim_color(Color::White, brightness);
-                if fill_n <= ap {
-                    spans.push(Span::styled(
-                        "-".repeat(fill_n),
-                        Style::default().fg(good_col),
-                    ));
-                    spans.push(Span::raw(" ".repeat(ap - fill_n)));
-                    spans.push(Span::styled("|", Style::default().fg(avg_col)));
-                    spans.push(Span::raw(" ".repeat(bar_w - ap - 1)));
-                } else {
-                    spans.push(Span::styled("-".repeat(ap), Style::default().fg(good_col)));
-                    spans.push(Span::styled("|", Style::default().fg(avg_col)));
-                    spans.push(Span::styled(
-                        "-".repeat(fill_n - ap - 1),
-                        Style::default().fg(warn_col),
-                    ));
-                    spans.push(Span::raw(" ".repeat(bar_w - fill_n)));
-                }
-            } else {
-                spans.push(Span::styled(
-                    "-".repeat(fill_n),
-                    Style::default().fg(bar_col),
-                ));
-                spans.push(Span::raw(" ".repeat(bar_w - fill_n)));
-            }
-        } else {
-            let sub = (fill_ratio * bar_w as f64 * 2.0) as usize;
-            let full = (sub / 2).min(bar_w);
-            let half = sub % 2 == 1 && full < bar_w;
-            let empty = bar_w - full - if half { 1 } else { 0 };
-            if is_animating {
-                // Border arrows at the outermost columns; fill renders in inner_w columns.
-                let (left_arrow, right_arrow) = if state.bar_anim_up {
-                    ("\u{25b6}", "\u{25b6}")
-                } else {
-                    ("\u{25c0}", "\u{25c0}")
-                };
-                spans.push(Span::styled(left_arrow, Style::default().fg(label_col)));
-                let inner_w = bar_w.saturating_sub(2);
-                if inner_w > 0 {
-                    let sub_i = (fill_ratio * inner_w as f64 * 2.0) as usize;
-                    let full_i = (sub_i / 2).min(inner_w);
-                    let half_i = sub_i % 2 == 1 && full_i < inner_w;
-                    let empty_i = inner_w - full_i - if half_i { 1 } else { 0 };
-                    let ap_i: Option<usize> = if avg_rtt > 0.0 && effective_scale > 0.0 {
-                        let pos = ((avg_rtt / effective_scale) * inner_w as f64).round() as usize;
-                        Some(pos.min(inner_w - 1))
-                    } else {
-                        None
-                    };
-                    if let Some(ap) = ap_i {
-                        let good_col = dim_color(args.theme.rtt_good, brightness * 0.8);
-                        let warn_col = dim_color(args.theme.rtt_warn, brightness * 0.8);
-                        let avg_col = dim_color(Color::White, brightness);
-                        let below_avg = full_i <= ap;
-                        let green_full = if below_avg { full_i } else { ap };
-                        let green_half = half_i && full_i < ap;
-                        spans.push(Span::styled(
-                            "\u{2836}".repeat(green_full),
-                            Style::default().fg(good_col),
-                        ));
-                        if green_half {
-                            spans.push(Span::styled("\u{2806}", Style::default().fg(good_col)));
-                        }
-                        if below_avg {
-                            let gap = ap - green_full - if green_half { 1 } else { 0 };
-                            spans.push(Span::raw(" ".repeat(gap)));
-                        }
-                        spans.push(Span::styled("\u{22ee}", Style::default().fg(avg_col)));
-                        if below_avg {
-                            spans.push(Span::raw(" ".repeat(inner_w - ap - 1)));
-                        } else {
-                            let orange_full = full_i.saturating_sub(ap + 1);
-                            spans.push(Span::styled(
-                                "\u{2836}".repeat(orange_full),
-                                Style::default().fg(warn_col),
-                            ));
-                            if half_i {
-                                spans.push(Span::styled("\u{2806}", Style::default().fg(warn_col)));
-                            }
-                            spans.push(Span::raw(" ".repeat(empty_i)));
-                        }
-                    } else {
-                        spans.push(Span::styled(
-                            "\u{2836}".repeat(full_i),
-                            Style::default().fg(bar_col),
-                        ));
-                        if half_i {
-                            spans.push(Span::styled("\u{2806}", Style::default().fg(bar_col)));
-                        }
-                        spans.push(Span::raw(" ".repeat(empty_i)));
-                    }
-                }
-                spans.push(Span::styled(right_arrow, Style::default().fg(label_col)));
-            } else if let Some(ap) = avg_char {
-                let good_col = dim_color(args.theme.rtt_good, brightness * 0.8);
-                let warn_col = dim_color(args.theme.rtt_warn, brightness * 0.8);
-                let avg_col = dim_color(Color::White, brightness);
-                let below_avg = full <= ap;
-                let green_full = if below_avg { full } else { ap };
-                // Half char lands before the marker only when fill doesn't reach marker position.
-                let green_half = half && full < ap;
-                spans.push(Span::styled(
-                    "\u{2836}".repeat(green_full),
-                    Style::default().fg(good_col),
-                ));
-                if green_half {
-                    spans.push(Span::styled("\u{2806}", Style::default().fg(good_col)));
-                }
-                if below_avg {
-                    let gap = ap - green_full - if green_half { 1 } else { 0 };
-                    spans.push(Span::raw(" ".repeat(gap)));
-                }
-                spans.push(Span::styled("\u{22ee}", Style::default().fg(avg_col)));
-                if below_avg {
-                    spans.push(Span::raw(" ".repeat(bar_w - ap - 1)));
-                } else {
-                    let orange_full = full.saturating_sub(ap + 1);
-                    spans.push(Span::styled(
-                        "\u{2836}".repeat(orange_full),
-                        Style::default().fg(warn_col),
-                    ));
-                    if half {
-                        spans.push(Span::styled("\u{2806}", Style::default().fg(warn_col)));
-                    }
-                    spans.push(Span::raw(" ".repeat(empty)));
-                }
-            } else {
-                spans.push(Span::styled(
-                    "\u{2836}".repeat(full),
-                    Style::default().fg(bar_col),
-                ));
-                if half {
-                    spans.push(Span::styled("\u{2806}", Style::default().fg(bar_col)));
-                }
-                spans.push(Span::raw(" ".repeat(empty)));
-            }
-        }
-
         let line = truncate_line(Line::from(spans), content_w);
         f.render_widget(Paragraph::new(line), chunk);
     }
 }
 
-#[expect(clippy::too_many_lines)]
+/// One history row: the sample's RTT (or drop mark) then its bar, faded to
+/// `brightness`. `None` for a pending sample.
+fn history_row_spans(
+    sample: &Sample,
+    tier: u8,
+    bar_w: usize,
+    brightness: f64,
+    state: &TargetState,
+    args: &Args,
+    shared_scale: f64,
+) -> Option<Vec<Span<'static>>> {
+    let is_animating = state.scale_anim.is_some() && state.bar_anim_old > 0.0;
+    let effective_scale = if is_animating {
+        let elapsed = state
+            .bar_anim_start
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        let frac = (elapsed / BAR_ANIM_SECS).clamp(0.0, 1.0);
+        state.bar_anim_old + (shared_scale - state.bar_anim_old) * frac
+    } else {
+        shared_scale
+    };
+    let (rtt_label, base_color, fill_ratio): (String, Color, f64) = match sample {
+        Sample::Hit(rtt) => {
+            let color = match tier {
+                0 => args.theme.rtt_good,
+                2 => args.theme.rtt_warn,
+                255 => args.theme.drop_color,
+                _ => args.theme.rtt_normal,
+            };
+            let ratio = if effective_scale > 0.0 {
+                rtt / effective_scale
+            } else {
+                0.0
+            };
+            (
+                format!("{:>5}", super::fmt_rtt(*rtt)),
+                color,
+                ratio.clamp(0.0, 1.0),
+            )
+        }
+        Sample::Drop => {
+            let sym = if args.ascii { "x" } else { "\u{d7}" };
+            (format!("{:^5}", sym), args.theme.drop_color, 0.0)
+        }
+        Sample::Pending => return None,
+    };
+
+    let label_col = dim_color(base_color, brightness);
+    let colors = HistoryBarColors {
+        bar: dim_color(base_color, brightness * 0.8),
+        good: dim_color(args.theme.rtt_good, brightness * 0.8),
+        warn: dim_color(args.theme.rtt_warn, brightness * 0.8),
+        avg: dim_color(Color::White, brightness),
+    };
+
+    // Avg RTT for the ⋮ marker — non-zero only for Hit samples.
+    let avg_rtt: f64 = if matches!(sample, Sample::Hit(_)) {
+        // Use window avg when in window mode; fall back to lifetime avg when window is
+        // empty (e.g. early in session or after a window-size change).
+        let r = if args.is_window() {
+            state.win_avg()
+        } else {
+            0.0
+        };
+        if r > 0.0 {
+            r
+        } else {
+            state.avg_latency()
+        }
+    } else {
+        0.0
+    };
+    // Avg marker position in character units across a bar `w` wide.
+    let avg_pos = |w: usize| -> Option<usize> {
+        if avg_rtt > 0.0 && effective_scale > 0.0 && w > 0 {
+            let pos = ((avg_rtt / effective_scale) * w as f64).round() as usize;
+            Some(pos.min(w - 1))
+        } else {
+            None
+        }
+    };
+
+    let mut spans = vec![
+        Span::styled(rtt_label, Style::default().fg(label_col)),
+        Span::raw(" "),
+    ];
+    if is_animating {
+        // Border arrows at the outermost columns; fill renders in inner_w columns.
+        let arrow = match (args.ascii, state.bar_anim_up) {
+            (true, true) => ">",
+            (true, false) => "<",
+            (false, true) => "\u{25b6}",
+            (false, false) => "\u{25c0}",
+        };
+        spans.push(Span::styled(arrow, Style::default().fg(label_col)));
+        let inner_w = bar_w.saturating_sub(2);
+        if inner_w > 0 {
+            push_history_bar(
+                &mut spans,
+                inner_w,
+                fill_ratio,
+                avg_pos(inner_w),
+                &colors,
+                args.ascii,
+            );
+        }
+        spans.push(Span::styled(arrow, Style::default().fg(label_col)));
+    } else {
+        push_history_bar(
+            &mut spans,
+            bar_w,
+            fill_ratio,
+            avg_pos(bar_w),
+            &colors,
+            args.ascii,
+        );
+    }
+    Some(spans)
+}
+
+/// Colors of a history bar, already faded to its row's brightness.
+struct HistoryBarColors {
+    /// The fill when there's no average marker.
+    bar: Color,
+    /// Fill below the average marker.
+    good: Color,
+    /// Fill past the average marker.
+    warn: Color,
+    /// The average marker.
+    avg: Color,
+}
+
+/// A history bar `w` wide filled to `fill_ratio`, with the average marked at
+/// `avg_pos` when given: `-`/`|` in ASCII, braille half-steps and `⋮` otherwise.
+fn push_history_bar(
+    spans: &mut Vec<Span<'static>>,
+    w: usize,
+    fill_ratio: f64,
+    avg_pos: Option<usize>,
+    c: &HistoryBarColors,
+    ascii: bool,
+) {
+    let fg = |color: Color| Style::default().fg(color);
+    if ascii {
+        let fill = (fill_ratio * w as f64).round() as usize;
+        match avg_pos {
+            Some(ap) if fill <= ap => {
+                spans.push(Span::styled("-".repeat(fill), fg(c.good)));
+                spans.push(Span::raw(" ".repeat(ap - fill)));
+                spans.push(Span::styled("|", fg(c.avg)));
+                spans.push(Span::raw(" ".repeat(w - ap - 1)));
+            }
+            Some(ap) => {
+                spans.push(Span::styled("-".repeat(ap), fg(c.good)));
+                spans.push(Span::styled("|", fg(c.avg)));
+                spans.push(Span::styled("-".repeat(fill - ap - 1), fg(c.warn)));
+                spans.push(Span::raw(" ".repeat(w - fill)));
+            }
+            None => {
+                spans.push(Span::styled("-".repeat(fill), fg(c.bar)));
+                spans.push(Span::raw(" ".repeat(w - fill)));
+            }
+        }
+        return;
+    }
+    let sub = (fill_ratio * w as f64 * 2.0) as usize;
+    let full = (sub / 2).min(w);
+    let half = sub % 2 == 1 && full < w;
+    let empty = w - full - if half { 1 } else { 0 };
+    let Some(ap) = avg_pos else {
+        spans.push(Span::styled("\u{2836}".repeat(full), fg(c.bar)));
+        if half {
+            spans.push(Span::styled("\u{2806}", fg(c.bar)));
+        }
+        spans.push(Span::raw(" ".repeat(empty)));
+        return;
+    };
+    let below_avg = full <= ap;
+    let green_full = if below_avg { full } else { ap };
+    // Half char lands before the marker only when fill doesn't reach marker position.
+    let green_half = half && full < ap;
+    spans.push(Span::styled("\u{2836}".repeat(green_full), fg(c.good)));
+    if green_half {
+        spans.push(Span::styled("\u{2806}", fg(c.good)));
+    }
+    if below_avg {
+        let gap = ap - green_full - if green_half { 1 } else { 0 };
+        spans.push(Span::raw(" ".repeat(gap)));
+    }
+    spans.push(Span::styled("\u{22ee}", fg(c.avg)));
+    if below_avg {
+        spans.push(Span::raw(" ".repeat(w - ap - 1)));
+    } else {
+        let orange_full = full.saturating_sub(ap + 1);
+        spans.push(Span::styled("\u{2836}".repeat(orange_full), fg(c.warn)));
+        if half {
+            spans.push(Span::styled("\u{2806}", fg(c.warn)));
+        }
+        spans.push(Span::raw(" ".repeat(empty)));
+    }
+}
+
 pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     let &ViewCtx {
         args,
@@ -956,27 +1020,14 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         tick,
         frozen,
         sort_order,
-        sort_arrows,
         sort_mode,
         show_col_keys,
         ..
     } = ctx;
     let area = f.area();
     let n = states.len();
-    {
-        let (min_w, min_h) = super::min_size(
-            "list",
-            n,
-            show_col_keys,
-            false,
-            col_widths,
-            mode_labels,
-            args.column_vis.mode,
-        );
-        if area.width < min_w || area.height < min_h {
-            draw_too_small(f, area.width, area.height, min_w, min_h, &args.theme);
-            return;
-        }
+    if too_small_for(f, "list", n, (show_col_keys, false), mode_labels, ctx) {
+        return;
     }
 
     let col_keys_h: u16 = if show_col_keys { 2 } else { 0 };
@@ -993,159 +1044,50 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         .constraints(constraints)
         .split(area);
 
-    let global_mode: Option<&str> = if mode_labels.iter().all(|m| m.as_str() == "icmp") {
-        Some("icmp")
-    } else {
-        None
-    };
-    let show_badges = super::mode_badge_visible(args.column_vis.mode, mode_labels);
-    let badge_pad_w = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
-    let max_ip_chg = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
-    let ip_changes_slot_w = super::ip_changes_slot_width(args.column_vis.resolve, max_ip_chg);
-    let show_drp = true;
-    let show_dup = show_dups_any(states, args);
-    let name_part = if col_widths.name_w > 0 {
-        col_widths.name_w + 2
-    } else {
-        0
-    };
-    let terminal_w = area.width as usize;
-    let content_w = terminal_w; // full row width
-                                // Mirrors build_combined_row_line: sort-arrow slot, mode badge (only when shown),
-                                // name, addr, resolve slot, then the addr gap (up to 3, settled by pick_gaps).
-    let badge_w = if show_badges { badge_pad_w + 3 } else { 0 };
-    let base_overhead = 2 + badge_w + name_part + col_widths.label + ip_changes_slot_w + 3;
-    let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
-    let show_bar = args.extra_stats.contains(&ExtraStat::Bar);
-    let extra = content_w.saturating_sub(base_overhead);
-    let super::RowFit {
-        circles_w,
-        bar_w,
-        stats_avail,
-        cw: effective_cw,
-    } = super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
-    let (addr_gap, gap) = super::pick_gaps(stats_avail + 3, &effective_cw, show_drp, show_dup);
-    let space_hidden = super::compute_space_hidden(
-        &effective_cw,
-        show_recent,
-        circles_w,
-        stats_avail,
-        gap,
-        show_drp,
-        show_dup,
+    let fit = ListFit::new(
+        states,
+        args,
+        mode_labels,
+        col_widths,
+        area.width as usize,
+        show_col_keys,
     );
-
     if show_col_keys {
-        let badge_part = if show_badges { badge_pad_w + 3 } else { 0 };
-        let anim_state = states.iter().find(|s| s.scale_anim.is_some());
-        let (inline_range_label, inline_range_spans) = if bar_w > 0 {
-            inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme)
-        } else {
-            (String::new(), vec![])
-        };
-        let pfx = KeysPrefix {
-            lead: 2,
-            probe: badge_part,
-            name: name_part,
-            addr: col_widths.label,
-            trailer: addr_gap,
-            resolve: ip_changes_slot_w,
-            status: super::STATUS_BADGE_W,
-            pings_gap: if circles_w > 0 { 1 } else { 0 },
-            pings: circles_w,
-            inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
-            inline_range_label,
-            inline_range_spans,
-        };
-        let hdr = build_stats_keys_line(
-            &pfx,
-            &effective_cw,
-            gap,
-            true,
-            show_drp,
-            show_dup,
-            args.ascii,
-            &args.theme,
+        render_list_keys(
+            f,
+            (chunks[0], chunks[1]),
+            states,
+            args,
+            col_widths,
+            &fit,
+            shared_scale,
         );
-        render_col_key_rule(f, hdr, chunks[0], chunks[1], args.ascii, &args.theme);
     }
 
     for (display_i, &slot) in sort_order.iter().enumerate() {
-        let state = &states[slot];
-        let sort_arrow = sort_arrows
-            .get(slot)
-            .and_then(|&opt| opt)
-            .and_then(|(t, up)| {
-                if t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS {
-                    Some(up)
-                } else {
-                    None
-                }
-            });
+        let log_fmt = if display_i == 0 { log_fmt } else { "" };
         let color = if n > 1 {
             let (cr, cg, cb) = args.theme.target_color(slot);
             Color::Rgb(cr, cg, cb)
         } else {
             args.theme.hostname
         };
-
-        let mut post_badge: Vec<Span<'static>> = build_current_rtt_spans(
-            state,
-            &effective_cw,
-            args.ascii,
-            &args.theme,
-            args.graph_interval,
-        );
-        if circles_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(build_target_sparkline_spans(
-                state,
-                args,
-                circles_w,
-                shared_scale,
-            ));
-        }
-        if bar_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(trim_range_bar(build_range_bar_spans(
-                state,
-                args.ascii,
-                shared_scale,
-                &args.theme,
-                bar_w,
-                show_col_keys,
-            )));
-        }
-        let line = build_combined_row_line(
-            state,
-            args,
+        let sort_arrow = super::active_sort_arrow(ctx.sort_arrows, slot);
+        let line = fit_row_line(
+            &states[slot],
             &mode_labels[slot],
-            &effective_cw,
             color,
-            shared_scale,
-            tick,
-            if display_i == 0 { log_fmt } else { "" },
-            global_mode,
-            badge_pad_w,
-            ip_changes_slot_w,
             sort_arrow,
-            show_drp,
-            show_dup,
-            false,
-            post_badge,
-            false,
-            true,
-            gap,
-            addr_gap,
+            ctx,
+            &fit,
+            log_fmt,
         );
-
         let row_chunk = chunks[col_keys_h as usize + display_i];
         let content_area = row_chunk;
         let w = content_area.width as usize;
 
         // Layout: [sort-arrow slot][badge?][label][UP/××][recent×28][ ][rtt+...]  [spinner][↻n]
-        let spans = line.spans;
-        let line = truncate_line(Line::from(spans), w);
+        let line = truncate_line(line, w);
         f.render_widget(Paragraph::new(line), content_area);
     }
 
@@ -1161,11 +1103,195 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         "list",
         tick,
         !log_fmt.is_empty(),
-        space_hidden,
+        fit.space_hidden,
         no_data,
         show_col_keys,
         false,
     );
+}
+
+/// One target's row as the list and graph views lay it out: `color` for its
+/// name, `sort_arrow` when it just moved in the sort.
+pub(super) fn fit_row_line(
+    state: &TargetState,
+    mode_label: &str,
+    color: Color,
+    sort_arrow: Option<bool>,
+    ctx: &ViewCtx,
+    fit: &ListFit,
+    log_fmt: &str,
+) -> Line<'static> {
+    let &ViewCtx {
+        args,
+        shared_scale,
+        tick,
+        ..
+    } = ctx;
+    let post_badge = row_post_badge(
+        state,
+        args,
+        &fit.cw,
+        (fit.circles_w, fit.bar_w),
+        shared_scale,
+        fit.range_keys,
+    );
+    build_combined_row_line(
+        state,
+        args,
+        mode_label,
+        &fit.cw,
+        color,
+        shared_scale,
+        tick,
+        log_fmt,
+        fit.global_mode,
+        fit.badge_pad_w,
+        fit.ip_changes_slot_w,
+        sort_arrow,
+        fit.show_drp,
+        fit.show_dup,
+        false,
+        post_badge,
+        false,
+        true,
+        fit.gap,
+        fit.addr_gap,
+    )
+}
+
+/// Column fit shared by a list-style key header and the rows under it (the
+/// list view, and the graph view's one header row).
+pub(super) struct ListFit {
+    global_mode: Option<&'static str>,
+    show_badges: bool,
+    badge_pad_w: usize,
+    name_part: usize,
+    ip_changes_slot_w: usize,
+    show_drp: bool,
+    show_dup: bool,
+    circles_w: usize,
+    bar_w: usize,
+    cw: super::ColWidths,
+    addr_gap: usize,
+    gap: usize,
+    space_hidden: u32,
+    /// Whether the range bar's scale is labelled in a key header above.
+    range_keys: bool,
+}
+
+impl ListFit {
+    pub(super) fn new(
+        states: &[TargetState],
+        args: &Args,
+        mode_labels: &[String],
+        col_widths: &super::ColWidths,
+        content_w: usize,
+        range_keys: bool,
+    ) -> Self {
+        let global_mode = if mode_labels.iter().all(|m| m.as_str() == "icmp") {
+            Some("icmp")
+        } else {
+            None
+        };
+        let show_badges = super::mode_badge_visible(args.column_vis.mode, mode_labels);
+        let badge_pad_w = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
+        let max_ip_chg = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
+        let ip_changes_slot_w = super::ip_changes_slot_width(args.column_vis.resolve, max_ip_chg);
+        let show_drp = true;
+        let show_dup = show_dups_any(states, args);
+        let name_part = if col_widths.name_w > 0 {
+            col_widths.name_w + 2
+        } else {
+            0
+        };
+        // Mirrors build_combined_row_line: sort-arrow slot, mode badge (only when shown),
+        // name, addr, resolve slot, then the addr gap (up to 3, settled by pick_gaps).
+        let badge_w = if show_badges { badge_pad_w + 3 } else { 0 };
+        let base_overhead = 2 + badge_w + name_part + col_widths.label + ip_changes_slot_w + 3;
+        let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
+        let show_bar = args.extra_stats.contains(&ExtraStat::Bar);
+        let extra = content_w.saturating_sub(base_overhead);
+        let super::RowFit {
+            circles_w,
+            bar_w,
+            stats_avail,
+            cw,
+        } = super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
+        let (addr_gap, gap) = super::pick_gaps(stats_avail + 3, &cw, show_drp, show_dup);
+        let space_hidden = super::compute_space_hidden(
+            &cw,
+            show_recent,
+            circles_w,
+            stats_avail,
+            gap,
+            show_drp,
+            show_dup,
+        );
+        ListFit {
+            global_mode,
+            show_badges,
+            badge_pad_w,
+            name_part,
+            ip_changes_slot_w,
+            show_drp,
+            show_dup,
+            circles_w,
+            bar_w,
+            cw,
+            addr_gap,
+            gap,
+            space_hidden,
+            range_keys,
+        }
+    }
+}
+
+/// The list view's column-key names line and the rule under it.
+pub(super) fn render_list_keys(
+    f: &mut Frame,
+    (hdr_area, rule_area): (Rect, Rect),
+    states: &[TargetState],
+    args: &Args,
+    col_widths: &super::ColWidths,
+    fit: &ListFit,
+    shared_scale: f64,
+) {
+    let badge_part = if fit.show_badges {
+        fit.badge_pad_w + 3
+    } else {
+        0
+    };
+    let anim_state = states.iter().find(|s| s.scale_anim.is_some());
+    let (inline_range_label, inline_range_spans) = if fit.bar_w > 0 {
+        inline_range_key(anim_state, shared_scale, fit.bar_w, args.ascii, &args.theme)
+    } else {
+        (String::new(), vec![])
+    };
+    let pfx = KeysPrefix {
+        lead: 2,
+        probe: badge_part,
+        name: fit.name_part,
+        addr: col_widths.label,
+        trailer: fit.addr_gap,
+        resolve: fit.ip_changes_slot_w,
+        status: super::STATUS_BADGE_W,
+        pings_gap: if fit.circles_w > 0 { 1 } else { 0 },
+        pings: fit.circles_w,
+        inline_range_w: if fit.bar_w > 0 { 1 + fit.bar_w } else { 0 },
+        inline_range_label,
+        inline_range_spans,
+    };
+    let hdr = build_stats_keys_line(
+        &pfx,
+        &fit.cw,
+        fit.gap,
+        true,
+        fit.show_drp,
+        fit.show_dup,
+        args.ascii,
+        &args.theme,
+    );
+    render_col_key_rule(f, hdr, hdr_area, rule_area, args.ascii, &args.theme);
 }
 
 /// One item in the single-target view's stat row(s); packed by `compute_single_layout`
@@ -1210,7 +1336,6 @@ struct SingleLayout {
     avail: usize,
 }
 
-#[expect(clippy::too_many_lines)]
 fn compute_single_layout(
     area: Rect,
     states: &[TargetState],
@@ -1237,54 +1362,6 @@ fn compute_single_layout(
         1
     };
 
-    // Pack the enabled stat columns into as many rows as needed to show all of them
-    // (in display order) instead of truncating whatever doesn't fit on one line.
-    let item_w = |item: &StatItem| -> usize {
-        let (label_w, val_w): (usize, usize) = match item {
-            StatItem::Avg => (4, effective_cw.rtt.active_w()), // "avg "
-            StatItem::Range => (6, 2 * effective_cw.range_compact + 1), // "range " min-max
-            StatItem::Jitter => (7, effective_cw.jitter.active_w()), // "jitter "
-            StatItem::Drops => (5, effective_cw.drp),          // "loss "
-            StatItem::Dup => (4, effective_cw.dup + 1 + 4),    // "dup " count " " pct
-            StatItem::Extra(ExtraStat::Mtr) => {
-                (4, effective_cw.mtr.as_ref().map_or(0, |c| c.active_w()))
-            }
-            StatItem::Extra(ExtraStat::Std) => {
-                (4, effective_cw.std.as_ref().map_or(0, |c| c.active_w()))
-            }
-            StatItem::Extra(ExtraStat::P01) => {
-                (4, effective_cw.p01.as_ref().map_or(0, |c| c.active_w()))
-            }
-            StatItem::Extra(ExtraStat::P10) => {
-                (4, effective_cw.p10.as_ref().map_or(0, |c| c.active_w()))
-            }
-            StatItem::Extra(ExtraStat::P50) => {
-                (4, effective_cw.p50.as_ref().map_or(0, |c| c.active_w()))
-            }
-            StatItem::Extra(ExtraStat::P95) => {
-                (4, effective_cw.p95.as_ref().map_or(0, |c| c.active_w()))
-            }
-            StatItem::Extra(ExtraStat::P99) => {
-                (4, effective_cw.p99.as_ref().map_or(0, |c| c.active_w()))
-            }
-            StatItem::Extra(ExtraStat::Cv) => (3, effective_cw.cv.unwrap_or(0)),
-            StatItem::Extra(ExtraStat::Srtt) => {
-                (5, effective_cw.srtt.as_ref().map_or(0, |c| c.active_w()))
-            }
-            StatItem::Extra(ExtraStat::Seen) => (5, effective_cw.seen.unwrap_or(0)), // "seen "
-            StatItem::Extra(ExtraStat::Lost) => (5, effective_cw.lost.unwrap_or(0)), // "lost "
-            StatItem::Extra(ExtraStat::Quality) => (8, effective_cw.quality.map_or(0, |w| w + 1)), // "quality " + padded word
-            StatItem::Extra(ExtraStat::Jitpct) => (5, effective_cw.jitpct.unwrap_or(0)), // "jit% "
-            StatItem::Extra(ExtraStat::Loss) => (6, effective_cw.loss.unwrap_or(0)),     // "loss% "
-            StatItem::Extra(ExtraStat::Events) => (7, effective_cw.events.map_or(0, |w| w + 1)), // "events " + padded text
-            StatItem::Extra(_) => (0, 0),
-        };
-        if label_w == 0 && val_w == 0 {
-            0
-        } else {
-            gap + label_w + val_w
-        }
-    };
     let hide = |b: &BaseStat| effective_cw.hidden_base_stats.contains(b);
     let mut stat_items: Vec<StatItem> = Vec::new();
     if !hide(&BaseStat::Avg) {
@@ -1310,21 +1387,9 @@ fn compute_single_layout(
     {
         stat_items.push(StatItem::Extra(stat.clone()));
     }
-    let mut stat_pages: Vec<Vec<StatItem>> = Vec::new();
-    {
-        let mut cur: Vec<StatItem> = Vec::new();
-        let mut cur_w = 0usize;
-        for item in stat_items {
-            let w = item_w(&item);
-            if !cur.is_empty() && cur_w + w > content_w2 {
-                stat_pages.push(std::mem::take(&mut cur));
-                cur_w = 0;
-            }
-            cur_w += w;
-            cur.push(item);
-        }
-        stat_pages.push(cur); // always at least one row, even when empty
-    }
+    let stat_pages = pack_stat_pages(stat_items, content_w2, |item| {
+        single_stat_item_w(item, &effective_cw, gap)
+    });
     let n_stats_rows = stat_pages.len();
 
     // The recent-trend bar gets its own row, capped at SINGLE_RECENT_MAX_W rather
@@ -1355,6 +1420,63 @@ fn compute_single_layout(
     }
 }
 
+/// Width a stat item takes on a single-view stat row: gap, label and value
+/// (0 for an item with nothing to show).
+fn single_stat_item_w(item: &StatItem, cw: &super::ColWidths, gap: usize) -> usize {
+    let (label_w, val_w): (usize, usize) = match item {
+        StatItem::Avg => (4, cw.rtt.active_w()),          // "avg "
+        StatItem::Range => (6, 2 * cw.range_compact + 1), // "range " min-max
+        StatItem::Jitter => (7, cw.jitter.active_w()),    // "jitter "
+        StatItem::Drops => (5, cw.drp),                   // "loss "
+        StatItem::Dup => (4, cw.dup + 1 + 4),             // "dup " count " " pct
+        StatItem::Extra(ExtraStat::Mtr) => (4, cw.mtr.as_ref().map_or(0, |c| c.active_w())),
+        StatItem::Extra(ExtraStat::Std) => (4, cw.std.as_ref().map_or(0, |c| c.active_w())),
+        StatItem::Extra(ExtraStat::P01) => (4, cw.p01.as_ref().map_or(0, |c| c.active_w())),
+        StatItem::Extra(ExtraStat::P10) => (4, cw.p10.as_ref().map_or(0, |c| c.active_w())),
+        StatItem::Extra(ExtraStat::P50) => (4, cw.p50.as_ref().map_or(0, |c| c.active_w())),
+        StatItem::Extra(ExtraStat::P95) => (4, cw.p95.as_ref().map_or(0, |c| c.active_w())),
+        StatItem::Extra(ExtraStat::P99) => (4, cw.p99.as_ref().map_or(0, |c| c.active_w())),
+        StatItem::Extra(ExtraStat::Cv) => (3, cw.cv.unwrap_or(0)),
+        StatItem::Extra(ExtraStat::Srtt) => (5, cw.srtt.as_ref().map_or(0, |c| c.active_w())),
+        StatItem::Extra(ExtraStat::Seen) => (5, cw.seen.unwrap_or(0)), // "seen "
+        StatItem::Extra(ExtraStat::Lost) => (5, cw.lost.unwrap_or(0)), // "lost "
+        StatItem::Extra(ExtraStat::Quality) => (8, cw.quality.map_or(0, |w| w + 1)), // "quality " + padded word
+        StatItem::Extra(ExtraStat::Jitpct) => (5, cw.jitpct.unwrap_or(0)),           // "jit% "
+        StatItem::Extra(ExtraStat::Loss) => (6, cw.loss.unwrap_or(0)),               // "loss% "
+        StatItem::Extra(ExtraStat::Events) => (7, cw.events.map_or(0, |w| w + 1)), // "events " + padded text
+        StatItem::Extra(_) => (0, 0),
+    };
+    if label_w == 0 && val_w == 0 {
+        0
+    } else {
+        gap + label_w + val_w
+    }
+}
+
+/// Packs the stat items, in display order, into as many rows of `row_w` as
+/// they need instead of truncating whatever doesn't fit on one line. Always at
+/// least one row, even when empty.
+fn pack_stat_pages(
+    stat_items: Vec<StatItem>,
+    row_w: usize,
+    item_w: impl Fn(&StatItem) -> usize,
+) -> Vec<Vec<StatItem>> {
+    let mut stat_pages: Vec<Vec<StatItem>> = Vec::new();
+    let mut cur: Vec<StatItem> = Vec::new();
+    let mut cur_w = 0usize;
+    for item in stat_items {
+        let w = item_w(&item);
+        if !cur.is_empty() && cur_w + w > row_w {
+            stat_pages.push(std::mem::take(&mut cur));
+            cur_w = 0;
+        }
+        cur_w += w;
+        cur.push(item);
+    }
+    stat_pages.push(cur);
+    stat_pages
+}
+
 /// Max `--history-rows` the single-target view can actually display given the
 /// current terminal size - used to cap the Up/Down history-rows key adjustment so
 /// it stops at what fits on screen instead of an arbitrary constant.
@@ -1378,13 +1500,11 @@ pub fn single_history_avail(
 /// The data lines share a 2-space indent.
 /// The column-key legend used by `draw_list_ui` is not shown here - there is only
 /// ever one target, so there is nothing to disambiguate.
-#[expect(clippy::too_many_lines)]
 pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     let &ViewCtx {
         args,
         mode_labels,
         col_widths,
-        shared_scale,
         log_fmt,
         dialog,
         tick,
@@ -1395,38 +1515,14 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     } = ctx;
     let area = f.area();
     let n = states.len();
-    {
-        let (min_w, min_h) = super::min_size(
-            "single",
-            n,
-            false,
-            false,
-            col_widths,
-            mode_labels,
-            args.column_vis.mode,
-        );
-        if area.width < min_w || area.height < min_h {
-            draw_too_small(f, area.width, area.height, min_w, min_h, &args.theme);
-            return;
-        }
+    if too_small_for(f, "single", n, (false, false), mode_labels, ctx) {
+        return;
     }
 
     let slot = sort_order[0];
     let state = &states[slot];
     let mode_label = &mode_labels[slot];
-    const INDENT_W: usize = 2;
-
-    let SingleLayout {
-        effective_cw,
-        gap,
-        content_w,
-        show_drp,
-        show_dup,
-        recent_w,
-        recent_row_h,
-        stat_pages,
-        avail,
-    } = compute_single_layout(area, states, args, col_widths);
+    let layout = compute_single_layout(area, states, args, col_widths);
 
     // Until the first successful reply comes back, skip the full row layout
     // (history/bar/stats/status) entirely and show one line: name/address, a
@@ -1434,115 +1530,162 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     // total elapsed wait time. This avoids reserving a tall block of blank
     // history rows before there's anything real to show in them.
     if state.last_up.is_none() {
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Min(0)])
-            .split(area);
-
-        let show_mode_badge =
-            super::mode_badge_visible(args.column_vis.mode, std::slice::from_ref(mode_label));
-        let badge_pad_w = if show_mode_badge { mode_label.len() } else { 0 };
-        let mut line = build_header_line(
-            state,
-            args,
-            false,
-            mode_label,
-            log_fmt,
-            tick,
-            None,
-            show_mode_badge,
-            badge_pad_w,
-            chunks[0].width,
-            None,
-            false,
-        );
-
-        if state.current_ip.is_some() {
-            let is_down = state.is_currently_down();
-            line.spans.push(Span::raw("  "));
-            if is_down {
-                line.spans.push(Span::styled(
-                    "DOWN",
-                    Style::default()
-                        .fg(args.theme.drop_color)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            } else {
-                let spin_tick = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| (d.as_millis() / 100) as usize)
-                    .unwrap_or(tick as usize);
-                let frame_str = if args.ascii {
-                    ["|", "/", "-", "\\"][spin_tick % 4].to_string()
-                } else {
-                    // 3-dot blob tracing the 12-position perimeter of the 4×4 braille grid CW -
-                    // matches the "waiting for first probe result" spinner used elsewhere.
-                    const FRAMES: &[&str] = &[
-                        "\u{2809}\u{2801}",
-                        "\u{2808}\u{2809}",
-                        "\u{2800}\u{2819}",
-                        "\u{2800}\u{2838}",
-                        "\u{2800}\u{28b0}",
-                        "\u{2800}\u{28e0}",
-                        "\u{2880}\u{28c0}",
-                        "\u{28c0}\u{2840}",
-                        "\u{28c4}\u{2800}",
-                        "\u{2846}\u{2800}",
-                        "\u{2807}\u{2800}",
-                        "\u{280b}\u{2800}",
-                    ];
-                    FRAMES[spin_tick % FRAMES.len()].to_string()
-                };
-                line.spans
-                    .push(Span::styled(frame_str, Style::default().fg(Color::Gray)));
-            }
-
-            if args.single_status {
-                line.spans.push(Span::raw("  "));
-                line.spans.extend(super::probe_status_spans(
-                    state,
-                    Instant::now(),
-                    args.interval,
-                    args.is_window(),
-                    args.ascii,
-                    &args.theme,
-                    Style::default(),
-                ));
-            }
-        }
-
-        let w = chunks[0].width as usize;
-        f.render_widget(Paragraph::new(truncate_line(line, w)), chunks[0]);
-
-        let space_hidden = super::compute_space_hidden(
-            &effective_cw,
-            false,
-            0,
-            usize::MAX,
-            gap,
-            show_drp,
-            show_dup,
-        );
-        let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-        render_dialogs(
-            f,
-            area,
-            args,
-            dialog,
-            frozen,
-            sort_mode,
-            states.len(),
-            "single",
-            tick,
-            !log_fmt.is_empty(),
-            space_hidden,
-            no_data,
-            false,
-            false,
-        );
-        return;
+        render_single_waiting(f, area, state, mode_label, ctx);
+    } else {
+        render_single_nominal(f, area, state, mode_label, ctx, &layout);
     }
 
+    // Stats now wrap across as many rows as needed rather than being cut off, so
+    // nothing is width-hidden here; pass an unbounded budget to compute_space_hidden.
+    let space_hidden = super::compute_space_hidden(
+        &layout.effective_cw,
+        false,
+        0,
+        usize::MAX,
+        layout.gap,
+        layout.show_drp,
+        layout.show_dup,
+    );
+    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
+    render_dialogs(
+        f,
+        area,
+        args,
+        dialog,
+        frozen,
+        sort_mode,
+        states.len(),
+        "single",
+        tick,
+        !log_fmt.is_empty(),
+        space_hidden,
+        no_data,
+        false,
+        false,
+    );
+}
+
+/// The single view's name/address line, `width` wide.
+fn single_header_line(
+    state: &TargetState,
+    mode_label: &str,
+    ctx: &ViewCtx,
+    width: u16,
+) -> Line<'static> {
+    let args = ctx.args;
+    let show_mode_badge =
+        super::mode_badge_visible(args.column_vis.mode, &[mode_label.to_string()]);
+    let badge_pad_w = if show_mode_badge { mode_label.len() } else { 0 };
+    build_header_line(
+        state,
+        args,
+        false,
+        mode_label,
+        ctx.log_fmt,
+        ctx.tick,
+        None,
+        show_mode_badge,
+        badge_pad_w,
+        width,
+        None,
+        false,
+    )
+}
+
+/// The one line shown before the first successful reply.
+fn render_single_waiting(
+    f: &mut Frame,
+    area: Rect,
+    state: &TargetState,
+    mode_label: &str,
+    ctx: &ViewCtx,
+) {
+    let &ViewCtx { args, tick, .. } = ctx;
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(area);
+    let mut line = single_header_line(state, mode_label, ctx, chunks[0].width);
+    if state.current_ip.is_some() {
+        let is_down = state.is_currently_down();
+        line.spans.push(Span::raw("  "));
+        if is_down {
+            line.spans.push(Span::styled(
+                "DOWN",
+                Style::default()
+                    .fg(args.theme.drop_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            let spin_tick = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| (d.as_millis() / 100) as usize)
+                .unwrap_or(tick as usize);
+            let frame_str = if args.ascii {
+                ["|", "/", "-", "\\"][spin_tick % 4].to_string()
+            } else {
+                // 3-dot blob tracing the 12-position perimeter of the 4×4 braille grid CW -
+                // matches the "waiting for first probe result" spinner used elsewhere.
+                const FRAMES: &[&str] = &[
+                    "\u{2809}\u{2801}",
+                    "\u{2808}\u{2809}",
+                    "\u{2800}\u{2819}",
+                    "\u{2800}\u{2838}",
+                    "\u{2800}\u{28b0}",
+                    "\u{2800}\u{28e0}",
+                    "\u{2880}\u{28c0}",
+                    "\u{28c0}\u{2840}",
+                    "\u{28c4}\u{2800}",
+                    "\u{2846}\u{2800}",
+                    "\u{2807}\u{2800}",
+                    "\u{280b}\u{2800}",
+                ];
+                FRAMES[spin_tick % FRAMES.len()].to_string()
+            };
+            line.spans
+                .push(Span::styled(frame_str, Style::default().fg(Color::Gray)));
+        }
+
+        if args.single_status {
+            line.spans.push(Span::raw("  "));
+            line.spans.extend(super::probe_status_spans(
+                state,
+                Instant::now(),
+                args.interval,
+                args.is_window(),
+                args.ascii,
+                &args.theme,
+                Style::default(),
+            ));
+        }
+    }
+
+    let w = chunks[0].width as usize;
+    f.render_widget(Paragraph::new(truncate_line(line, w)), chunks[0]);
+}
+
+/// The single view once a reply has come back: history rows, the status line,
+/// the stat rows and the recent-trend bar.
+fn render_single_nominal(
+    f: &mut Frame,
+    area: Rect,
+    state: &TargetState,
+    mode_label: &str,
+    ctx: &ViewCtx,
+    layout: &SingleLayout,
+) {
+    const INDENT_W: usize = 2;
+    let &ViewCtx {
+        args, shared_scale, ..
+    } = ctx;
+    let &SingleLayout {
+        content_w,
+        recent_w,
+        recent_row_h,
+        avail,
+        ..
+    } = layout;
+    let stat_pages = &layout.stat_pages;
     // Reserve the history block at its eventual full size (bounded by the terminal
     // and --history-rows) the instant nominal view is entered, rather than growing
     // it one row at a time as replies arrive. Growing it used to push the recent-
@@ -1615,124 +1758,27 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
     // Leads the block below the history rows - header, badge, probe/uptime
     // text - the same shape as the pre-first-reply waiting line, whether or not a
     // reply has ever come back.
-    {
-        let show_mode_badge =
-            super::mode_badge_visible(args.column_vis.mode, std::slice::from_ref(mode_label));
-        let badge_pad_w = if show_mode_badge { mode_label.len() } else { 0 };
-        let mut line = build_header_line(
-            state,
-            args,
-            false,
-            mode_label,
-            log_fmt,
-            tick,
-            None,
-            show_mode_badge,
-            badge_pad_w,
-            chunks[n_hist].width,
-            None,
-            false,
-        );
-
-        // Currently down reads as the same bold "DOWN" word used by the pre-first-reply
-        // line, rather than the compact "××"/"xx" badge used elsewhere - it reads better
-        // paired with the probe-status text than the 3-char badge does.
-        line.spans.push(Span::raw("  "));
-        if state.is_currently_down() {
-            line.spans.push(Span::styled(
-                "DOWN",
-                Style::default()
-                    .fg(args.theme.drop_color)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        } else {
-            line.spans.extend(build_status_badge_spans(
-                state,
-                tick,
-                &args.theme,
-                args.ascii,
-            ));
-        }
-        // The column dialog's 'status' row controls this text in the single view (via
-        // args.single_status) - it lives here on the header line, not in the stat rows below.
-        if args.single_status {
-            line.spans.push(Span::raw("  "));
-            line.spans.extend(super::probe_status_spans(
-                state,
-                Instant::now(),
-                args.interval,
-                args.is_window(),
-                args.ascii,
-                &args.theme,
-                Style::default(),
-            ));
-        }
-
-        let w = chunks[n_hist].width as usize;
-        f.render_widget(Paragraph::new(truncate_line(line, w)), chunks[n_hist]);
-    }
+    let line = single_status_line(state, mode_label, ctx, chunks[n_hist].width);
+    let w = chunks[n_hist].width as usize;
+    f.render_widget(Paragraph::new(truncate_line(line, w)), chunks[n_hist]);
 
     // ── Lines: remaining enabled statistic columns (wrapped across rows as needed) ──
     // Same reasoning as the recent-trend bar below: the rows are always reserved,
     // content is gated on `reveal_extra`.
     if reveal_extra {
         for (i, page) in stat_pages.iter().enumerate() {
-            let page_present_bases: Vec<BaseStat> =
-                page.iter().filter_map(StatItem::base).collect();
-            let mut page_hidden = vec![
-                BaseStat::Avg,
-                BaseStat::Range,
-                BaseStat::Jitter,
-                BaseStat::Drops,
-            ];
-            page_hidden.retain(|b| !page_present_bases.contains(b));
-            let page_stat_order: Vec<ExtraStat> = page
-                .iter()
-                .filter_map(|it| {
-                    if let StatItem::Extra(e) = it {
-                        Some(e.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let page_show_drp = page.iter().any(|it| matches!(it, StatItem::Drops));
-            let page_show_dup = page.iter().any(|it| matches!(it, StatItem::Dup));
-
-            let mut page_cw = effective_cw.clone();
-            page_cw.hidden_base_stats = page_hidden;
-            page_cw.stat_order = page_stat_order;
-
             // build_stats_line always leads with a `gap`-wide separator (meant to follow
             // the rtt column it doesn't render here); fold that into the indent so the
             // rendered text lines up flush with the status line's 2-space indent.
             let stats_indent = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([
-                    Constraint::Length(INDENT_W.saturating_sub(gap) as u16),
+                    Constraint::Length(INDENT_W.saturating_sub(layout.gap) as u16),
                     Constraint::Min(0),
                 ])
                 .split(chunks[1 + n_hist + i]);
             let content_area = stats_indent[1];
-
-            let line = build_stats_line(
-                state,
-                args.ascii,
-                args.is_window(),
-                shared_scale,
-                &page_cw,
-                false,
-                false,
-                false,
-                &args.theme,
-                page_show_drp,
-                page_show_dup,
-                tick,
-                gap,
-                true,
-                args.interval,
-                args.graph_interval,
-            );
+            let line = single_stat_page_line(state, page, layout, ctx);
             let w = content_area.width as usize;
             f.render_widget(Paragraph::new(truncate_line(line, w)), content_area);
         }
@@ -1750,28 +1796,111 @@ pub fn draw_single_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
             content_area,
         );
     }
+}
 
-    // Stats now wrap across as many rows as needed rather than being cut off, so
-    // nothing is width-hidden here; pass an unbounded budget to compute_space_hidden.
-    let space_hidden =
-        super::compute_space_hidden(&effective_cw, false, 0, usize::MAX, gap, show_drp, show_dup);
-    let no_data = compute_no_data(states, &args.extra_stats, &args.hidden_base_stats);
-    render_dialogs(
-        f,
-        area,
+/// The status line under the history rows: name/address, then the up/down
+/// badge (or DOWN) and, when enabled, the probe summary.
+fn single_status_line(
+    state: &TargetState,
+    mode_label: &str,
+    ctx: &ViewCtx,
+    width: u16,
+) -> Line<'static> {
+    let &ViewCtx { args, tick, .. } = ctx;
+    let mut line = single_header_line(state, mode_label, ctx, width);
+
+    // Currently down reads as the same bold "DOWN" word used by the pre-first-reply
+    // line, rather than the compact "××"/"xx" badge used elsewhere - it reads better
+    // paired with the probe-status text than the 3-char badge does.
+    line.spans.push(Span::raw("  "));
+    if state.is_currently_down() {
+        line.spans.push(Span::styled(
+            "DOWN",
+            Style::default()
+                .fg(args.theme.drop_color)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        line.spans.extend(build_status_badge_spans(
+            state,
+            tick,
+            &args.theme,
+            args.ascii,
+        ));
+    }
+    // The column dialog's 'status' row controls this text in the single view (via
+    // args.single_status) - it lives here on the header line, not in the stat rows below.
+    if args.single_status {
+        line.spans.push(Span::raw("  "));
+        line.spans.extend(super::probe_status_spans(
+            state,
+            Instant::now(),
+            args.interval,
+            args.is_window(),
+            args.ascii,
+            &args.theme,
+            Style::default(),
+        ));
+    }
+    line
+}
+
+/// One wrapped row of the single view's stat columns: `page`'s items only.
+fn single_stat_page_line(
+    state: &TargetState,
+    page: &[StatItem],
+    layout: &SingleLayout,
+    ctx: &ViewCtx,
+) -> Line<'static> {
+    let &ViewCtx {
         args,
-        dialog,
-        frozen,
-        sort_mode,
-        states.len(),
-        "single",
+        shared_scale,
         tick,
-        !log_fmt.is_empty(),
-        space_hidden,
-        no_data,
+        ..
+    } = ctx;
+    let gap = layout.gap;
+    let page_present_bases: Vec<BaseStat> = page.iter().filter_map(StatItem::base).collect();
+    let mut page_hidden = vec![
+        BaseStat::Avg,
+        BaseStat::Range,
+        BaseStat::Jitter,
+        BaseStat::Drops,
+    ];
+    page_hidden.retain(|b| !page_present_bases.contains(b));
+    let page_stat_order: Vec<ExtraStat> = page
+        .iter()
+        .filter_map(|it| {
+            if let StatItem::Extra(e) = it {
+                Some(e.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let page_show_drp = page.iter().any(|it| matches!(it, StatItem::Drops));
+    let page_show_dup = page.iter().any(|it| matches!(it, StatItem::Dup));
+
+    let mut page_cw = layout.effective_cw.clone();
+    page_cw.hidden_base_stats = page_hidden;
+    page_cw.stat_order = page_stat_order;
+    build_stats_line(
+        state,
+        args.ascii,
+        args.is_window(),
+        shared_scale,
+        &page_cw,
         false,
         false,
-    );
+        false,
+        &args.theme,
+        page_show_drp,
+        page_show_dup,
+        tick,
+        gap,
+        true,
+        args.interval,
+        args.graph_interval,
+    )
 }
 
 /// Helper to render common fullscreen overlays (dialogs, window span, theme labels, freeze notice).
@@ -1826,7 +1955,6 @@ fn render_fullscreen_overlays(
     );
 }
 
-#[expect(clippy::too_many_lines)]
 pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx: &ViewCtx) {
     let &ViewCtx {
         args,
@@ -1844,21 +1972,9 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
     // Column keys label the per-target rows, so they hide along with them.
     let col_keys = super::col_keys_visible("graph", show_col_keys, show_headers);
     let area = f.area();
-    {
-        let ml = vec![mode_label.to_string()];
-        let (min_w, min_h) = super::min_size(
-            "graph",
-            1,
-            show_col_keys,
-            show_headers,
-            col_widths,
-            &ml,
-            args.column_vis.mode,
-        );
-        if area.width < min_w || area.height < min_h {
-            draw_too_small(f, area.width, area.height, min_w, min_h, &args.theme);
-            return;
-        }
+    let ml = [mode_label.to_string()];
+    if too_small_for(f, "graph", 1, (show_col_keys, show_headers), &ml, ctx) {
+        return;
     }
 
     let hdr_h = if show_headers { 1u16 } else { 0 };
@@ -1876,138 +1992,31 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
         .split(area);
     // chunks: [0]=key_names [1]=key_rule [2]=hdr [3]=graph [4]=x_axis [5]=range_bar
 
-    let show_drp = true;
-    let show_dup = show_dups_any(std::slice::from_ref(s), args);
-    let ip_changes_slot_w = super::ip_changes_slot_width(args.column_vis.resolve, s.ip_changes);
-    let avail_w = area.width as usize;
-    let content_w = avail_w; // full row width
-    let global_mode: Option<&str> = if mode_label == "icmp" {
-        Some("icmp")
-    } else {
-        None
-    };
-    let show_badge = args.column_vis.mode.unwrap_or(mode_label != "icmp");
-    let badge_pad_w = if show_badge { mode_label.len() } else { 0 };
-    let badge_w = if show_badge { badge_pad_w + 3 } else { 0 };
-    let name_part_w = if col_widths.name_w > 0 {
-        col_widths.name_w + 2
-    } else {
-        0
-    };
-    let prefix_w_base = 2 + badge_w + name_part_w + col_widths.label + 3 + ip_changes_slot_w;
-    let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
-    let show_bar = args.extra_stats.contains(&ExtraStat::Bar);
-    let extra = content_w.saturating_sub(prefix_w_base);
-    let super::RowFit {
-        circles_w,
-        bar_w,
-        stats_avail,
-        cw: effective_cw,
-    } = super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
-    let (addr_gap, gap) = super::pick_gaps(stats_avail + 3, &effective_cw, show_drp, show_dup);
-    let space_hidden = super::compute_space_hidden(
-        &effective_cw,
-        show_recent,
-        circles_w,
-        stats_avail,
-        gap,
-        show_drp,
-        show_dup,
+    let ml = [mode_label.to_string()];
+    let fit = ListFit::new(
+        std::slice::from_ref(s),
+        args,
+        &ml,
+        col_widths,
+        area.width as usize,
+        show_col_keys,
     );
-
     if col_keys {
-        let anim_state = if s.scale_anim.is_some() {
-            Some(s)
-        } else {
-            None
-        };
-        let (inline_range_label, inline_range_spans) = if bar_w > 0 {
-            inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme)
-        } else {
-            (String::new(), vec![])
-        };
-        let pfx = KeysPrefix {
-            lead: 2,
-            probe: badge_w,
-            name: name_part_w,
-            addr: col_widths.label,
-            trailer: addr_gap,
-            resolve: ip_changes_slot_w,
-            status: super::STATUS_BADGE_W,
-            pings_gap: if circles_w > 0 { 1 } else { 0 },
-            pings: circles_w,
-            inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
-            inline_range_label,
-            inline_range_spans,
-        };
-        let hdr = build_stats_keys_line(
-            &pfx,
-            &effective_cw,
-            gap,
-            true,
-            show_drp,
-            show_dup,
-            args.ascii,
-            &args.theme,
-        );
-        render_col_key_rule(f, hdr, chunks[0], chunks[1], args.ascii, &args.theme);
-    }
-
-    if show_headers {
-        let hdr_chunk = chunks[2];
-        let content_area = hdr_chunk;
-        let hdr_avail_w = content_area.width as usize;
-        let mut post_badge = build_current_rtt_spans(
-            s,
-            &effective_cw,
-            args.ascii,
-            &args.theme,
-            args.graph_interval,
-        );
-        if circles_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(build_target_sparkline_spans(
-                s,
-                args,
-                circles_w,
-                shared_scale,
-            ));
-        }
-        if bar_w > 0 {
-            post_badge.push(Span::raw(" "));
-            post_badge.extend(trim_range_bar(build_range_bar_spans(
-                s,
-                args.ascii,
-                shared_scale,
-                &args.theme,
-                bar_w,
-                show_col_keys,
-            )));
-        }
-        let combined = build_combined_row_line(
-            s,
+        let keys_areas = (chunks[0], chunks[1]);
+        render_list_keys(
+            f,
+            keys_areas,
+            std::slice::from_ref(s),
             args,
-            mode_label,
-            &effective_cw,
-            args.theme.hostname,
+            col_widths,
+            &fit,
             shared_scale,
-            tick,
-            log_fmt,
-            global_mode,
-            badge_pad_w,
-            ip_changes_slot_w,
-            None,
-            show_drp,
-            show_dup,
-            false,
-            post_badge,
-            false,
-            true,
-            gap,
-            addr_gap,
         );
-        let spans = combined.spans;
-        let combined_line = truncate_line(Line::from(spans), hdr_avail_w);
+    }
+    if show_headers {
+        let content_area = chunks[2];
+        let line = fit_row_line(s, mode_label, args.theme.hostname, None, ctx, &fit, log_fmt);
+        let combined_line = truncate_line(line, content_area.width as usize);
         f.render_widget(Paragraph::new(combined_line), content_area);
     }
 
@@ -2017,26 +2026,8 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
     {
         render_area_graph(f, graph_area, s, args, shared_scale);
 
-        // Waiting overlay (tick-based breathing, ~8 s cycle at 1 Hz probe rate).
-        let br_tick: u8 = match tick % 8 {
-            0 | 7 => 200,
-            1 | 6 => 150,
-            2 | 5 => 100,
-            _ => 70,
-        };
         if s.waiting {
-            let text = "awaiting response...";
-            let tw = text.len() as u16;
-            let ox = graph_area.x + (graph_area.width.saturating_sub(tw)) / 2;
-            let oy = graph_area.y + graph_area.height / 2;
-            let wait_rect = Rect::new(ox, oy, tw.min(graph_area.width), 1);
-            let wait_line = Line::from(Span::styled(
-                text,
-                Style::default()
-                    .fg(Color::Rgb(br_tick, br_tick, br_tick))
-                    .add_modifier(Modifier::ITALIC),
-            ));
-            f.render_widget(Paragraph::new(wait_line), wait_rect);
+            draw_waiting_overlay(f, graph_area, tick);
         }
 
         // X-axis time labels
@@ -2060,13 +2051,35 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
         false,
         tick,
         !log_fmt.is_empty(),
-        space_hidden,
+        fit.space_hidden,
         show_col_keys,
         show_headers,
     );
 }
 
-#[expect(clippy::too_many_lines)]
+/// "awaiting response..." centred on the graph, breathing with the tick
+/// (~8 s cycle at 1 Hz probe rate).
+fn draw_waiting_overlay(f: &mut Frame, graph_area: Rect, tick: u64) {
+    let br_tick: u8 = match tick % 8 {
+        0 | 7 => 200,
+        1 | 6 => 150,
+        2 | 5 => 100,
+        _ => 70,
+    };
+    let text = "awaiting response...";
+    let tw = text.len() as u16;
+    let ox = graph_area.x + (graph_area.width.saturating_sub(tw)) / 2;
+    let oy = graph_area.y + graph_area.height / 2;
+    let wait_rect = Rect::new(ox, oy, tw.min(graph_area.width), 1);
+    let wait_line = Line::from(Span::styled(
+        text,
+        Style::default()
+            .fg(Color::Rgb(br_tick, br_tick, br_tick))
+            .add_modifier(Modifier::ITALIC),
+    ));
+    f.render_widget(Paragraph::new(wait_line), wait_rect);
+}
+
 pub fn draw_fullscreen_multi_ui(
     f: &mut Frame,
     states: &[TargetState],
@@ -2081,8 +2094,6 @@ pub fn draw_fullscreen_multi_ui(
         log_fmt,
         dialog,
         tick,
-        sort_order,
-        sort_arrows,
         sort_mode,
         sort_mode_changed,
         frozen,
@@ -2097,20 +2108,15 @@ pub fn draw_fullscreen_multi_ui(
 
     let rows_per_target: u16 = if show_headers { 1 } else { 0 };
 
-    {
-        let (min_w, min_h) = super::min_size(
-            "graph",
-            states.len(),
-            show_col_keys,
-            show_headers,
-            col_widths,
-            mode_labels,
-            args.column_vis.mode,
-        );
-        if area.width < min_w || area.height < min_h {
-            draw_too_small(f, area.width, area.height, min_w, min_h, &args.theme);
-            return;
-        }
+    if too_small_for(
+        f,
+        "graph",
+        states.len(),
+        (show_col_keys, show_headers),
+        mode_labels,
+        ctx,
+    ) {
+        return;
     }
 
     // Build layout constraints: col-key header (optional), rows_per_target per target, graph fill, x-axis
@@ -2135,222 +2141,44 @@ pub fn draw_fullscreen_multi_ui(
         .split(area);
 
     // Shared column computations used by both col-keys header and per-target rows.
-    let global_mode: Option<&str> = if mode_labels.iter().all(|m| m.as_str() == "icmp") {
-        Some("icmp")
-    } else {
-        None
-    };
-    let show_badges = super::mode_badge_visible(args.column_vis.mode, mode_labels);
-    let badge_pad_w = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
-    let max_ip_chg = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
-    let ip_changes_slot_w = super::ip_changes_slot_width(args.column_vis.resolve, max_ip_chg);
-    let show_drp = true;
-    let show_dup = show_dups_any(states, args);
-    let terminal_w = area.width as usize;
-    let name_part_w = if col_widths.name_w > 0 {
-        col_widths.name_w + 2
-    } else {
-        0
-    };
-    // Mirrors build_combined_row_line (see draw_list_ui).
-    let badge_w = if show_badges { badge_pad_w + 3 } else { 0 };
-    let prefix_w = 2 + badge_w + name_part_w + col_widths.label + ip_changes_slot_w + 3;
-    let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
-    let show_bar = args.extra_stats.contains(&ExtraStat::Bar);
-    let content_w = terminal_w; // full row width
-    let extra = content_w.saturating_sub(prefix_w);
-    let super::RowFit {
-        circles_w,
-        bar_w,
-        stats_avail: stats_budget,
-        cw: effective_cw,
-    } = super::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
-    let (addr_gap, gap) = super::pick_gaps(stats_budget + 3, &effective_cw, show_drp, show_dup);
-    let space_hidden = super::compute_space_hidden(
-        &effective_cw,
-        show_recent,
-        circles_w,
-        stats_budget,
-        gap,
-        show_drp,
-        show_dup,
+    let fit = ListFit::new(
+        states,
+        args,
+        mode_labels,
+        col_widths,
+        area.width as usize,
+        show_col_keys,
     );
-
     let col_keys_offset = if col_keys { 2usize } else { 0 };
-
     if col_keys {
-        let badge_part = if show_badges { badge_pad_w + 3 } else { 0 };
-        let anim_state = states.iter().find(|s| s.scale_anim.is_some());
-        let (inline_range_label, inline_range_spans) = if bar_w > 0 {
-            inline_range_key(anim_state, shared_scale, bar_w, args.ascii, &args.theme)
-        } else {
-            (String::new(), vec![])
-        };
-        let pfx = KeysPrefix {
-            lead: 2,
-            probe: badge_part,
-            name: name_part_w,
-            addr: col_widths.label,
-            trailer: addr_gap,
-            resolve: ip_changes_slot_w,
-            status: super::STATUS_BADGE_W,
-            pings_gap: if circles_w > 0 { 1 } else { 0 },
-            pings: circles_w,
-            inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
-            inline_range_label,
-            inline_range_spans,
-        };
-        let hdr = build_stats_keys_line(
-            &pfx,
-            &effective_cw,
-            gap,
-            true,
-            show_drp,
-            show_dup,
-            args.ascii,
-            &args.theme,
-        );
-        render_col_key_rule(f, hdr, chunks[0], chunks[1], args.ascii, &args.theme);
+        let keys_areas = (chunks[0], chunks[1]);
+        render_list_keys(f, keys_areas, states, args, col_widths, &fit, shared_scale);
     }
 
     // Per-target header + stats rows
     if show_headers {
-        for (display_pos, &slot) in sort_order.iter().enumerate() {
-            if slot >= states.len() {
-                continue;
-            }
-            let state = &states[slot];
-            let (cr, cg, cb) = args.theme.target_color(slot);
-            let color = Color::Rgb(cr, cg, cb);
-
-            let sort_arrow = sort_arrows
-                .get(slot)
-                .and_then(|&opt| opt)
-                .and_then(|(t, up)| {
-                    if t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS {
-                        Some(up)
-                    } else {
-                        None
-                    }
-                });
-
-            let mut post_badge = build_current_rtt_spans(
-                state,
-                &effective_cw,
-                args.ascii,
-                &args.theme,
-                args.graph_interval,
-            );
-            if circles_w > 0 {
-                post_badge.push(Span::raw(" "));
-                post_badge.extend(build_target_sparkline_spans(
-                    state,
-                    args,
-                    circles_w,
-                    shared_scale,
-                ));
-            }
-            if bar_w > 0 {
-                post_badge.push(Span::raw(" "));
-                post_badge.extend(trim_range_bar(build_range_bar_spans(
-                    state,
-                    args.ascii,
-                    shared_scale,
-                    &args.theme,
-                    bar_w,
-                    show_col_keys,
-                )));
-            }
-            let line = build_combined_row_line(
-                state,
-                args,
-                &mode_labels[slot],
-                &effective_cw,
-                color,
-                shared_scale,
-                tick,
-                if display_pos == 0 { log_fmt } else { "" },
-                global_mode,
-                badge_pad_w,
-                ip_changes_slot_w,
-                sort_arrow,
-                show_drp,
-                show_dup,
-                false,
-                post_badge,
-                false,
-                true,
-                gap,
-                addr_gap,
-            );
-            let row_chunk = chunks[col_keys_offset + display_pos];
-            let content_area = row_chunk;
-            let chunk_w = content_area.width as usize;
-            let spans = if n > 1 {
-                super::tag_row_spans(line.spans, slot, args)
-            } else {
-                line.spans
-            };
-            f.render_widget(
-                Paragraph::new(truncate_line(Line::from(spans), chunk_w)),
-                content_area,
-            );
-        }
-    } // end show_headers
+        render_multi_header_rows(f, &chunks[col_keys_offset..], states, ctx, &fit);
+    }
 
     // Ambient logo - top-right of header area when there are enough rows to fit it
-    let header_rows = n * rows_per_target;
-    if !args.ascii
-        && header_rows >= crate::ui::logo::LogoAnim::HEIGHT
-        && area.width >= crate::ui::logo::LogoAnim::WIDTH + 30
-    {
-        if let Some(logo) = fs_logo {
-            let logo_x = area.x + area.width - crate::ui::logo::LogoAnim::WIDTH;
-            let logo_area = ratatui::layout::Rect::new(
-                logo_x,
-                area.y,
-                crate::ui::logo::LogoAnim::WIDTH,
-                crate::ui::logo::LogoAnim::HEIGHT,
-            );
-            logo.render(f, logo_area, &args.theme);
-        }
+    if let Some(logo) = fs_logo {
+        render_ambient_logo(f, area, n * rows_per_target, logo, args);
     }
 
     let graph_chunk_idx = col_keys_offset + (n * rows_per_target) as usize;
     let xaxis_chunk_idx = graph_chunk_idx + 1;
 
-    // Graph
-    {
-        render_area_graph_multi(
-            f,
+    let no_data_area = no_data_row.then(|| chunks[xaxis_chunk_idx + 1]);
+    render_multi_graph(
+        f,
+        (
             chunks[graph_chunk_idx],
-            states,
-            args,
-            shared_scale,
-            sort_order,
-            show_headers,
-        );
-        if no_data_row {
-            let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("graph", show_headers);
-            let avoid = args
-                .is_window()
-                .then(|| window_label_rect(area, states, args, sort_mode, stat_cols_shown));
-            super::no_data::render_no_data_row(
-                f.buffer_mut(),
-                chunks[xaxis_chunk_idx + 1],
-                states,
-                sort_order,
-                args,
-                tick,
-                avoid,
-            );
-        }
-
-        // X-axis
-        let ref_state = states.iter().find(|s| !s.waiting).unwrap_or(&states[0]);
-        let xaxis_line = build_xaxis_line(ref_state, args, chunks[graph_chunk_idx].width as usize);
-        f.render_widget(Paragraph::new(xaxis_line), chunks[xaxis_chunk_idx]);
-    }
+            chunks[xaxis_chunk_idx],
+            no_data_area,
+        ),
+        states,
+        ctx,
+    );
 
     render_fullscreen_overlays(
         f,
@@ -2364,10 +2192,126 @@ pub fn draw_fullscreen_multi_ui(
         true,
         tick,
         !log_fmt.is_empty(),
-        space_hidden,
+        fit.space_hidden,
         show_col_keys,
         show_headers,
     );
+}
+
+/// One header-and-stats row per target, in sort order, into `row_areas`.
+pub(super) fn render_multi_header_rows(
+    f: &mut Frame,
+    row_areas: &[Rect],
+    states: &[TargetState],
+    ctx: &ViewCtx,
+    fit: &ListFit,
+) {
+    let &ViewCtx {
+        args,
+        mode_labels,
+        log_fmt,
+        sort_order,
+        sort_arrows,
+        ..
+    } = ctx;
+    let n = states.len();
+    for (display_pos, &slot) in sort_order.iter().enumerate() {
+        if slot >= states.len() {
+            continue;
+        }
+        let state = &states[slot];
+        let (cr, cg, cb) = args.theme.target_color(slot);
+        let color = Color::Rgb(cr, cg, cb);
+
+        let sort_arrow = super::active_sort_arrow(sort_arrows, slot);
+        let log_fmt = if display_pos == 0 { log_fmt } else { "" };
+        let line = fit_row_line(
+            state,
+            &mode_labels[slot],
+            color,
+            sort_arrow,
+            ctx,
+            fit,
+            log_fmt,
+        );
+        let row_chunk = row_areas[display_pos];
+        let content_area = row_chunk;
+        let chunk_w = content_area.width as usize;
+        let spans = if n > 1 {
+            super::tag_row_spans(line.spans, slot, args)
+        } else {
+            line.spans
+        };
+        f.render_widget(
+            Paragraph::new(truncate_line(Line::from(spans), chunk_w)),
+            content_area,
+        );
+    }
+}
+
+/// The fullscreen multi-target graph, its x-axis and (when shown) the strip
+/// naming targets with no data.
+fn render_multi_graph(
+    f: &mut Frame,
+    (graph_area, xaxis_area, no_data_area): (Rect, Rect, Option<Rect>),
+    states: &[TargetState],
+    ctx: &ViewCtx,
+) {
+    let &ViewCtx {
+        args,
+        shared_scale,
+        tick,
+        sort_order,
+        sort_mode,
+        show_headers,
+        ..
+    } = ctx;
+    let area = f.area();
+    render_area_graph_multi(
+        f,
+        graph_area,
+        states,
+        args,
+        shared_scale,
+        sort_order,
+        show_headers,
+    );
+    if let Some(no_data_area) = no_data_area {
+        let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("graph", show_headers);
+        let avoid = args
+            .is_window()
+            .then(|| window_label_rect(area, states, args, sort_mode, stat_cols_shown));
+        super::no_data::render_no_data_row(
+            f.buffer_mut(),
+            no_data_area,
+            states,
+            sort_order,
+            args,
+            tick,
+            avoid,
+        );
+    }
+
+    // X-axis
+    let ref_state = states.iter().find(|s| !s.waiting).unwrap_or(&states[0]);
+    let xaxis_line = build_xaxis_line(ref_state, args, graph_area.width as usize);
+    f.render_widget(Paragraph::new(xaxis_line), xaxis_area);
+}
+
+/// The logo, top-right over the header rows, when there's room beside them.
+fn render_ambient_logo(
+    f: &mut Frame,
+    area: Rect,
+    header_rows: u16,
+    logo: &crate::ui::logo::LogoAnim,
+    args: &Args,
+) {
+    use crate::ui::logo::LogoAnim;
+    if !args.ascii && header_rows >= LogoAnim::HEIGHT && area.width >= LogoAnim::WIDTH + 30 {
+        let logo_x = area.x + area.width - LogoAnim::WIDTH;
+        let logo_area = Rect::new(logo_x, area.y, LogoAnim::WIDTH, LogoAnim::HEIGHT);
+        logo.render(f, logo_area, &args.theme);
+    }
 }
 
 /// Standalone range bar line (bar + scale) for the fullscreen footer.
@@ -2511,6 +2455,41 @@ pub fn build_xaxis_line<'a>(s: &TargetState, args: &Args, total_width: usize) ->
     }
 
     Line::from(spans)
+}
+
+/// What follows the status badge on a list-style row: the current RTT, then
+/// the recent-trend circles and the range bar when they have room.
+pub(super) fn row_post_badge(
+    state: &TargetState,
+    args: &Args,
+    cw: &super::ColWidths,
+    (circles_w, bar_w): (usize, usize),
+    shared_scale: f64,
+    show_col_keys: bool,
+) -> Vec<Span<'static>> {
+    let mut post_badge: Vec<Span<'static>> =
+        build_current_rtt_spans(state, cw, args.ascii, &args.theme, args.graph_interval);
+    if circles_w > 0 {
+        post_badge.push(Span::raw(" "));
+        post_badge.extend(build_target_sparkline_spans(
+            state,
+            args,
+            circles_w,
+            shared_scale,
+        ));
+    }
+    if bar_w > 0 {
+        post_badge.push(Span::raw(" "));
+        post_badge.extend(trim_range_bar(build_range_bar_spans(
+            state,
+            args.ascii,
+            shared_scale,
+            &args.theme,
+            bar_w,
+            show_col_keys,
+        )));
+    }
+    post_badge
 }
 
 #[cfg(test)]

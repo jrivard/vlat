@@ -820,8 +820,20 @@ mod tests {
 
     /// Every distinct case the line can be in. Add a row here for each new case
     /// you want pinned; the snapshot shows them all side by side.
-    #[expect(clippy::too_many_lines)]
     fn scenarios() -> Vec<Scenario> {
+        [
+            live_scenarios(),
+            loss_grade_scenarios(),
+            pattern_scenarios(),
+            trend_scenarios(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Probes in flight, replies, drops and recovery: the states a target moves through.
+    fn live_scenarios() -> Vec<Scenario> {
         vec![
             sc("first probe in flight", "?", 0.4, 0.0, 0.0),
             sc("several in flight", "???", 2.5, 0.0, 0.0),
@@ -912,7 +924,12 @@ mod tests {
                 1.0,
                 86_400.0 * 4.0,
             ),
-            // loss grades (need 20+ resolved probes in the window)
+        ]
+    }
+
+    /// Loss grades (need 20+ resolved probes in the window).
+    fn loss_grade_scenarios() -> Vec<Scenario> {
+        vec![
             sc(
                 "loss 4.9% (just under lossy)",
                 rep('.', 82) + &"..x.".repeat(5),
@@ -946,6 +963,12 @@ mod tests {
             )
             .spaced(4.0),
             sc("struggling, 1 in 3 lost", ".x.".repeat(10), 30.0, 1.0, 1.0).spaced(3.0),
+        ]
+    }
+
+    /// Drop patterns and quality words.
+    fn pattern_scenarios() -> Vec<Scenario> {
+        vec![
             // drop patterns
             sc("one outage, recovered", ".....xxx.....", 60.0, 1.0, 20.0),
             sc(
@@ -982,7 +1005,12 @@ mod tests {
                 1.0,
                 12.0,
             ),
-            // trends (timed: one probe per second, ending now; the last 60s vs the rest)
+        ]
+    }
+
+    /// Trends (timed: one probe per second, ending now; the last 60s vs the rest).
+    fn trend_scenarios() -> Vec<Scenario> {
+        vec![
             sc(
                 "lossy, worsening",
                 rep('.', 240) + &".x.".repeat(20),
