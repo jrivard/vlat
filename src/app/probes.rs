@@ -221,6 +221,8 @@ pub struct DnsRefresher {
     last: Vec<Instant>,
     /// Per slot: its initial lookup failed and none has succeeded since.
     never_resolved: Vec<bool>,
+    /// Per slot: its initial lookup hasn't finished yet.
+    first_lookup_pending: Vec<bool>,
 }
 
 impl DnsRefresher {
@@ -237,6 +239,7 @@ impl DnsRefresher {
             result_tx,
             last: vec![now; n_targets],
             never_resolved: vec![false; n_targets],
+            first_lookup_pending: vec![false; n_targets],
         };
         (refresher, result_rx)
     }
@@ -251,8 +254,17 @@ impl DnsRefresher {
         self.never_resolved[slot] = never_resolved;
     }
 
+    /// Record whether `slot`'s initial lookup is still running.  Until it
+    /// finishes, the slot is never looked up again, even when forced: the
+    /// initial lookup starts the slot's probe task, and so would a repeat
+    /// lookup that finished first, giving it two.
+    pub fn set_first_lookup_pending(&mut self, slot: usize, pending: bool) {
+        self.first_lookup_pending[slot] = pending;
+    }
+
     /// Start a lookup for every hostname that's due, or for all of them when
-    /// `force`.  Targets that never re-resolve are always left out.
+    /// `force`.  Targets that never re-resolve, or whose initial lookup is
+    /// still running, are always left out.
     pub fn refresh(&mut self, force: bool, targets: &[TargetConfig], states: &mut [TargetState]) {
         for group in self.take_due(force, targets, states, Instant::now()) {
             let (prefer_v4, prefer_v6) = group.ip_prefs;
@@ -278,6 +290,13 @@ impl DnsRefresher {
         let mut groups = group_by_host(targets, |t| t.resolve_interval != 0);
         // One due slot is enough: the whole group shares its lookup.
         groups.retain(|group| {
+            if group
+                .slots
+                .iter()
+                .any(|&slot| self.first_lookup_pending[slot])
+            {
+                return false;
+            }
             force
                 || group.slots.iter().any(|&slot| {
                     let interval = if self.never_resolved[slot] {
@@ -520,5 +539,28 @@ pub mod tests {
         let later = now + Duration::from_secs(6000);
         assert!(due(&mut dns, false, &targets, &mut states, later).is_empty());
         assert_eq!(due(&mut dns, true, &targets, &mut states, now), [vec![0]]);
+    }
+
+    #[test]
+    fn an_initial_lookup_in_flight_is_never_repeated_even_when_forced() {
+        let now = Instant::now();
+        let targets = [target(Some("a"), 600), target(Some("b"), 600)];
+        let mut states = states(2);
+        let (mut dns, _rx) = DnsRefresher::new(2, None, now);
+        dns.set_first_lookup_pending(0, true);
+        states[0].resolving = true;
+        let later = now + Duration::from_secs(6000);
+        assert_eq!(due(&mut dns, true, &targets, &mut states, now), [vec![1]]);
+        states[1].resolving = false;
+        assert_eq!(
+            due(&mut dns, false, &targets, &mut states, later),
+            [vec![1]]
+        );
+
+        dns.set_first_lookup_pending(0, false);
+        assert_eq!(
+            due(&mut dns, true, &targets, &mut states, later),
+            [vec![0], vec![1]]
+        );
     }
 }

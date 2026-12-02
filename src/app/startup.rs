@@ -159,7 +159,11 @@ pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), Box<dyn 
         .output
         .as_deref()
         .and_then(|path| open_output(path, args));
-    let (dns, resolved) = DnsRefresher::new(slots.states.len(), resolver, Instant::now());
+    let (mut dns, resolved) = DnsRefresher::new(slots.states.len(), resolver, Instant::now());
+    // Only the initial lookups started above leave a slot resolving.
+    for (slot, state) in slots.states.iter().enumerate() {
+        dns.set_first_lookup_pending(slot, state.resolving);
+    }
     let startup = Startup {
         target_count,
         slots,

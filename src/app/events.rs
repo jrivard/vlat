@@ -306,6 +306,7 @@ impl App {
             InitResolveResult::Err { slots, msg } => {
                 crate::logfile::write(&format!("dns: {}", msg));
                 for slot in slots {
+                    self.dns.set_first_lookup_pending(slot, false);
                     self.states[slot].resolving = false;
                     self.states[slot].resolve_error = Some(msg.clone());
                     self.dns.set_never_resolved(slot, true);
@@ -321,6 +322,7 @@ impl App {
                 label,
             } => {
                 for slot in slots {
+                    self.dns.set_first_lookup_pending(slot, false);
                     let (state, target) = (&mut self.states[slot], &mut self.targets[slot]);
                     state.resolving = false;
                     if !state.custom_label {
