@@ -607,7 +607,7 @@ fn detect_unicode_terminal() -> bool {
         // Fallback: code page 65001 = UTF-8.
         // SAFETY: GetConsoleOutputCP is always safe to call.
         let cp = unsafe { windows_sys::Win32::System::Console::GetConsoleOutputCP() };
-        return cp == 65001;
+        cp == 65001
     }
 
     // Unix: check locale env vars for UTF-8 marker.
