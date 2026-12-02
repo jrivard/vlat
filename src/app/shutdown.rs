@@ -29,8 +29,8 @@ use super::summary::{
     buffer_content_rows, dump_buffer_ansi, print_summary, summary_width, SummaryOpts,
     SummaryTargets,
 };
-use super::views::FullscreenView;
 use super::App;
+use crate::cli::ViewMode;
 use crate::signals::Signal;
 use crate::ui::DialogMode;
 
@@ -124,7 +124,7 @@ impl App {
     /// This doesn't affect which summary is printed: that only depends on the
     /// number of targets (see `print_summary`).
     fn single_view_only(&self) -> bool {
-        self.fullscreen_view == FullscreenView::Single && !self.used_other_view
+        self.fullscreen_view == ViewMode::Single && !self.used_other_view
     }
 
     fn cleanup(&self, final_frame: &Buffer) -> Cleanup {
@@ -257,7 +257,7 @@ mod tests {
         buf
     }
 
-    fn inline_app(view: FullscreenView, used_other_view: bool) -> App {
+    fn inline_app(view: ViewMode, used_other_view: bool) -> App {
         let mut app = App::for_test(&[], 1);
         app.tui = Tui::detached_inline(VIEWPORT_H);
         app.fullscreen_view = view;
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn single_view_is_replaced_by_its_summary_or_kept_above_it() {
-        let mut app = inline_app(FullscreenView::Single, false);
+        let mut app = inline_app(ViewMode::Single, false);
         assert_eq!(app.cleanup(&frame(3)), Cleanup::ClearFrom(TOP));
         app.keep_display = true;
         assert_eq!(app.cleanup(&frame(3)), Cleanup::ClearFrom(TOP + 3));
@@ -276,9 +276,9 @@ mod tests {
     #[test]
     fn other_inline_views_are_cleared_from_their_top_row_or_kept() {
         for (view, used_other_view) in [
-            (FullscreenView::List, true),
+            (ViewMode::List, true),
             // Back in single view, after visiting another.
-            (FullscreenView::Single, true),
+            (ViewMode::Single, true),
         ] {
             let mut app = inline_app(view, used_other_view);
             assert_eq!(app.cleanup(&frame(3)), Cleanup::ClearFrom(TOP));
@@ -293,7 +293,7 @@ mod tests {
             (false, Cleanup::ClearFrom(TOP + VIEWPORT_H)),
             (true, Cleanup::KeepAbove(TOP + VIEWPORT_H)),
         ] {
-            let mut app = inline_app(FullscreenView::Single, used_other_view);
+            let mut app = inline_app(ViewMode::Single, used_other_view);
             app.keep_display = true;
             assert_eq!(app.cleanup(&frame(0)), cleanup);
         }
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn an_empty_viewport_needs_no_cleanup() {
-        let mut app = inline_app(FullscreenView::List, true);
+        let mut app = inline_app(ViewMode::List, true);
         app.tui = Tui::detached_inline(0);
         for keep_display in [false, true] {
             app.keep_display = keep_display;
@@ -318,7 +318,7 @@ mod tests {
             (true, true, MainScreen::ShowFinalFrame),
         ] {
             let mut app = App::for_test(&[], 1);
-            app.fullscreen_view = FullscreenView::Graph;
+            app.fullscreen_view = ViewMode::Graph;
             app.used_other_view = true;
             app.keep_display = keep_display;
             app.args.fullscreen = started_in_graph;

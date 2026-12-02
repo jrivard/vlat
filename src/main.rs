@@ -15,8 +15,14 @@
 
 use vlat::{app, cli, constants, logfile, session, signals};
 
+use anyhow::{bail, Context};
 use cli::Args;
-use std::process;
+use std::ops::ControlFlow;
+use std::process::{self, ExitCode};
+
+/// Carry on with the `T`, or stop here with an exit code (anything to say
+/// has been printed).
+type Step<T> = anyhow::Result<ControlFlow<ExitCode, T>>;
 
 /// Wrap section-header lines in the after_help text with bold+cyan ANSI codes.
 /// A header is any non-indented line whose first character is uppercase and ends with ':'.
@@ -727,7 +733,7 @@ fn display_path(path: &str) -> String {
 /// Expand `@filename` entries in an argv iterator into the lines of that file.
 /// Lines beginning with `#` and blank lines are ignored.
 /// Inline comments (` #...` after a space) are stripped.
-/// Returns an error string if any referenced file cannot be read.
+/// Fails if any referenced file cannot be read.
 ///
 /// Alongside the args, returns where each one came from - `None` when typed on
 /// the command line, else a description like "config file '/x/defaults', line 3"
@@ -735,13 +741,13 @@ fn display_path(path: &str) -> String {
 fn expand_arg_files(
     raw: impl Iterator<Item = String>,
     config: Option<&str>,
-) -> Result<(Vec<String>, Vec<Option<String>>), String> {
+) -> anyhow::Result<(Vec<String>, Vec<Option<String>>)> {
     let mut out = Vec::new();
     let mut origins = Vec::new();
     for arg in raw {
         if let Some(path) = arg.strip_prefix('@') {
             let content = std::fs::read_to_string(path)
-                .map_err(|e| format!("cannot read argument file '{}': {}", path, e))?;
+                .with_context(|| format!("cannot read argument file '{path}'"))?;
             let kind = if config == Some(path) {
                 "config file"
             } else {
@@ -817,22 +823,48 @@ fn enable_vt_processing() {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     #[cfg(target_os = "windows")]
     enable_vt_processing();
     signals::install();
 
     if std::env::args().any(|a| a == "-xk2") {
         println!("amb is my hero");
-        process::exit(0);
+        return ExitCode::SUCCESS;
     }
     if std::env::args().any(|a| a == "--explain") {
         print_explain();
-        process::exit(0);
+        return ExitCode::SUCCESS;
     }
-    let (mut args, matches, cfg_path, color) = parse_cli_args();
-    check_flag_combinations(&mut args, &matches);
-    let (restart_choice, summary_only) = choose_session(&args, color);
+    let (args, session_ctx) = match prepare_run() {
+        Ok(ControlFlow::Continue(run)) => run,
+        Ok(ControlFlow::Break(code)) => return code,
+        Err(e) => {
+            eprintln!("vlat: {e:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Err(e) = app::run(args, session_ctx).await;
+    if e.has_program_prefix() {
+        eprintln!("vlat: {e}");
+    } else {
+        eprintln!("{e}");
+    }
+    // Exit at once rather than wait on tasks the run left behind.
+    process::exit(1)
+}
+
+/// Reads the command line, settles the session to restart (if any) and opens
+/// the debug log: everything before the run itself.
+fn prepare_run() -> Step<(Args, session::SessionCtx)> {
+    let ControlFlow::Continue((mut args, matches, cfg_path, color)) = parse_cli_args()? else {
+        return Ok(ControlFlow::Break(ExitCode::SUCCESS));
+    };
+    check_flag_combinations(&mut args, &matches)?;
+    let (restart_choice, summary_only) = match choose_session(&args, color)? {
+        ControlFlow::Continue(choice) => choice,
+        ControlFlow::Break(code) => return Ok(ControlFlow::Break(code)),
+    };
 
     // Restarting: rebuild argv as [saved settings] + [user CLI args] and reparse.
     let mut restart_loaded: Option<(std::path::PathBuf, session::SessionFile)> = None;
@@ -848,7 +880,7 @@ async fn main() {
         restart_loaded.as_ref().map(|(p, _)| p.as_path()),
         args.tls_cert.as_deref(),
     );
-    finish_args(&mut args);
+    finish_args(&mut args)?;
     // The single view shows its status text by default; an explicit --columns decides it.
     if user_set_columns {
         args.single_status = args.extra_stats.contains(&cli::ExtraStat::Status);
@@ -867,7 +899,7 @@ async fn main() {
                     args.no_color = true;
                 }
                 app::print_saved_summary(&sess, &args);
-                process::exit(0);
+                return Ok(ControlFlow::Break(ExitCode::SUCCESS));
             }
             session::SessionCtx::restarted(
                 !args.no_session,
@@ -879,10 +911,7 @@ async fn main() {
         None => session::SessionCtx::new(!args.no_session, args.session_name.clone()),
     };
     if let Some(ref path) = args.debug_log {
-        if let Err(e) = logfile::init(path) {
-            eprintln!("vlat: cannot open log file '{}': {}", path, e);
-            process::exit(1);
-        }
+        logfile::init(path).with_context(|| format!("cannot open log file '{path}'"))?;
     }
     for line in args.config_log_lines() {
         logfile::write(&line);
@@ -893,16 +922,14 @@ async fn main() {
             session_ctx.path.display()
         ));
     }
-    if let Err(e) = app::run(args, session_ctx).await {
-        eprintln!("vlat: {}", e);
-        process::exit(1);
-    }
+    Ok(ControlFlow::Continue((args, session_ctx)))
 }
 
 /// Parses the command line, with the defaults file's arguments ahead of it
 /// (so CLI flags win), after handling `--completions`. Returns the arguments,
-/// clap's matches, the defaults file's path and whether stdout takes colour.
-fn parse_cli_args() -> (Args, clap::ArgMatches, Option<String>, bool) {
+/// clap's matches, the defaults file's path and whether stdout takes colour;
+/// or stops once `--completions` has printed its script.
+fn parse_cli_args() -> Step<(Args, clap::ArgMatches, Option<String>, bool)> {
     // Build effective argv: program name + defaults file args + CLI args.
     // This lets CLI flags override anything in the defaults file.
     let mut raw_args: Vec<String> = std::env::args().collect();
@@ -910,13 +937,7 @@ fn parse_cli_args() -> (Args, clap::ArgMatches, Option<String>, bool) {
     if let Some(ref cfg) = cfg_path {
         raw_args.insert(1, format!("@{cfg}"));
     }
-    let (argv, argv_origins) = match expand_arg_files(raw_args.into_iter(), cfg_path.as_deref()) {
-        Ok(v) => v,
-        Err(msg) => {
-            eprintln!("vlat: {}", msg);
-            process::exit(1);
-        }
-    };
+    let (argv, argv_origins) = expand_arg_files(raw_args.into_iter(), cfg_path.as_deref())?;
 
     use clap::{CommandFactory, FromArgMatches};
     use std::io::IsTerminal;
@@ -928,7 +949,7 @@ fn parse_cli_args() -> (Args, clap::ArgMatches, Option<String>, bool) {
             if let Ok(shell) = shell_str.parse::<clap_complete::Shell>() {
                 let mut cmd = Args::command();
                 generate(shell, &mut cmd, "vlat", &mut std::io::stdout());
-                process::exit(0);
+                return Ok(ControlFlow::Break(ExitCode::SUCCESS));
             }
         }
     }
@@ -947,12 +968,12 @@ fn parse_cli_args() -> (Args, clap::ArgMatches, Option<String>, bool) {
     };
     let args = Args::from_arg_matches(&matches)
         .unwrap_or_else(|e: clap::Error| clap_exit(e, &argv, &argv_origins));
-    (args, matches, cfg_path, color)
+    Ok(ControlFlow::Continue((args, matches, cfg_path, color)))
 }
 
 /// Checks the flags that only make sense in some combinations, and settles
 /// what `--demo` implies.
-fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) {
+fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) -> anyhow::Result<()> {
     // ── demo mode ─────────────────────────────────────────────────────────────
     // --demo runs synthetic targets instead of real ones (see vlat::demo), so
     // it has no real target list to restart later - keep it out of the session
@@ -961,24 +982,20 @@ fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) {
     // they've asked for it to be kept, so let it save under that name.
     if args.demo {
         if !args.targets.is_empty() {
-            eprintln!("vlat: --demo cannot be combined with explicit targets");
-            process::exit(1);
+            bail!("--demo cannot be combined with explicit targets");
         }
         if args.restart.is_some() {
-            eprintln!("vlat: --demo cannot be combined with --restart");
-            process::exit(1);
+            bail!("--demo cannot be combined with --restart");
         }
         if args.summary.is_some() {
-            eprintln!("vlat: --demo cannot be combined with --summary");
-            process::exit(1);
+            bail!("--demo cannot be combined with --summary");
         }
         if let Some(n) = args.demo_count {
             if n == 0 || n > constants::MAX_TARGETS {
-                eprintln!(
-                    "vlat: --demo-count must be between 1 and {}",
+                bail!(
+                    "--demo-count must be between 1 and {}",
                     constants::MAX_TARGETS
                 );
-                process::exit(1);
             }
         }
         if args.session_name.is_none() {
@@ -990,23 +1007,22 @@ fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) {
             args.window = vlat::demo::DEMO_WINDOW_SECS;
         }
     } else if args.demo_count.is_some() {
-        eprintln!("vlat: --demo-count requires --demo");
-        process::exit(1);
+        bail!("--demo-count requires --demo");
     }
 
     if args.summary_json_interval.is_some() && args.summary_json.is_none() {
-        eprintln!("vlat: --summary-json-interval requires --summary-json");
-        process::exit(1);
+        bail!("--summary-json-interval requires --summary-json");
     }
+    Ok(())
 }
 
 /// The saved session to restart (or summarize), from `--summary`, `--restart`
 /// or - with no targets at all - the session picker; and whether only its
-/// summary is wanted.
+/// summary is wanted.  Stops when there's nothing to run.
 fn choose_session(
     args: &Args,
     color: bool,
-) -> (Option<(std::path::PathBuf, session::SessionFile)>, bool) {
+) -> Step<(Option<(std::path::PathBuf, session::SessionFile)>, bool)> {
     // ── session restart / picker ─────────────────────────────────────────────
     // --restart <name> loads a saved session by name.  --summary [name] prints
     // a saved session's exit summary (the most recent one without a name), the
@@ -1019,15 +1035,13 @@ fn choose_session(
         // Handled above; skip restart lookup and the "no targets" session picker.
     } else if let Some(ref name) = args.summary {
         if args.restart.is_some() {
-            eprintln!("vlat: --summary cannot be combined with --restart");
-            process::exit(1);
+            bail!("--summary cannot be combined with --restart");
         }
         if !args.targets.is_empty() {
-            eprintln!(
-                "vlat: --summary takes a session name, not targets (got: {})",
+            bail!(
+                "--summary takes a session name, not targets (got: {})",
                 args.targets.join(" ")
             );
-            process::exit(1);
         }
         let found = if name.is_empty() {
             session::list_sessions().into_iter().next()
@@ -1040,22 +1054,19 @@ fn choose_session(
                 summary_only = true;
             }
             None if name.is_empty() => {
-                eprintln!(
-                    "vlat: no saved sessions yet - sessions are saved while vlat runs and at exit"
-                );
-                process::exit(1);
+                bail!("no saved sessions yet - sessions are saved while vlat runs and at exit");
             }
-            None => no_saved_session(name),
+            None => return Err(no_saved_session(name)),
         }
     } else if let Some(ref name) = args.restart {
         match session::find_by_name(name) {
             Some(found) => restart_choice = Some(found),
-            None => no_saved_session(name),
+            None => return Err(no_saved_session(name)),
         }
     } else if args.targets.is_empty() {
         if session::list_sessions().is_empty() {
             print_no_targets_help(color);
-            process::exit(1);
+            return Ok(ControlFlow::Break(ExitCode::FAILURE));
         }
         // Best-effort initial theme for the picker itself: honors --theme and
         // --no-color the same way the real run eventually will (that full
@@ -1068,31 +1079,25 @@ fn choose_session(
         } else {
             args.theme_name.clone()
         };
-        match session::run_picker(picker_theme_name) {
-            Ok(Some((path, sess, action))) => {
-                summary_only = matches!(action, session::PickerAction::Summary);
-                restart_choice = Some((path, sess));
-            }
-            Ok(None) => process::exit(0),
-            Err(e) => {
-                eprintln!("vlat: session picker failed: {}", e);
-                process::exit(1);
-            }
-        }
+        let picked = session::run_picker(picker_theme_name).context("session picker failed")?;
+        let Some((path, sess, action)) = picked else {
+            return Ok(ControlFlow::Break(ExitCode::SUCCESS));
+        };
+        summary_only = matches!(action, session::PickerAction::Summary);
+        restart_choice = Some((path, sess));
     }
-    (restart_choice, summary_only)
+    Ok(ControlFlow::Continue((restart_choice, summary_only)))
 }
 
-/// Says there's no saved session called `name`, lists the named ones, and exits.
-fn no_saved_session(name: &str) -> ! {
-    eprintln!("vlat: no saved session named '{}'", name);
+/// There's no saved session called `name`; the error lists the named ones.
+fn no_saved_session(name: &str) -> anyhow::Error {
     let names = session::named_sessions();
-    if names.is_empty() {
-        eprintln!("  (no named sessions exist - name one with --session-name)");
+    let hint = if names.is_empty() {
+        "(no named sessions exist - name one with --session-name)".to_string()
     } else {
-        eprintln!("  named sessions: {}", names.join(", "));
-    }
-    process::exit(1);
+        format!("named sessions: {}", names.join(", "))
+    };
+    anyhow::anyhow!("no saved session named '{name}'\n  {hint}")
 }
 
 /// Reparses the arguments for restarting saved session `sess`: its saved
@@ -1149,7 +1154,7 @@ fn reparse_for_restart(
 /// Settles what the parsed flags imply: ASCII on a terminal without UTF-8,
 /// the theme (`--no-color`, worm's palette, a random pick), the internal view
 /// flags and the resolved columns.
-fn finish_args(args: &mut Args) {
+fn finish_args(args: &mut Args) -> anyhow::Result<()> {
     // Auto-detect: force ASCII mode if terminal doesn't appear to support UTF-8
     if !args.ascii && !detect_unicode_terminal() {
         args.ascii = true;
@@ -1219,16 +1224,8 @@ fn finish_args(args: &mut Args) {
         args.theme_name = all[idx].clone();
     }
     args.theme = args.theme_name.to_theme();
-    match cli::resolve_columns(&args.extra_stats) {
-        Ok((stats, vis)) => {
-            args.extra_stats = stats;
-            args.column_vis = vis;
-        }
-        Err(e) => {
-            eprintln!("vlat: {}", e);
-            process::exit(1);
-        }
-    }
+    (args.extra_stats, args.column_vis) = cli::resolve_columns(&args.extra_stats)?;
+    Ok(())
 }
 
 fn print_no_targets_help(color: bool) {

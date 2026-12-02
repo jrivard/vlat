@@ -19,7 +19,7 @@ use super::{
     scatter::axis_scale_max,
 };
 use super::{AxisMetric, ViewCtx};
-use crate::cli::Args;
+use crate::cli::{Args, ViewMode};
 use crate::state::TargetState;
 use crate::time::Instant;
 use ratatui::{
@@ -341,12 +341,13 @@ pub fn draw_radar(frame: &mut Frame, states: &[TargetState], radar: &RadarState,
         show_col_keys,
         ..
     } = ctx;
+    let view = ViewMode::Radar;
     // Column keys label the per-target rows, so they hide along with them.
-    let col_keys = super::col_keys_visible("radar", show_col_keys, show_headers);
+    let col_keys = super::col_keys_visible(view, show_col_keys, show_headers);
     let area = frame.area();
     let n = states.len() as u16;
     let keys_headers = (show_col_keys, show_headers);
-    if super::layout::too_small_for(frame, "radar", states.len(), keys_headers, mode_labels, ctx) {
+    if super::layout::too_small_for(frame, view, states.len(), keys_headers, mode_labels, ctx) {
         return;
     }
 
@@ -422,7 +423,7 @@ pub fn draw_radar(frame: &mut Frame, states: &[TargetState], radar: &RadarState,
         args,
         sort_mode,
         sort_mode_changed,
-        !super::dialogs::columns_hidden_by_headers("radar", show_headers),
+        !super::dialogs::columns_hidden_by_headers(view, show_headers),
     );
 
     // ── Dialog overlay ────────────────────────────────────────────────────────
@@ -430,9 +431,9 @@ pub fn draw_radar(frame: &mut Frame, states: &[TargetState], radar: &RadarState,
     // render_dialogs() helper doesn't carry - draw it directly here and fall
     // through to the shared path for every other dialog.
     if let DialogMode::MetricPicker { cursor } = dialog {
-        draw_metric_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, "radar");
+        draw_metric_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, view);
     } else {
-        super::layout::render_view_dialogs(frame, states, ctx, "radar", 0);
+        super::layout::render_view_dialogs(frame, states, ctx, view, 0);
     }
 
     if frozen {

@@ -14,6 +14,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::{
+    convert::Infallible,
     io, process,
     time::{Duration, Instant},
 };
@@ -29,6 +30,7 @@ use crate::{
 };
 
 mod defaults;
+mod error;
 mod events;
 mod exec_check;
 mod input;
@@ -44,6 +46,8 @@ mod targets;
 pub(crate) mod tui;
 mod views;
 
+pub use error::RunError;
+
 pub use summary::print_saved_summary;
 
 use events::{EventSources, Flow, Timers};
@@ -54,7 +58,6 @@ use sorting::SortController;
 use startup::{Slots, Startup};
 use targets::TargetConfig;
 use tui::{inline_height, single_height, term_size, Tui};
-use views::{view_cli_name, FullscreenView};
 
 fn mode_label_str(mode: &PingMode, port: u16, args: &Args) -> String {
     mode_label_str_vis(mode, port, args, args.column_vis.port)
@@ -147,7 +150,7 @@ struct App {
 
     // What's on screen.
     tui: Tui,
-    fullscreen_view: FullscreenView,
+    fullscreen_view: ViewMode,
     /// Whether any view other than single has been active this run, including
     /// at startup.  If not, exiting replaces the view with its summary, since
     /// the view's own last line already says everything worth keeping.
@@ -212,11 +215,15 @@ impl RunStats {
 impl App {
     /// Open the terminal in the starting view, then start the first probes.
     /// Exits the process if the terminal is too small for it.
-    fn start(mut args: Args, session_ctx: SessionCtx, mut startup: Startup) -> io::Result<Self> {
+    fn start(
+        mut args: Args,
+        session_ctx: SessionCtx,
+        mut startup: Startup,
+    ) -> Result<Self, RunError> {
         let first_probes = std::mem::take(&mut startup.first_probes);
         let states = &startup.slots.states;
         let target_count = startup.target_count;
-        startup::check_terminal_size(&args, states, &startup.slots.mode_labels);
+        startup::check_terminal_size(&args, states, &startup.slots.mode_labels)?;
 
         let saver = Screensaver::view_from_args(&args)
             .and_then(|v| Screensaver::new(v, states, &args, term_size()));
@@ -276,7 +283,7 @@ impl App {
             output_file,
             warn_elevated_exec,
         } = startup;
-        let fullscreen_view = FullscreenView::at_startup(&args.view, target_count);
+        let fullscreen_view = args.view.at_startup(target_count);
         let dialog = if warn_elevated_exec {
             DialogMode::Warning {
                 dismiss_at: Instant::now() + Duration::from_secs(WARNING_DISMISS_SECS),
@@ -299,14 +306,14 @@ impl App {
             output_file,
             tui,
             fullscreen_view,
-            used_other_view: fullscreen_view != FullscreenView::Single,
+            used_other_view: fullscreen_view != ViewMode::Single,
             fullscreen_target: None,
             fullscreen_all: args.fullscreen && target_count > 1,
             show_headers: true,
             show_col_keys: args.keys,
             dialog,
             sorting: SortController::new(
-                args.sort.clone(),
+                args.sort,
                 states.len(),
                 args.interval,
                 args.window,
@@ -342,10 +349,10 @@ impl App {
     }
 
     /// The settings that aren't kept in `args`.
-    fn runtime_settings(&self) -> RuntimeSettings<'_> {
+    fn runtime_settings(&self) -> RuntimeSettings {
         RuntimeSettings {
-            view: view_cli_name(self.fullscreen_view),
-            sort: self.sorting.mode().as_str(),
+            view: self.fullscreen_view,
+            sort: *self.sorting.mode(),
             keys: self.show_col_keys,
         }
     }
@@ -368,10 +375,9 @@ impl App {
     }
 }
 
-pub async fn run(
-    mut args: Args,
-    session_ctx: SessionCtx,
-) -> Result<(), Box<dyn std::error::Error>> {
+/// Run until it's time to quit, then exit the process with vlat's exit code.
+/// Returns only if the run can't start, or stops with an error.
+pub async fn run(mut args: Args, session_ctx: SessionCtx) -> Result<Infallible, RunError> {
     let (startup, probe_events) = startup::prepare(&mut args).await?;
     let resolve_check = Timers::start_resolve_check().await;
     let mut app = App::start(args, session_ctx, startup)?;

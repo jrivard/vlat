@@ -177,7 +177,7 @@ impl SortController {
         {
             return;
         }
-        let mode = self.mode.clone();
+        let mode = self.mode;
         let waiting = |slot: usize| states[slot].waiting;
         match mode {
             SortMode::None => unreachable!(),
@@ -404,7 +404,7 @@ mod tests {
         ]
         .iter()
         .map(|start| {
-            let mut c = due(mode.clone(), start, now);
+            let mut c = due(*mode, start, now);
             for _ in 0..3 {
                 c.run_next_tick(now);
                 c.tick(states, &targets, reverse, window, now);
@@ -659,13 +659,13 @@ mod tests {
         for mode in modes {
             states[1].waiting = true;
             assert_eq!(
-                pass(mode.clone(), &[0, 1, 2], &states, false, now),
+                pass(mode, &[0, 1, 2], &states, false, now),
                 [0, 1, 2],
                 "{mode:?}: nothing crosses a waiting target"
             );
             states[1].waiting = false;
             assert_ne!(
-                pass(mode.clone(), &[0, 1, 2], &states, false, now),
+                pass(mode, &[0, 1, 2], &states, false, now),
                 [0, 1, 2],
                 "{mode:?}: control, sorts once it has replied"
             );
@@ -697,13 +697,9 @@ mod tests {
         down.srtt = 1.0;
         let states = [down, probed(now, 0, &[50.0, 60.0].repeat(10))];
         for mode in STAT_MODES {
+            assert_eq!(pass(mode, &[0, 1], &states, false, now), [1, 0], "{mode:?}");
             assert_eq!(
-                pass(mode.clone(), &[0, 1], &states, false, now),
-                [1, 0],
-                "{mode:?}"
-            );
-            assert_eq!(
-                pass(mode.clone(), &[1, 0], &states, true, now),
+                pass(mode, &[1, 0], &states, true, now),
                 [0, 1],
                 "{mode:?} reversed"
             );

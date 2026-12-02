@@ -24,7 +24,6 @@ use std::time::Instant;
 
 use ratatui::CompletedFrame;
 
-use super::views::view_cli_name;
 use super::{scale, screensaver, App};
 use crate::state::TargetState;
 use crate::ui::dialogs::view_auto_scale_only;
@@ -140,7 +139,7 @@ impl App {
     fn view_max_range(&self) -> Option<f64> {
         self.args
             .max_range
-            .filter(|_| !view_auto_scale_only(view_cli_name(self.fullscreen_view)))
+            .filter(|_| !view_auto_scale_only(self.fullscreen_view))
     }
 
     /// Settle on the scale for the next frame, starting an animation if it
@@ -149,7 +148,7 @@ impl App {
         let max_range = self.view_max_range();
         // Cards ignore a fixed scale: switch at once when entering or leaving
         // them, even while frozen, rather than animating between views.
-        let auto_only = view_auto_scale_only(view_cli_name(self.fullscreen_view));
+        let auto_only = view_auto_scale_only(self.fullscreen_view);
         if self
             .scale
             .set_auto_only(auto_only, self.args.max_range.is_some())
@@ -184,7 +183,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::views::FullscreenView;
+    use crate::cli::ViewMode;
 
     /// Give every target replies that need a much bigger scale.
     fn slow_down(app: &mut App) {
@@ -232,18 +231,18 @@ mod tests {
         for frozen in [false, true] {
             let mut app = App::for_test(&[], 2);
             app.args.max_range = Some(5000.0);
-            app.fullscreen_view = FullscreenView::Graph;
+            app.fullscreen_view = ViewMode::Graph;
             assert_eq!(app.update_scale(), 5000.0);
             if frozen {
                 freeze(&mut app);
             }
 
-            app.fullscreen_view = FullscreenView::Cards;
+            app.fullscreen_view = ViewMode::Cards;
             assert_eq!(app.view_max_range(), None);
             assert!(app.update_scale() < 5000.0, "frozen={frozen}");
             assert!(!scale::anim_running(&app.states, Instant::now()));
 
-            app.fullscreen_view = FullscreenView::Graph;
+            app.fullscreen_view = ViewMode::Graph;
             assert_eq!(app.view_max_range(), Some(5000.0));
             assert_eq!(app.update_scale(), 5000.0, "frozen={frozen}");
             assert!(!scale::anim_running(&app.states, Instant::now()));
@@ -258,7 +257,7 @@ mod tests {
         app.update_scale();
         freeze(&mut app);
         slow_down(&mut app);
-        app.fullscreen_view = FullscreenView::Cards;
+        app.fullscreen_view = ViewMode::Cards;
         assert_eq!(app.update_scale(), auto);
     }
 
@@ -277,7 +276,7 @@ mod tests {
                 a.states[1].bar_anim_start = Some(Instant::now());
             }),
             ("screensaver", |a| {
-                let (view, size) = (FullscreenView::Radar, (80, 24));
+                let (view, size) = (ViewMode::Radar, (80, 24));
                 a.saver = screensaver::Screensaver::new(view, &a.states, &a.args, size);
             }),
         ];

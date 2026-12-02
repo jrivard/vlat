@@ -20,15 +20,16 @@ use crossterm::event::KeyCode;
 use super::{digit_view, Action};
 use crate::app::screensaver::Screensaver;
 use crate::app::sorting::{sort_idx, sort_mode_at_idx};
-use crate::app::views::{view_cli_name, view_idx, FullscreenView};
+use crate::app::views::view_idx;
 use crate::app::App;
+use crate::cli::ViewMode;
 use crate::ui::dialogs::{view_steps_scale, view_uses_col_keys, view_uses_scale, view_uses_span};
 use crate::ui::{HELP_SORTS, VIEW_PICKER_ORDER};
 
 impl App {
     /// Ctrl-C, Ctrl-Q and Shift-T never get here: they work everywhere.
     pub(super) fn normal_key(&self, code: KeyCode) -> Action {
-        let view = view_cli_name(self.fullscreen_view);
+        let view = self.fullscreen_view;
         let has_targets = !self.states.is_empty();
         let can_sort = self.states.len() > 1;
         match code {
@@ -73,7 +74,7 @@ impl App {
                 up: code == KeyCode::Up,
             },
             KeyCode::Up | KeyCode::Down
-                if self.fullscreen_view == FullscreenView::Single && self.target_count == 1 =>
+                if self.fullscreen_view == ViewMode::Single && self.target_count == 1 =>
             {
                 Action::StepHistory {
                     more: code == KeyCode::Up,

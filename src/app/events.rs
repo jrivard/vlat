@@ -544,7 +544,7 @@ fn sync_and_tick_scale_anim(states: &mut [TargetState]) {
 mod tests {
     use super::*;
     use crate::app::screensaver::Screensaver;
-    use crate::app::views::FullscreenView;
+    use crate::cli::ViewMode;
     use crate::ui::LogoAnim;
     use tokio::sync::mpsc;
 
@@ -994,7 +994,7 @@ mod tests {
     fn screensavers_step_only_while_unfrozen() {
         let now = Instant::now();
         let mut app = App::for_test(&[], 2);
-        app.saver = Screensaver::new(FullscreenView::Radar, &app.states, &app.args, (80, 24));
+        app.saver = Screensaver::new(ViewMode::Radar, &app.states, &app.args, (80, 24));
         let angle = |app: &App| match &app.saver {
             Some(Screensaver::Radar(r)) => r.angle,
             _ => unreachable!(),

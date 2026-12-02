@@ -24,11 +24,12 @@ use crossterm::event::KeyCode;
 
 use super::{digit_view, move_cursor, theme_idx, Action};
 use crate::app::sorting::{sort_idx, sort_mode_at_idx};
-use crate::app::views::{view_cli_name, view_idx, FullscreenView};
+use crate::app::views::view_idx;
+use crate::cli::ViewMode;
 use crate::cli::{OutputFormat, SortMode};
 use crate::constants::HELP_DISMISS_SECS;
 use crate::ui::dialogs::{
-    item_section, nav_skip, view_uses_col_keys, view_uses_scale, view_uses_span,
+    item_section, nav_skip, view_has_axis_menu, view_uses_col_keys, view_uses_scale, view_uses_span,
 };
 use crate::ui::{
     help_menu_items, HelpItem, HelpSubMenu, HELP_SORTS, HELP_THEMES, VIEW_PICKER_ORDER,
@@ -41,7 +42,7 @@ pub struct HelpKeys<'a> {
     pub sub_menu: &'a mut Option<HelpSubMenu>,
     pub collapsed: &'a mut [bool; 3],
 
-    pub view: FullscreenView,
+    pub view: ViewMode,
     pub n_targets: usize,
     /// Whether there are headers for 'i' to toggle.
     pub has_headers: bool,
@@ -147,7 +148,7 @@ impl HelpKeys<'_> {
             KeyCode::Char('t') => self.open_theme_menu(),
             KeyCode::Char(' ') => Action::ToggleFreezeWithToast { make_room: false },
             KeyCode::Char('i') if self.has_headers => Action::ToggleHeaders,
-            KeyCode::Char('k') if view_uses_col_keys(view_cli_name(self.view)) => {
+            KeyCode::Char('k') if view_uses_col_keys(self.view) => {
                 Action::ToggleColKeys { resize: false }
             }
             KeyCode::Char('w') => Action::OpenWindowPicker,
@@ -245,18 +246,18 @@ impl HelpKeys<'_> {
 
     /// The menu's rows, which depend on the view.
     fn items(&self) -> Vec<HelpItem> {
-        use FullscreenView as V;
-        let name = view_cli_name(self.view);
+        use ViewMode as V;
+        let view = self.view;
         help_menu_items(
             self.n_targets > 1,
-            view_uses_col_keys(name),
+            view_uses_col_keys(view),
             matches!(
-                self.view,
+                view,
                 V::Graph | V::Worm | V::Radar | V::Ekg | V::Bars | V::Pong
             ),
-            matches!(self.view, V::Scatter | V::Worm | V::Radar),
-            view_uses_scale(name),
-            view_uses_span(name),
+            view_has_axis_menu(view),
+            view_uses_scale(view),
+            view_uses_span(view),
         )
     }
 }
@@ -271,7 +272,7 @@ mod tests {
         cursor: usize,
         sub_menu: Option<HelpSubMenu>,
         collapsed: [bool; 3],
-        view: FullscreenView,
+        view: ViewMode,
         n_targets: usize,
         logging: bool,
     }
@@ -283,7 +284,7 @@ mod tests {
                 cursor: 0,
                 sub_menu: None,
                 collapsed: [false; 3],
-                view: FullscreenView::Graph,
+                view: ViewMode::Graph,
                 n_targets: 2,
                 logging: false,
             }
@@ -324,11 +325,11 @@ mod tests {
     #[test]
     fn single_view_help_has_no_column_keys() {
         let mut help = Help::new();
-        help.view = FullscreenView::Single;
+        help.view = ViewMode::Single;
         help.n_targets = 1;
         assert!(!help.keys().items().contains(&HelpItem::ToggleColKeys));
         assert_eq!(help.char('k').0, Action::None);
-        help.view = FullscreenView::List;
+        help.view = ViewMode::List;
         assert!(help.keys().items().contains(&HelpItem::ToggleColKeys));
     }
 
@@ -418,11 +419,11 @@ mod tests {
         let mut help = Help::new();
         assert_eq!(help.char('x'), (Action::OpenSpanPicker, false));
         assert!(help.keys().items()[help.cursor] == HelpItem::SetSpan);
-        help.view = FullscreenView::List;
+        help.view = ViewMode::List;
         // It isn't there, but this still restarts the countdown.
         assert_eq!(help.char('x'), (Action::None, true));
         assert_eq!(help.char('a'), (Action::None, true));
-        help.view = FullscreenView::Scatter;
+        help.view = ViewMode::Scatter;
         assert_eq!(help.char('a'), (Action::OpenAxisPicker, false));
     }
 

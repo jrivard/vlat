@@ -18,9 +18,7 @@
 //! so errors can simply be printed.
 
 use std::collections::HashSet;
-use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr};
-use std::process;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,13 +31,14 @@ use tokio::time;
 use super::exec_check::{check_exec_privileges, is_elevated};
 use super::probes::{group_by_host, DnsRefresher, FirstProbe, ProbeManager, ProbeShared};
 use super::targets::TargetConfig;
+use super::RunError;
 use super::{mode_label_str, term_size};
 use crate::cli::{Args, OutputFormat, PingMode, TlsVersionArg, ViewMode};
 use crate::output::{detect_format, open_csv, open_json, OutputFile};
 use crate::probe::{setup_icmp, IcmpDupTracker, TlsConfig, TlsVerify, TlsVersion};
 use crate::resolver::{
     build_dns_resolver, expand_dual_stack, expand_target_specs, ip_prefs, parse_and_resolve,
-    parse_target_spec, resolve_ip, DnsResolver,
+    parse_target_spec, resolve_ip, DnsResolver, TargetError,
 };
 use crate::state::TargetState;
 use crate::types::{InitResolveResult, ProbeResult, ProbeStarted, ResolveResult, ResolvedTarget};
@@ -97,12 +96,11 @@ struct Slot {
 }
 
 /// Run the startup checks, then set up the targets and choose which probes
-/// to start.  Starts none.  Exits the process when a check fails with its
-/// own error message.
+/// to start.  Starts none.  Fails when a check does.
 ///
 /// The order is deliberate.  In particular, the exec privilege check comes
 /// before anything can start a probe (see `exec_check`).
-pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), Box<dyn Error>> {
+pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), RunError> {
     expand_targets(args)?;
     let bind_ip = parse_bind_addr(args)?;
     let resolver = custom_resolver(args).await?;
@@ -117,8 +115,8 @@ pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), Box<dyn 
     } else {
         icmp_targets(args)
     };
-    let (icmp4, icmp6) = open_icmp(bind_ip, &icmp_targets);
-    reject_duplicate_targets(args);
+    let (icmp4, icmp6) = open_icmp(bind_ip, &icmp_targets)?;
+    reject_duplicate_targets(args)?;
     // ICMP duplicate detector - raw socket listeners, only when ICMP is in use.
     let dup_tracker = (!icmp_targets.is_empty()).then(|| {
         let tracker = Arc::new(IcmpDupTracker::new());
@@ -126,12 +124,9 @@ pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), Box<dyn 
         tracker
     });
     let tls_config = tls_config(args);
-    check_cert_store(args, &tls_config);
+    check_cert_store(args, &tls_config)?;
 
-    let clearance = check_exec_privileges(args, is_elevated()).unwrap_or_else(|msg| {
-        eprintln!("{msg}");
-        process::exit(1);
-    });
+    let clearance = check_exec_privileges(args, is_elevated()).map_err(RunError::ElevatedExec)?;
     let (probes, results, started) = ProbeManager::new(
         &clearance,
         ProbeShared {
@@ -193,43 +188,36 @@ pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), Box<dyn 
 
 /// Expand any IP range (`192.168.1.1-20`) or CIDR (`192.168.1.0/24`) target
 /// specs into their individual hosts, before anything else looks at them.
-fn expand_targets(args: &mut Args) -> Result<(), String> {
-    args.targets = expand_target_specs(&args.targets).map_err(|e| format!("error: {}", e))?;
+fn expand_targets(args: &mut Args) -> Result<(), RunError> {
+    args.targets = expand_target_specs(&args.targets)?;
     if args.dual_stack {
-        args.targets =
-            expand_dual_stack(&args.targets, args).map_err(|e| format!("error: {}", e))?;
+        args.targets = expand_dual_stack(&args.targets, args)?;
     }
     if args.targets.len() > crate::constants::MAX_TARGETS {
-        eprintln!(
-            "error: {} targets requested, vlat allows at most {}",
-            args.targets.len(),
-            crate::constants::MAX_TARGETS
-        );
-        eprintln!("  narrow the range/CIDR block or split targets across multiple runs");
-        process::exit(1);
+        return Err(RunError::TooManyTargets(args.targets.len()));
     }
     Ok(())
 }
 
-fn parse_bind_addr(args: &Args) -> Result<Option<IpAddr>, String> {
+fn parse_bind_addr(args: &Args) -> Result<Option<IpAddr>, RunError> {
     args.bind_addr
         .as_ref()
-        .map(|s| {
-            s.parse()
-                .map_err(|_| format!("invalid bind address: '{}'", s))
-        })
+        .map(|s| s.parse().map_err(|_| RunError::BindAddr(s.clone())))
         .transpose()
 }
 
 /// The `--dns-server` resolver, if given; fails fast on a bad spec.
-async fn custom_resolver(args: &Args) -> Result<Option<DnsResolver>, String> {
+async fn custom_resolver(args: &Args) -> Result<Option<DnsResolver>, RunError> {
     let Some(server) = &args.dns_server else {
         return Ok(None);
     };
     build_dns_resolver(server)
         .await
         .map(Some)
-        .map_err(|e| format!("--dns-server '{}': {}", server, e))
+        .map_err(|error| RunError::DnsServer {
+            server: server.clone(),
+            error,
+        })
 }
 
 /// `(spec, host)` of each target that probes with ICMP (the default mode).
@@ -246,30 +234,28 @@ fn icmp_targets(args: &Args) -> Vec<(String, String)> {
 }
 
 /// Open raw ICMP sockets (v4, v6), only if a target needs them.  There is no
-/// UDP fallback: if ICMP is needed but unavailable, exit with an error
-/// explaining how to fix it.
+/// UDP fallback: if ICMP is needed but unavailable, fail with an explanation
+/// of how to fix it.
 fn open_icmp(
     bind_ip: Option<IpAddr>,
     icmp_targets: &[(String, String)],
-) -> (Option<Client>, Option<Client>) {
+) -> Result<(Option<Client>, Option<Client>), RunError> {
     if icmp_targets.is_empty() {
-        return (None, None);
+        return Ok((None, None));
     }
-    setup_icmp(bind_ip).unwrap_or_else(|e| {
-        print_icmp_unavailable_error(&e, icmp_targets);
-        process::exit(1);
-    })
+    setup_icmp(bind_ip).map_err(|e| icmp_unavailable_error(&e.to_string(), icmp_targets))
 }
 
 /// Reject exact duplicate target specs.
-fn reject_duplicate_targets(args: &Args) {
+fn reject_duplicate_targets(args: &Args) -> Result<(), RunError> {
     let mut seen = HashSet::new();
-    for spec in &args.targets {
-        if !seen.insert(spec.trim().to_lowercase()) {
-            eprintln!("error: duplicate target '{}' - use per-target overrides to probe the same host differently", spec);
-            eprintln!("  e.g.  {}:tcp:80 {}:tcp:443", spec, spec);
-            process::exit(1);
-        }
+    match args
+        .targets
+        .iter()
+        .find(|spec| !seen.insert(spec.trim().to_lowercase()))
+    {
+        Some(spec) => Err(RunError::DuplicateTarget(spec.clone())),
+        None => Ok(()),
     }
 }
 
@@ -291,7 +277,7 @@ fn tls_config(args: &Args) -> TlsConfig {
 
 /// If any target uses a TLS probe mode with system cert validation, make sure
 /// the system cert store can be loaded.
-fn check_cert_store(args: &Args, tls_config: &TlsConfig) {
+fn check_cert_store(args: &Args, tls_config: &TlsConfig) -> Result<(), RunError> {
     if matches!(tls_config.verify, TlsVerify::System) {
         let has_tls_target = args.targets.iter().any(|spec| {
             parse_target_spec(spec, args)
@@ -306,15 +292,14 @@ fn check_cert_store(args: &Args, tls_config: &TlsConfig) {
         if has_tls_target {
             let result = rustls_native_certs::load_native_certs();
             if result.certs.is_empty() {
-                match result.errors.first() {
-                    Some(e) => eprintln!("vlat: cannot load system certificate store: {}", e),
-                    None => eprintln!("vlat: system certificate store is empty"),
-                }
-                eprintln!("  To skip TLS certificate validation, use --tls-no-verify");
-                process::exit(1);
+                return Err(match result.errors.first() {
+                    Some(e) => RunError::CertStoreUnreadable(e.to_string()),
+                    None => RunError::CertStoreEmpty,
+                });
             }
         }
     }
+    Ok(())
 }
 
 /// Spread the targets' first probes out over the interval, up to 100 ms apart.
@@ -346,8 +331,12 @@ fn open_output(path: &str, args: &Args) -> Option<OutputFile> {
     }
 }
 
-/// Exit with an error if the terminal is too small for the starting view.
-pub fn check_terminal_size(args: &Args, states: &[TargetState], mode_labels: &[String]) {
+/// Fail if the terminal is too small for the starting view.
+pub fn check_terminal_size(
+    args: &Args,
+    states: &[TargetState],
+    mode_labels: &[String],
+) -> Result<(), RunError> {
     let start_view = start_view(args, states.len());
     if let Ok((term_w, term_h)) = terminal::size() {
         let init_cw = compute_col_widths(
@@ -369,39 +358,40 @@ pub fn check_terminal_size(args: &Args, states: &[TargetState], mode_labels: &[S
             args.column_vis.mode,
         );
         if term_w < min_w || term_h < min_h {
-            eprintln!(
-                "vlat: terminal too small for {} view\n  Current: {}w × {}h\n  Needed:  {}w × {}h",
-                start_view, term_w, term_h, min_w, min_h
-            );
-            process::exit(1);
+            return Err(RunError::TerminalTooSmall {
+                view: start_view,
+                width: term_w,
+                height: term_h,
+                min_width: min_w,
+                min_height: min_h,
+            });
         }
     }
+    Ok(())
 }
 
-/// The `min_size` name of the view vlat starts in.
-fn start_view(args: &Args, n_targets: usize) -> &'static str {
+/// The view vlat starts in.
+fn start_view(args: &Args, n_targets: usize) -> ViewMode {
     if args.worm || args.view == ViewMode::Worm {
-        "worm"
+        ViewMode::Worm
     } else if args.radar || args.view == ViewMode::Radar {
-        "radar"
+        ViewMode::Radar
     } else if args.ekg || args.view == ViewMode::Ekg {
-        "ekg"
+        ViewMode::Ekg
     } else if args.bars || args.view == ViewMode::Bars {
-        "bars"
+        ViewMode::Bars
     } else if args.cards || args.view == ViewMode::Cards {
-        "cards"
+        ViewMode::Cards
     } else if args.fullscreen || args.view == ViewMode::Graph {
-        "graph"
+        ViewMode::Graph
     } else if args.pong || args.view == ViewMode::Pong {
-        "pong"
+        ViewMode::Pong
     } else if args.bubble || args.view == ViewMode::Bubble {
-        "bubble"
+        ViewMode::Bubble
     } else if args.scatter || args.view == ViewMode::Scatter {
-        "scatter"
-    } else if args.view == ViewMode::Single && n_targets == 1 {
-        "single"
+        ViewMode::Scatter
     } else {
-        "list"
+        args.view.at_startup(n_targets)
     }
 }
 
@@ -446,9 +436,9 @@ fn setup_demo(n: usize, args: &Args) -> (Slots, Vec<FirstProbe>) {
 async fn setup_single(
     args: &Args,
     resolver: Option<&DnsResolver>,
-) -> Result<(Slots, Vec<FirstProbe>), Box<dyn Error>> {
+) -> Result<(Slots, Vec<FirstProbe>), RunError> {
     let spec = &args.targets[0];
-    let parsed = parse_target_spec(spec, args).map_err(|e| format!("error: {}", e))?;
+    let parsed = parse_target_spec(spec, args)?;
     let needs_dns = parsed.host.parse::<IpAddr>().is_err() && parsed.mode != PingMode::Exec;
     let spinner = needs_dns.then(|| spawn_resolve_spinner(parsed.host.to_string(), args.ascii));
     let resolved = parse_and_resolve(spec, args, resolver).await;
@@ -464,7 +454,7 @@ async fn setup_single(
 
 /// Set up several targets.  Those that don't need DNS start probing at once;
 /// the rest wait for `start_initial_resolves`.
-fn setup_multi(args: &Args) -> Result<(Slots, Vec<FirstProbe>), String> {
+fn setup_multi(args: &Args) -> Result<(Slots, Vec<FirstProbe>), RunError> {
     let mut slots = Slots::default();
     let mut first_probes = Vec::new();
     for (i, spec) in args.targets.iter().enumerate() {
@@ -493,9 +483,9 @@ fn start_initial_resolves(
             let (prefer_v4, prefer_v6) = group.ip_prefs;
             let result = resolve_ip(&group.host, prefer_v4, prefer_v6, resolver.as_ref()).await;
             let _ = tx.send(match result {
-                Err(msg) => InitResolveResult::Err {
+                Err(e) => InitResolveResult::Err {
                     slots: group.slots,
-                    msg,
+                    msg: e.to_string(),
                 },
                 Ok(ip) => InitResolveResult::Ok {
                     slots: group.slots,
@@ -546,8 +536,8 @@ fn resolved_slot(rt: ResolvedTarget, args: &Args) -> Slot {
 
 /// The slot for `spec`, without doing any DNS: a hostname target is left
 /// `resolving`, with a placeholder address.
-fn unresolved_slot(spec: &str, args: &Args) -> Result<Slot, String> {
-    let parsed = parse_target_spec(spec, args).map_err(|e| format!("error: {}", e))?;
+fn unresolved_slot(spec: &str, args: &Args) -> Result<Slot, RunError> {
+    let parsed = parse_target_spec(spec, args)?;
     let (host, mode, overrides) = (parsed.host, parsed.mode, parsed.overrides);
     let is_exec = mode == PingMode::Exec;
     let exec_cmd = overrides
@@ -555,10 +545,7 @@ fn unresolved_slot(spec: &str, args: &Args) -> Result<Slot, String> {
         .or_else(|| args.exec_cmd.clone())
         .unwrap_or_default();
     if is_exec && exec_cmd.is_empty() {
-        return Err(format!(
-            "exec target '{}' requires a command - use exec=<cmd> inline or --exec-cmd",
-            host
-        ));
+        return Err(TargetError::ExecNeedsCommand(host.to_string()).into());
     }
 
     let literal_ip = host.parse::<IpAddr>().ok();
@@ -646,7 +633,7 @@ fn spawn_resolve_spinner(host: String, ascii: bool) -> JoinHandle<()> {
 /// working or how to pick a different probe mode explicitly.
 ///
 /// `icmp_targets` holds `(spec, host)` pairs; the first host seeds the examples.
-fn print_icmp_unavailable_error(reason: &str, icmp_targets: &[(String, String)]) {
+fn icmp_unavailable_error(reason: &str, icmp_targets: &[(String, String)]) -> RunError {
     use std::io::IsTerminal;
     // Wrap to the terminal width; when stderr is redirected, don't wrap at all.
     let width = if std::io::stderr().is_terminal() {
@@ -654,9 +641,7 @@ fn print_icmp_unavailable_error(reason: &str, icmp_targets: &[(String, String)])
     } else {
         usize::MAX
     };
-    for line in icmp_unavailable_lines(reason, icmp_targets, width) {
-        eprintln!("{}", line);
-    }
+    RunError::IcmpUnavailable(icmp_unavailable_lines(reason, icmp_targets, width))
 }
 
 /// Build the ICMP-unavailable error text wrapped to `width` columns.  Prose is
@@ -837,13 +822,17 @@ mod target_setup_tests {
     #[test]
     fn the_size_check_uses_the_starting_view() {
         use clap::ValueEnum;
-        for view in ViewMode::value_variants() {
+        for &view in ViewMode::value_variants() {
             let name = view.to_possible_value().unwrap().get_name().to_string();
             let args = args(&["--view", &name, "192.0.2.1"]);
-            assert_eq!(start_view(&args, 1), name, "--view {name}");
+            assert_eq!(start_view(&args, 1), view, "--view {name}");
         }
         let several = args(&["--view", "single", "192.0.2.1", "192.0.2.2"]);
-        assert_eq!(start_view(&several, 2), "list", "single needs one target");
+        assert_eq!(
+            start_view(&several, 2),
+            ViewMode::List,
+            "single needs one target"
+        );
     }
 
     #[test]
@@ -912,7 +901,8 @@ mod target_setup_tests {
     fn exec_targets_need_a_command() {
         let err = unresolved_slot("box:exec", &args(&["box:exec"]))
             .err()
-            .unwrap();
+            .unwrap()
+            .to_string();
         assert!(
             err.starts_with("exec target 'box' requires a command"),
             "{err}"
@@ -922,7 +912,10 @@ mod target_setup_tests {
     #[test]
     fn bad_specs_are_reported() {
         let spec = "192.0.2.1,ip=bad";
-        let err = unresolved_slot(spec, &args(&[spec])).err().unwrap();
+        let err = unresolved_slot(spec, &args(&[spec]))
+            .err()
+            .unwrap()
+            .to_string();
         assert!(err.starts_with("error: invalid ip='bad'"), "{err}");
     }
 
@@ -1013,7 +1006,7 @@ mod target_setup_tests {
         let bind = |s: Option<&str>| {
             let mut a = args(&["192.0.2.1"]);
             a.bind_addr = s.map(str::to_string);
-            parse_bind_addr(&a)
+            parse_bind_addr(&a).map_err(|e| e.to_string())
         };
         assert_eq!(bind(None), Ok(None));
         assert_eq!(bind(Some("::1")), Ok(Some("::1".parse().unwrap())));

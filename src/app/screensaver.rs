@@ -28,7 +28,7 @@ use crate::ui::{
     PongState, RadarState, ScatterState, ViewCtx, WormState,
 };
 
-use super::FullscreenView;
+use super::ViewMode;
 
 #[derive(Clone)]
 pub enum Screensaver {
@@ -61,76 +61,76 @@ fn worm_cell_w(term_w: u16) -> u16 {
 impl Screensaver {
     /// Fresh state for `view` (None for the non-screensaver views).
     pub fn new(
-        view: FullscreenView,
+        view: ViewMode,
         states: &[TargetState],
         args: &Args,
         (w, h): (u16, u16),
     ) -> Option<Self> {
         let n = states.len();
         Some(match view {
-            FullscreenView::Worm => Self::Worm(WormState::with_metric(
+            ViewMode::Worm => Self::Worm(WormState::with_metric(
                 n,
                 w / worm_cell_w(w),
                 h,
                 args.worm_metric.to_axis_metric(),
             )),
-            FullscreenView::Radar => Self::Radar(RadarState::with_metric(
+            ViewMode::Radar => Self::Radar(RadarState::with_metric(
                 n,
                 args.radar_metric.to_axis_metric(),
             )),
-            FullscreenView::Ekg => Self::Ekg(EkgState::new(n)),
-            FullscreenView::Bars => Self::Bars(BarsState::new(n)),
-            FullscreenView::Cards => Self::Cards(CardsState::new(n)),
-            FullscreenView::Pong => Self::Pong(PongState::new(n, w, pong_left_margin(states))),
-            FullscreenView::Bubble => Self::Bubble(BubbleState::new(n, w, h)),
-            FullscreenView::Scatter => Self::Scatter(ScatterState::with_axes(
+            ViewMode::Ekg => Self::Ekg(EkgState::new(n)),
+            ViewMode::Bars => Self::Bars(BarsState::new(n)),
+            ViewMode::Cards => Self::Cards(CardsState::new(n)),
+            ViewMode::Pong => Self::Pong(PongState::new(n, w, pong_left_margin(states))),
+            ViewMode::Bubble => Self::Bubble(BubbleState::new(n, w, h)),
+            ViewMode::Scatter => Self::Scatter(ScatterState::with_axes(
                 args.scatter_x.to_axis_metric(),
                 args.scatter_y.to_axis_metric(),
             )),
-            FullscreenView::List | FullscreenView::Single | FullscreenView::Graph => return None,
+            ViewMode::List | ViewMode::Single | ViewMode::Graph => return None,
         })
     }
 
     /// The screensaver the startup flags select, if any (first flag wins).
-    pub fn view_from_args(args: &Args) -> Option<FullscreenView> {
+    pub fn view_from_args(args: &Args) -> Option<ViewMode> {
         [
-            (args.worm, FullscreenView::Worm),
-            (args.radar, FullscreenView::Radar),
-            (args.ekg, FullscreenView::Ekg),
-            (args.bars, FullscreenView::Bars),
-            (args.cards, FullscreenView::Cards),
-            (args.pong, FullscreenView::Pong),
-            (args.bubble, FullscreenView::Bubble),
-            (args.scatter, FullscreenView::Scatter),
+            (args.worm, ViewMode::Worm),
+            (args.radar, ViewMode::Radar),
+            (args.ekg, ViewMode::Ekg),
+            (args.bars, ViewMode::Bars),
+            (args.cards, ViewMode::Cards),
+            (args.pong, ViewMode::Pong),
+            (args.bubble, ViewMode::Bubble),
+            (args.scatter, ViewMode::Scatter),
         ]
         .into_iter()
         .find_map(|(on, v)| on.then_some(v))
     }
 
-    pub fn view(&self) -> FullscreenView {
+    pub fn view(&self) -> ViewMode {
         match self {
-            Self::Worm(_) => FullscreenView::Worm,
-            Self::Radar(_) => FullscreenView::Radar,
-            Self::Ekg(_) => FullscreenView::Ekg,
-            Self::Bars(_) => FullscreenView::Bars,
-            Self::Cards(_) => FullscreenView::Cards,
-            Self::Pong(_) => FullscreenView::Pong,
-            Self::Bubble(_) => FullscreenView::Bubble,
-            Self::Scatter(_) => FullscreenView::Scatter,
+            Self::Worm(_) => ViewMode::Worm,
+            Self::Radar(_) => ViewMode::Radar,
+            Self::Ekg(_) => ViewMode::Ekg,
+            Self::Bars(_) => ViewMode::Bars,
+            Self::Cards(_) => ViewMode::Cards,
+            Self::Pong(_) => ViewMode::Pong,
+            Self::Bubble(_) => ViewMode::Bubble,
+            Self::Scatter(_) => ViewMode::Scatter,
         }
     }
 
     /// Mirror the active screensaver into the `args` view flags (all others off).
     pub fn sync_flags(active: Option<&Self>, args: &mut Args) {
         let v = active.map(Self::view);
-        args.worm = v == Some(FullscreenView::Worm);
-        args.radar = v == Some(FullscreenView::Radar);
-        args.ekg = v == Some(FullscreenView::Ekg);
-        args.bars = v == Some(FullscreenView::Bars);
-        args.cards = v == Some(FullscreenView::Cards);
-        args.pong = v == Some(FullscreenView::Pong);
-        args.bubble = v == Some(FullscreenView::Bubble);
-        args.scatter = v == Some(FullscreenView::Scatter);
+        args.worm = v == Some(ViewMode::Worm);
+        args.radar = v == Some(ViewMode::Radar);
+        args.ekg = v == Some(ViewMode::Ekg);
+        args.bars = v == Some(ViewMode::Bars);
+        args.cards = v == Some(ViewMode::Cards);
+        args.pong = v == Some(ViewMode::Pong);
+        args.bubble = v == Some(ViewMode::Bubble);
+        args.scatter = v == Some(ViewMode::Scatter);
     }
 
     /// The single-metric views (worm, radar) and their current metric.
@@ -189,7 +189,7 @@ impl Screensaver {
                 .fold(0.0f64, f64::max)
         };
         let keys_rows =
-            |view: &str| 2 * ui::col_keys_visible(view, c.show_col_keys, c.show_headers) as u16;
+            |view: ViewMode| 2 * ui::col_keys_visible(view, c.show_col_keys, c.show_headers) as u16;
         let strip_h = ui::no_data::no_data_row_shown(c.states, c.show_headers) as u16;
         match self {
             Self::Worm(nw) => {
@@ -200,7 +200,8 @@ impl Screensaver {
                     .map(|s| nw.metric.value(s, true))
                     .fold(0.0f64, f64::max);
                 let rows_per_target = c.show_headers as u16; // draw_worm: one header row per target
-                let snake_h = h.saturating_sub(n * rows_per_target + keys_rows("worm") + strip_h);
+                let snake_h =
+                    h.saturating_sub(n * rows_per_target + keys_rows(ViewMode::Worm) + strip_h);
                 nw.step(c.states, global_max_metric, w / worm_cell_w(w), snake_h);
             }
             Self::Radar(radar) => radar.step(c.states),
@@ -215,7 +216,7 @@ impl Screensaver {
                 } else {
                     0
                 };
-                let field_h = h.saturating_sub(n * rows_per_target + keys_rows("pong"));
+                let field_h = h.saturating_sub(n * rows_per_target + keys_rows(ViewMode::Pong));
                 pong.step(
                     c.states,
                     c.shared_scale,
@@ -228,7 +229,7 @@ impl Screensaver {
             Self::Bubble(bb) => {
                 let rows_per_target = c.show_headers as u16;
                 let bubble_h =
-                    h.saturating_sub(n * rows_per_target + keys_rows("bubble") + strip_h);
+                    h.saturating_sub(n * rows_per_target + keys_rows(ViewMode::Bubble) + strip_h);
                 bb.step(
                     c.states,
                     max_jitter(),
@@ -277,15 +278,15 @@ mod tests {
             .collect()
     }
 
-    const SAVERS: [FullscreenView; 8] = [
-        FullscreenView::Worm,
-        FullscreenView::Radar,
-        FullscreenView::Ekg,
-        FullscreenView::Bars,
-        FullscreenView::Cards,
-        FullscreenView::Pong,
-        FullscreenView::Bubble,
-        FullscreenView::Scatter,
+    const SAVERS: [ViewMode; 8] = [
+        ViewMode::Worm,
+        ViewMode::Radar,
+        ViewMode::Ekg,
+        ViewMode::Bars,
+        ViewMode::Cards,
+        ViewMode::Pong,
+        ViewMode::Bubble,
+        ViewMode::Scatter,
     ];
 
     #[test]
@@ -300,11 +301,7 @@ mod tests {
     #[test]
     fn non_screensaver_views_have_no_state() {
         let a = args(&[]);
-        for v in [
-            FullscreenView::List,
-            FullscreenView::Single,
-            FullscreenView::Graph,
-        ] {
+        for v in [ViewMode::List, ViewMode::Single, ViewMode::Graph] {
             assert!(Screensaver::new(v, &states(1), &a, (80, 24)).is_none());
         }
     }
@@ -312,7 +309,7 @@ mod tests {
     #[test]
     fn sync_flags_sets_exactly_the_active_view() {
         let mut a = args(&[]);
-        let radar = Screensaver::new(FullscreenView::Radar, &states(1), &a, (80, 24));
+        let radar = Screensaver::new(ViewMode::Radar, &states(1), &a, (80, 24));
         Screensaver::sync_flags(radar.as_ref(), &mut a);
         assert!(
             a.radar
@@ -324,7 +321,7 @@ mod tests {
                 && !a.bubble
                 && !a.scatter
         );
-        assert!(Screensaver::view_from_args(&a) == Some(FullscreenView::Radar));
+        assert!(Screensaver::view_from_args(&a) == Some(ViewMode::Radar));
         Screensaver::sync_flags(None, &mut a);
         assert!(Screensaver::view_from_args(&a).is_none());
     }
@@ -334,13 +331,13 @@ mod tests {
         let a = args(&[]);
         for v in SAVERS {
             let mut s = Screensaver::new(v, &states(1), &a, (80, 24)).unwrap();
-            let has = matches!(v, FullscreenView::Worm | FullscreenView::Radar);
+            let has = matches!(v, ViewMode::Worm | ViewMode::Radar);
             assert_eq!(s.metric().is_some(), has);
             s.set_metric(AxisMetric::ALL[1]); // no-op for the others, must not panic
             if has {
                 assert!(s.metric() == Some(AxisMetric::ALL[1]));
             }
-            assert_eq!(s.scatter_mut().is_some(), v == FullscreenView::Scatter);
+            assert_eq!(s.scatter_mut().is_some(), v == ViewMode::Scatter);
         }
     }
 
@@ -348,12 +345,12 @@ mod tests {
     fn frozen_display_uses_snapshot_only_for_the_same_view() {
         let a = args(&[]);
         let st = states(1);
-        let mut live = Screensaver::new(FullscreenView::Worm, &st, &a, (80, 24));
-        let mut snap = Screensaver::new(FullscreenView::Radar, &st, &a, (80, 24));
+        let mut live = Screensaver::new(ViewMode::Worm, &st, &a, (80, 24));
+        let mut snap = Screensaver::new(ViewMode::Radar, &st, &a, (80, 24));
         // Different view (switched while frozen): show the live view.
-        assert!(for_display(&mut live, &mut snap, true).unwrap().view() == FullscreenView::Worm);
+        assert!(for_display(&mut live, &mut snap, true).unwrap().view() == ViewMode::Worm);
         // Same view: the snapshot is shown while frozen, the live state otherwise.
-        let mut snap = Screensaver::new(FullscreenView::Worm, &st, &a, (80, 24));
+        let mut snap = Screensaver::new(ViewMode::Worm, &st, &a, (80, 24));
         if let Some(Screensaver::Worm(w)) = snap.as_mut() {
             w.set_metric(AxisMetric::ALL[2]);
         }

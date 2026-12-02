@@ -28,7 +28,7 @@
 
 use super::layout::render_window_label;
 use super::ViewCtx;
-use crate::cli::Args;
+use crate::cli::{Args, ViewMode};
 use crate::constants::GRAPH_ANIM_SECS;
 use crate::state::TargetState;
 use crate::types::Sample;
@@ -292,11 +292,18 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
         ..
     } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
-    let col_keys = super::col_keys_visible("ekg", show_col_keys, show_headers);
+    let col_keys = super::col_keys_visible(ViewMode::Ekg, show_col_keys, show_headers);
     let area = frame.area();
     let n = states.len() as u16;
     let keys_headers = (show_col_keys, show_headers);
-    if super::layout::too_small_for(frame, "ekg", states.len(), keys_headers, mode_labels, ctx) {
+    if super::layout::too_small_for(
+        frame,
+        ViewMode::Ekg,
+        states.len(),
+        keys_headers,
+        mode_labels,
+        ctx,
+    ) {
         return;
     }
 
@@ -345,7 +352,7 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
         args,
         sort_mode,
         sort_mode_changed,
-        !super::dialogs::columns_hidden_by_headers("ekg", show_headers),
+        !super::dialogs::columns_hidden_by_headers(ViewMode::Ekg, show_headers),
     );
 
     let ekg_area = chunks[ekg_chunk_idx];
@@ -372,7 +379,7 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
     );
 
     // ── frozen / dialog overlay ───────────────────────────────────────────────
-    super::layout::render_view_dialogs(frame, states, ctx, "ekg", 0);
+    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Ekg, 0);
 }
 
 /// The scale to draw at this frame, easing from the old scale to

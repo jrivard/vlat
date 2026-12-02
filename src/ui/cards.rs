@@ -27,7 +27,7 @@ use super::{
     layout::{render_window_label, truncate_line},
     probe_status_text, trim_range_bar, widgets,
 };
-use crate::cli::{Args, BaseStat, ExtraStat};
+use crate::cli::{Args, BaseStat, ExtraStat, ViewMode};
 use crate::state::TargetState;
 use crate::time::Instant;
 use ratatui::{
@@ -473,7 +473,7 @@ pub fn draw_cards(
     let area = frame.area();
     {
         let (min_w, min_h) = super::min_size(
-            "cards",
+            ViewMode::Cards,
             states.len(),
             show_col_keys,
             show_headers,
@@ -538,5 +538,5 @@ pub fn draw_cards(
         sort_mode_changed,
         true,
     );
-    super::layout::render_view_dialogs(frame, states, ctx, "cards", 0);
+    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Cards, 0);
 }

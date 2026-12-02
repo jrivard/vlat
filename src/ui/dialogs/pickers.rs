@@ -1,0 +1,574 @@
+// vlat - A colorful, pretty and over-engineered yet easy to use ping monitoring utility.
+// Copyright (C) 2026  Jason D. Rivard <code@jrivard.org>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 3 of the License.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! The sort, theme, view, scatter-axis and metric pickers.
+
+use super::*;
+use crate::cli::ViewMode;
+use crate::ui::{scatter::AxisMetric, Theme};
+use ratatui::{
+    layout::{Alignment, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph},
+    Frame,
+};
+
+pub fn draw_sort_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+    reverse: bool,
+) {
+    let st = SortPickerStyles::new(ascii, theme);
+    let nav_str = if ascii {
+        "  Up/Down to select   Enter/s to confirm   R to reverse   Esc to cancel"
+    } else {
+        "  \u{2191}\u{2193} to select   Enter/s to confirm   R to reverse   Esc to cancel"
+    };
+
+    // Reverse-sort is a real on/off toggle, so it keeps a checkbox.
+    let mark_on = if ascii { "x" } else { "\u{2713}" };
+    let (rev_mark, rev_style) = if reverse {
+        (mark_on, st.check)
+    } else {
+        (" ", st.hint)
+    };
+
+    let mut body: Vec<Line> = vec![
+        Line::raw(""),
+        Line::from(Span::styled(nav_str.to_owned(), st.hint)),
+        Line::raw(""),
+        Line::from(vec![
+            Span::raw("  r     ["),
+            Span::styled(rev_mark, rev_style),
+            Span::styled("]", st.hint),
+            Span::styled("  reverse sort  (worst to top)", st.label),
+        ]),
+        Line::raw(""),
+    ];
+
+    let cursor = cursor.min(HELP_SORTS.len().saturating_sub(1));
+    let symbols: &[&str] = if ascii {
+        SORT_SYMBOLS_ASCII
+    } else {
+        SORT_SYMBOLS_UNICODE
+    };
+    for &(sec_name, start, count) in SORT_GROUPS {
+        let sep_str = if ascii {
+            format!(" -- {} ", sec_name)
+        } else {
+            format!(" \u{2500}\u{2500} {} ", sec_name)
+        };
+        body.push(Line::from(Span::styled(sep_str, st.hint)));
+        for (i, &(name, desc)) in HELP_SORTS.iter().enumerate().skip(start).take(count) {
+            let sym = symbols.get(i).copied().unwrap_or(" ");
+            body.push(st.row(name, sym, desc, i == cursor));
+        }
+    }
+    body.push(Line::raw(""));
+
+    let title = dialog_title(" s \u{2014} select sort order ", theme);
+    render_dialog_box(f, area, body, 66, title, theme);
+}
+
+/// Styles and glyphs of the sort picker.
+struct SortPickerStyles {
+    pub(super) key: Style,
+    pub(super) label: Style,
+    pub(super) sel_fg: Style,
+    pub(super) sel_bg: Style,
+    pub(super) hint: Style,
+    // Matches the 'c' column dialog's checkbox/symbol palette exactly.
+    pub(super) check: Style,
+    pub(super) sym: Style,
+    /// The metric list is single-select: only the active row gets a mark, so it
+    /// doesn't read as a checkbox list. The selection bar itself marks the rest.
+    radio_on: &'static str,
+    /// Width of the longest sort name.
+    name_w: usize,
+}
+
+impl SortPickerStyles {
+    pub(super) fn new(ascii: bool, theme: &Theme) -> Self {
+        SortPickerStyles {
+            key: Style::default()
+                .fg(theme.dlg_help_key)
+                .add_modifier(Modifier::BOLD),
+            label: Style::default().fg(theme.c(theme.dlg_help_label)),
+            sel_fg: Style::default()
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+            sel_bg: Style::default().bg(theme.dlg_help_title),
+            hint: Style::default()
+                .fg(theme.c(theme.dlg_help_label))
+                .add_modifier(Modifier::DIM),
+            check: Style::default()
+                .fg(theme.rtt_good)
+                .add_modifier(Modifier::BOLD),
+            sym: Style::default()
+                .fg(theme.dlg_help_title)
+                .add_modifier(Modifier::DIM),
+            radio_on: if ascii { ">" } else { "\u{25b8}" },
+            name_w: HELP_SORTS
+                .iter()
+                .map(|&(name, _)| name.len())
+                .max()
+                .unwrap_or(0),
+        }
+    }
+
+    /// One sort-mode row.
+    pub(super) fn row(
+        &self,
+        name: &str,
+        sym: &'static str,
+        desc: &str,
+        is_sel: bool,
+    ) -> Line<'static> {
+        let name = format!("{:<w$}", name, w = self.name_w);
+        if is_sel {
+            let sel_fg = self.sel_fg;
+            Line::from(vec![
+                Span::styled("  ", sel_fg),
+                Span::styled(self.radio_on, sel_fg),
+                Span::styled(" ", sel_fg),
+                Span::styled(name, sel_fg),
+                Span::styled(" ", sel_fg),
+                Span::styled(sym, sel_fg),
+                Span::styled(format!("  {}", desc), sel_fg),
+                Span::raw("  "),
+            ])
+            .style(self.sel_bg)
+        } else {
+            Line::from(vec![
+                Span::styled("  ", self.hint),
+                Span::styled(" ", self.hint),
+                Span::styled(" ", self.hint),
+                Span::styled(name, self.key),
+                Span::styled(" ", self.hint),
+                Span::styled(sym, self.sym),
+                Span::styled(format!("  {}", desc), self.label),
+            ])
+        }
+    }
+}
+
+pub fn draw_theme_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+) {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
+    let sel_bg = Style::default().bg(theme.dlg_help_title);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
+
+    let pref_n: &str = "  ";
+    let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
+
+    let nav_str = if ascii {
+        "  Up/Down to preview   Enter to confirm   Esc to cancel"
+    } else {
+        "  \u{2191}\u{2193} to preview   Enter to confirm   Esc to cancel"
+    };
+
+    let cursor = cursor.min(HELP_THEMES.len().saturating_sub(1));
+
+    let mut body: Vec<Line> = vec![
+        Line::raw(""),
+        Line::from(Span::styled(nav_str.to_owned(), hint)),
+        Line::raw(""),
+    ];
+
+    for (i, &name) in HELP_THEMES.iter().enumerate() {
+        let is_sel = i == cursor;
+        if is_sel {
+            body.push(
+                Line::from(vec![
+                    Span::styled(format!("{}{}", pref_s, name), sel_fg),
+                    Span::raw("  "),
+                ])
+                .style(sel_bg),
+            );
+        } else {
+            body.push(Line::from(vec![
+                Span::raw(pref_n),
+                Span::styled(name.to_owned(), key),
+            ]));
+        }
+    }
+    body.push(Line::raw(""));
+
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 44u16.min(area.width.saturating_sub(4));
+    let dialog_area = centered_rect(dialog_w, dialog_h, area);
+
+    let title = Line::from(Span::styled(
+        " t \u{2014} select theme ",
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
+    ));
+
+    f.render_widget(Clear, dialog_area);
+    f.render_widget(
+        Paragraph::new(body)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
+            .alignment(Alignment::Left),
+        dialog_area,
+    );
+}
+
+pub fn draw_view_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+    target_count: usize,
+) {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
+    let sel_bg = Style::default().bg(theme.dlg_help_title);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
+
+    let pref_n: &str = "  ";
+    let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
+
+    let nav_str = if ascii {
+        "  Up/Down to preview   Enter to confirm   Esc to cancel"
+    } else {
+        "  \u{2191}\u{2193} to preview   Enter to confirm   Esc to cancel"
+    };
+
+    let cursor = cursor.min(VIEW_PICKER_ORDER.len().saturating_sub(1));
+
+    let mut body: Vec<Line> = vec![
+        Line::raw(""),
+        Line::from(Span::styled(nav_str.to_owned(), hint)),
+        Line::raw(""),
+    ];
+
+    for &(sec_name, start, count) in VIEW_GROUPS {
+        let sep_str = if ascii {
+            format!(" -- {} ", sec_name)
+        } else {
+            format!(" \u{2500}\u{2500} {} ", sec_name)
+        };
+        body.push(Line::from(Span::styled(sep_str, hint)));
+        for (display_idx, &help_idx) in VIEW_PICKER_ORDER.iter().enumerate().skip(start).take(count)
+        {
+            // help_idx 10 is the merged list/single slot - show whichever
+            // applies to the current target count (see VIEW_PICKER_ORDER).
+            let &(k, name, desc) = if help_idx == 10 && target_count != 1 {
+                &HELP_VIEWS[0]
+            } else {
+                &HELP_VIEWS[help_idx]
+            };
+            let is_sel = display_idx == cursor;
+            if is_sel {
+                body.push(
+                    Line::from(vec![
+                        Span::styled(format!("{}{:<2} {:<6}", pref_s, k, name), sel_fg),
+                        Span::styled(format!("  {}", desc), sel_fg),
+                        Span::raw("  "),
+                    ])
+                    .style(sel_bg),
+                );
+            } else {
+                body.push(Line::from(vec![
+                    Span::raw(pref_n),
+                    Span::styled(format!("{:<2} {:<6}", k, name), key),
+                    Span::styled(format!("  {}", desc), label),
+                ]));
+            }
+        }
+    }
+    body.push(Line::raw(""));
+
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 62u16.min(area.width.saturating_sub(4));
+    let dialog_area = centered_rect(dialog_w, dialog_h, area);
+
+    let title = Line::from(Span::styled(
+        " v \u{2014} select view ",
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
+    ));
+
+    f.render_widget(Clear, dialog_area);
+    f.render_widget(
+        Paragraph::new(body)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
+            .alignment(Alignment::Left),
+        dialog_area,
+    );
+}
+
+/// Scatter-view axis picker: two side-by-side columns of metrics (X, Y) plus
+/// a log-scale toggle for the X axis. Selection applies live as the cursor
+/// moves - see `axis_key` in app/input/pickers.rs.
+pub fn draw_axis_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+    field: AxisField,
+    axes: ScatterAxes,
+) {
+    let ScatterAxes {
+        x: x_axis,
+        y: y_axis,
+        log_x,
+    } = axes;
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let label = Style::default().fg(theme.c(theme.dlg_help_label));
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
+
+    let nav_str = if ascii {
+        "  Left/Right switch axis   Up/Down select   l log-scale X   Esc/a to close"
+    } else {
+        "  \u{2190}\u{2192} switch axis   \u{2191}\u{2193} select   l log-scale X   Esc/a to close"
+    };
+
+    let cursor = cursor.min(AxisMetric::ALL.len().saturating_sub(1));
+    // Row each axis column marks: the cursor on the focused axis, the axis's
+    // current metric on the other.
+    let row_of = |axis: AxisField, metric: AxisMetric| {
+        if field == axis {
+            cursor
+        } else {
+            AxisMetric::ALL
+                .iter()
+                .position(|&m| m == metric)
+                .unwrap_or(0)
+        }
+    };
+    let x_row = row_of(AxisField::X, x_axis);
+    let y_row = row_of(AxisField::Y, y_axis);
+
+    let mut body: Vec<Line> = vec![
+        Line::raw(""),
+        Line::from(Span::styled(nav_str.to_owned(), hint)),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled(
+                format!("{:<w$}", "X AXIS", w = AXIS_PICKER_COL_W),
+                if field == AxisField::X { key } else { hint },
+            ),
+            Span::styled("Y AXIS", if field == AxisField::Y { key } else { hint }),
+        ]),
+    ];
+    for (i, &m) in AxisMetric::ALL.iter().enumerate() {
+        let x_mark = (i == x_row).then_some(field == AxisField::X);
+        let y_mark = (i == y_row).then_some(field == AxisField::Y);
+        body.push(Line::from(vec![
+            axis_picker_cell(m, x_mark, true, ascii, theme),
+            axis_picker_cell(m, y_mark, false, ascii, theme),
+        ]));
+    }
+
+    body.push(Line::raw(""));
+    let (log_check, log_style) = if log_x { ("[x]", key) } else { ("[ ]", hint) };
+    body.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("l     ", key),
+        Span::styled(log_check, log_style),
+        Span::styled("  log-scale X axis", label),
+    ]));
+    body.push(Line::raw(""));
+
+    let title = dialog_title(" a \u{2014} select scatter axes ", theme);
+    render_dialog_box(f, area, body, 56, title, theme);
+}
+
+/// The scatter view's axes, as the axis picker shows them.
+#[derive(Clone, Copy)]
+pub struct ScatterAxes {
+    pub x: AxisMetric,
+    pub y: AxisMetric,
+    pub log_x: bool,
+}
+
+/// Width of the axis picker's X column.
+const AXIS_PICKER_COL_W: usize = 20;
+
+/// One metric cell of the axis picker. `mark`: None = not this axis's row,
+/// Some(focused) = this axis's row, highlighted when the axis has focus. The
+/// X column pads to `AXIS_PICKER_COL_W`.
+fn axis_picker_cell(
+    m: AxisMetric,
+    mark: Option<bool>,
+    pad: bool,
+    ascii: bool,
+    theme: &Theme,
+) -> Span<'static> {
+    let pref = match mark {
+        Some(_) if ascii => "> ",
+        Some(_) => "\u{25b8} ",
+        None => "  ",
+    };
+    let text = format!("{}{}", pref, m.label());
+    let text = if pad {
+        format!("{:<w$}", text, w = AXIS_PICKER_COL_W)
+    } else {
+        text
+    };
+    match mark {
+        Some(true) => Span::styled(
+            text,
+            Style::default()
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+        )
+        .style(Style::default().bg(theme.dlg_help_title)),
+        Some(false) => Span::styled(
+            text,
+            Style::default()
+                .fg(theme.dlg_help_key)
+                .add_modifier(Modifier::BOLD),
+        ),
+        None => Span::styled(text, Style::default().fg(theme.c(theme.dlg_help_label))),
+    }
+}
+
+/// Single-metric picker shared by the worm and radar views: a single column
+/// of metrics - whichever one the cursor lands on drives that view's
+/// screensaver behavior (worm speed/length, or radar blip distance).
+/// Selection applies live as the cursor moves - see the
+/// `metric_key` in app/input/pickers.rs. `view` names the
+/// active view in the dialog title (e.g. "worm", "radar").
+pub fn draw_metric_picker_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    cursor: usize,
+    view: ViewMode,
+) {
+    let key = Style::default()
+        .fg(theme.dlg_help_key)
+        .add_modifier(Modifier::BOLD);
+    let sel_fg = Style::default()
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
+    let sel_bg = Style::default().bg(theme.dlg_help_title);
+    let hint = Style::default()
+        .fg(theme.c(theme.dlg_help_label))
+        .add_modifier(Modifier::DIM);
+
+    let pref_n: &str = "  ";
+    let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
+
+    let nav_str = if ascii {
+        "  Up/Down select   Esc/a to close"
+    } else {
+        "  \u{2191}\u{2193} select   Esc/a to close"
+    };
+
+    let cursor = cursor.min(AxisMetric::ALL.len().saturating_sub(1));
+
+    let mut body: Vec<Line> = vec![
+        Line::raw(""),
+        Line::from(Span::styled(nav_str.to_owned(), hint)),
+        Line::raw(""),
+    ];
+
+    for (i, &m) in AxisMetric::ALL.iter().enumerate() {
+        let is_sel = i == cursor;
+        if is_sel {
+            body.push(
+                Line::from(vec![
+                    Span::styled(format!("{}{}", pref_s, m.label()), sel_fg),
+                    Span::raw("  "),
+                ])
+                .style(sel_bg),
+            );
+        } else {
+            body.push(Line::from(vec![
+                Span::raw(pref_n),
+                Span::styled(m.label(), key),
+            ]));
+        }
+    }
+    body.push(Line::raw(""));
+
+    let content_h = body.len() as u16;
+    let ideal_h = content_h + 2;
+    let dialog_h = ideal_h.min(area.height);
+    let dialog_w = 30u16.min(area.width.saturating_sub(4));
+    let dialog_area = centered_rect(dialog_w, dialog_h, area);
+
+    let title = Line::from(Span::styled(
+        format!(" a \u{2014} select {} metric ", view),
+        Style::default()
+            .fg(Color::Black)
+            .bg(theme.dlg_help_title)
+            .add_modifier(Modifier::BOLD),
+    ));
+
+    f.render_widget(Clear, dialog_area);
+    f.render_widget(
+        Paragraph::new(body)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.dlg_help_title))
+                    .title(title),
+            )
+            .alignment(Alignment::Left),
+        dialog_area,
+    );
+}

@@ -79,7 +79,7 @@ pub use worm::{draw_worm, WormState};
 /// Fixed character width of the UP/DOWN status badge prepended to every stats line.
 pub const STATUS_BADGE_W: usize = 3;
 
-use crate::cli::{Args, BaseStat, ExtraStat, SortMode};
+use crate::cli::{Args, BaseStat, ExtraStat, SortMode, ViewMode};
 use crate::state::TargetState;
 use crate::time::Instant;
 use ratatui::{
@@ -154,7 +154,7 @@ pub fn slot_tag(slot: usize) -> char {
 /// Whether the column-key lines (names + rule) are drawn in `view`: they're
 /// on with `k`, but views whose columns live in the per-target rows drop them
 /// while `i` hides those rows, since they'd label nothing.
-pub fn col_keys_visible(view: &str, show_col_keys: bool, show_headers: bool) -> bool {
+pub fn col_keys_visible(view: ViewMode, show_col_keys: bool, show_headers: bool) -> bool {
     show_col_keys && !dialogs::columns_hidden_by_headers(view, show_headers)
 }
 
@@ -1374,11 +1374,10 @@ fn identity_col_widths(
 }
 
 /// Returns the minimum terminal (width, height) needed to usefully render a given view.
-/// `view` is one of "list", "single", "graph", "worm", "radar", "ekg".
 /// Width: enough to show sort-arrow slot + badge + name + addr + spinner + UP/DN badge + RTT.
 /// Height: enough for all headers/col-keys plus a useful screensaver/graph area.
 pub fn min_size(
-    view: &str,
+    view: ViewMode,
     n: usize,
     show_col_keys: bool,
     show_headers: bool,
@@ -1403,17 +1402,15 @@ pub fn min_size(
     };
 
     let min_h: u16 = match view {
-        "list" => n16 + col_keys_h,
-        "single" => 3, // blank spacer + combined name/address+status line + stats line (history rows self-adjust)
-        "graph" => col_keys_h + n16 * graph_rpt + 5,
-        "worm" => col_keys_h + n16 * saver_rpt + 4,
-        "radar" => col_keys_h + n16 * saver_rpt + 4,
-        "pong" => col_keys_h + n16 * saver_rpt + 4,
-        "ekg" => col_keys_h + n16 * saver_rpt + n16.max(2),
-        "bars" => col_keys_h + n16 * saver_rpt + 6, // 4 chart rows + 2 footer rows
-        "cards" => cards::MIN_PANEL_H,              // grid clips; one panel tall is enough
-        "scatter" => col_keys_h + n16 * saver_rpt + 6, // 2 axis rows + 4 data rows minimum
-        _ => 4,
+        ViewMode::List => n16 + col_keys_h,
+        ViewMode::Single => 3, // blank spacer + combined name/address+status line + stats line (history rows self-adjust)
+        ViewMode::Graph => col_keys_h + n16 * graph_rpt + 5,
+        ViewMode::Worm | ViewMode::Radar | ViewMode::Pong => col_keys_h + n16 * saver_rpt + 4,
+        ViewMode::Ekg => col_keys_h + n16 * saver_rpt + n16.max(2),
+        ViewMode::Bars => col_keys_h + n16 * saver_rpt + 6, // 4 chart rows + 2 footer rows
+        ViewMode::Cards => cards::MIN_PANEL_H,              // grid clips; one panel tall is enough
+        ViewMode::Scatter => col_keys_h + n16 * saver_rpt + 6, // 2 axis rows + 4 data rows minimum
+        ViewMode::Bubble => 4,
     };
 
     let badge_w = if !mode_badge_visible(mode_vis, mode_labels) {
@@ -1425,11 +1422,11 @@ pub fn min_size(
     let base_min_w =
         (2 + badge_w + name_part_w + cw.label + 3 + STATUS_BADGE_W + cw.rtt.active_w()) as u16;
     // Bars needs at least SCALE_W + N*MIN_COL_W columns to be useful.
-    let min_w = if view == "bars" {
+    let min_w = if view == ViewMode::Bars {
         base_min_w.max(5 + n16 * 6)
-    } else if view == "cards" {
+    } else if view == ViewMode::Cards {
         base_min_w.max(cards::MIN_PANEL_W)
-    } else if view == "single" {
+    } else if view == ViewMode::Single {
         // Name/address header and the up/down badge now share one bottom line
         // (arrow-slot + name + addr + gap + badge); the probe/uptime
         // text past that just truncates, so it isn't part of this floor.
@@ -1881,11 +1878,11 @@ mod slot_tag_tests {
 
     #[test]
     fn column_keys_hide_with_target_rows_in_plot_views() {
-        assert!(col_keys_visible("worm", true, true));
-        assert!(!col_keys_visible("worm", true, false));
-        assert!(!col_keys_visible("graph", true, false));
-        assert!(!col_keys_visible("graph", false, true));
+        assert!(col_keys_visible(ViewMode::Worm, true, true));
+        assert!(!col_keys_visible(ViewMode::Worm, true, false));
+        assert!(!col_keys_visible(ViewMode::Graph, true, false));
+        assert!(!col_keys_visible(ViewMode::Graph, false, true));
         // List keeps its keys: its rows can't be hidden.
-        assert!(col_keys_visible("list", true, false));
+        assert!(col_keys_visible(ViewMode::List, true, false));
     }
 }

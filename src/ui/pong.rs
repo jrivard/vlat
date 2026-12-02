@@ -35,7 +35,7 @@
 
 use super::layout::render_window_label;
 use super::ViewCtx;
-use crate::cli::Args;
+use crate::cli::{Args, ViewMode};
 use crate::state::TargetState;
 use ratatui::{
     buffer::Buffer,
@@ -347,12 +347,19 @@ pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState
         ..
     } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
-    let col_keys = super::col_keys_visible("pong", show_col_keys, show_headers);
+    let col_keys = super::col_keys_visible(ViewMode::Pong, show_col_keys, show_headers);
     let area = frame.area();
     let n = states.len() as u16;
 
     let keys_headers = (show_col_keys, show_headers);
-    if super::layout::too_small_for(frame, "pong", states.len(), keys_headers, mode_labels, ctx) {
+    if super::layout::too_small_for(
+        frame,
+        ViewMode::Pong,
+        states.len(),
+        keys_headers,
+        mode_labels,
+        ctx,
+    ) {
         return;
     }
 
@@ -401,7 +408,7 @@ pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState
         args,
         sort_mode,
         sort_mode_changed,
-        !super::dialogs::columns_hidden_by_headers("pong", show_headers),
+        !super::dialogs::columns_hidden_by_headers(ViewMode::Pong, show_headers),
     );
 
     let pong_area = chunks[pong_chunk_idx];
@@ -433,7 +440,7 @@ pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState
         draw_ball_brick(buf, pong_area, left_margin, ball, color, args, shared_scale);
     }
 
-    super::layout::render_view_dialogs(frame, states, ctx, "pong", 0);
+    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Pong, 0);
 }
 
 /// A ball's target name at the left edge, on the ball's current row.

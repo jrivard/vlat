@@ -23,7 +23,7 @@
 
 use super::ViewCtx;
 use super::{layout::render_window_label, lerp_rgb};
-use crate::cli::SortMode;
+use crate::cli::{SortMode, ViewMode};
 use crate::state::TargetState;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -848,7 +848,7 @@ pub fn draw_bubble(frame: &mut Frame, states: &[TargetState], bs: &BubbleState, 
 
     // ── dialog overlay ────────────────────────────────────────────────────────
     let space_hidden = 0u32;
-    super::layout::render_view_dialogs(frame, states, ctx, "bubble", space_hidden);
+    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Bubble, space_hidden);
 
     if frozen {
         super::dialogs::draw_frozen_notice(frame, area, args.ascii, &args.theme, tick);
@@ -870,11 +870,11 @@ fn bubble_frame(frame: &mut Frame, states: &[TargetState], ctx: &ViewCtx) -> Opt
         ..
     } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
-    let col_keys = super::col_keys_visible("bubble", show_col_keys, show_headers);
+    let col_keys = super::col_keys_visible(ViewMode::Bubble, show_col_keys, show_headers);
     let area = frame.area();
     {
         let (min_w, min_h) = super::min_size(
-            "bubble",
+            ViewMode::Bubble,
             states.len(),
             show_col_keys,
             show_headers,
@@ -941,7 +941,8 @@ fn bubble_frame(frame: &mut Frame, states: &[TargetState], ctx: &ViewCtx) -> Opt
         col_key_areas,
     );
 
-    let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("bubble", show_headers);
+    let stat_cols_shown =
+        !super::dialogs::columns_hidden_by_headers(ViewMode::Bubble, show_headers);
     render_window_label(
         frame,
         area,

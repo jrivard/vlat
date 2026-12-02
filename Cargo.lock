@@ -2711,6 +2711,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "vlat"
 version = "0.1.20"
 dependencies = [
+ "anyhow",
  "base64 0.23.1",
  "chrono",
  "clap",
@@ -2730,6 +2731,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "surge-ping",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
  "windows-sys 0.61.2",

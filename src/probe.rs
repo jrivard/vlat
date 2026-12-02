@@ -222,13 +222,25 @@ async fn icmp6_dup_listener(seen: Arc<Mutex<IcmpSeenMap>>) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Why no ICMP socket could be opened.
+#[derive(Debug, thiserror::Error)]
+pub enum IcmpSocketError {
+    #[error("cannot open ICMP socket bound to {ip}: {error}")]
+    Bound {
+        ip: std::net::IpAddr,
+        error: std::io::Error,
+    },
+    #[error("cannot open ICMP socket: {0}")]
+    Unbound(std::io::Error),
+}
+
 /// Open the raw ICMP client(s) needed by ICMP targets.
 /// When `bind_ip` is set only the matching address-family client is created.
 /// When it is unset both are attempted and at least one must succeed.
 /// There is deliberately no UDP fallback: on failure the caller reports an error.
 pub fn setup_icmp(
     bind_ip: Option<std::net::IpAddr>,
-) -> Result<(Option<Client>, Option<Client>), String> {
+) -> Result<(Option<Client>, Option<Client>), IcmpSocketError> {
     if let Some(ip) = bind_ip {
         let kind = if ip.is_ipv6() { ICMP::V6 } else { ICMP::V4 };
         let sock_addr = socket2::SockAddr::from(std::net::SocketAddr::new(ip, 0));
@@ -245,7 +257,7 @@ pub fn setup_icmp(
                     "probe: ICMP unavailable with bind address {}: {}",
                     ip, e
                 ));
-                Err(format!("cannot open ICMP socket bound to {}: {}", ip, e))
+                Err(IcmpSocketError::Bound { ip, error: e })
             }
         }
     } else {
@@ -260,7 +272,7 @@ pub fn setup_icmp(
         match (v4, v6) {
             (Err(e), Err(_)) => {
                 crate::logfile::write(&format!("probe: ICMP unavailable: {}", e));
-                Err(format!("cannot open ICMP socket: {}", e))
+                Err(IcmpSocketError::Unbound(e))
             }
             (v4, v6) => Ok((v4.ok(), v6.ok())),
         }

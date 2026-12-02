@@ -16,6 +16,7 @@
 //! The defaults file: reading it, writing it, and the "save defaults" dialog
 //! built from its current contents.
 
+use crate::cli::{ExtraStat, SortMode, ViewMode};
 use crate::ui::dialogs::{
     DefaultsFileValues, DefaultsValues, DialogMode, SaveChoices, SaveDefaultsDialog,
 };
@@ -71,11 +72,31 @@ fn read_defaults_file(path: &std::path::Path) -> DefaultsFileValues {
     d
 }
 
+/// Why the defaults file couldn't be updated.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum DefaultsFileError {
+    #[error("cannot read '{}': {error}", .path.display())]
+    Read {
+        path: std::path::PathBuf,
+        error: std::io::Error,
+    },
+    #[error("cannot create '{}': {error}", .path.display())]
+    CreateDir {
+        path: std::path::PathBuf,
+        error: std::io::Error,
+    },
+    #[error("cannot write '{}': {error}", .path.display())]
+    Write {
+        path: std::path::PathBuf,
+        error: std::io::Error,
+    },
+}
+
 pub(super) fn write_defaults_file(
     path: &std::path::Path,
     current: &DefaultsValues,
     save: SaveChoices,
-) -> Result<(), String> {
+) -> Result<(), DefaultsFileError> {
     let DefaultsValues {
         view,
         theme,
@@ -118,7 +139,7 @@ pub(super) fn write_defaults_file(
         key(
             "--view",
             save.view,
-            format!("--view={}", view.unwrap_or("")),
+            format!("--view={}", view.map_or("", ViewMode::cli_name)),
             view.is_some(),
         ),
         key("--theme", save.theme, format!("--theme={}", theme), true),
@@ -146,8 +167,10 @@ pub(super) fn write_defaults_file(
     ];
 
     let existing = if path.exists() {
-        std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read '{}': {}", path.display(), e))?
+        std::fs::read_to_string(path).map_err(|error| DefaultsFileError::Read {
+            path: path.to_path_buf(),
+            error,
+        })?
     } else {
         String::new()
     };
@@ -155,13 +178,18 @@ pub(super) fn write_defaults_file(
 
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create '{}': {}", parent.display(), e))?;
+            std::fs::create_dir_all(parent).map_err(|error| DefaultsFileError::CreateDir {
+                path: parent.to_path_buf(),
+                error,
+            })?;
         }
     }
 
     let content = new_lines.join("\n") + "\n";
-    std::fs::write(path, &content).map_err(|e| format!("cannot write '{}': {}", path.display(), e))
+    std::fs::write(path, &content).map_err(|error| DefaultsFileError::Write {
+        path: path.to_path_buf(),
+        error,
+    })
 }
 
 /// One flag the defaults file can save.
@@ -213,40 +241,15 @@ fn merge_defaults(existing: &str, keys: &[DefaultsKey]) -> Vec<String> {
     new_lines
 }
 
-fn extra_stat_cli_name(stat: &crate::cli::ExtraStat) -> &'static str {
-    use crate::cli::ExtraStat;
-    match stat {
-        ExtraStat::Mtr => "mtr",
-        ExtraStat::Std => "std",
-        ExtraStat::P01 => "p01",
-        ExtraStat::P10 => "p10",
-        ExtraStat::P50 => "p50",
-        ExtraStat::P95 => "p95",
-        ExtraStat::P99 => "p99",
-        ExtraStat::Cv => "cv",
-        ExtraStat::Srtt => "srtt",
-        ExtraStat::Seen => "seen",
-        ExtraStat::Lost => "lost",
-        ExtraStat::Recent => "recent",
-        ExtraStat::Bar => "bar",
-        ExtraStat::Status => "status",
-        ExtraStat::Quality => "quality",
-        ExtraStat::Jitpct => "jitpct",
-        ExtraStat::Loss => "loss",
-        ExtraStat::Events => "events",
-        _ => "?",
-    }
-}
-
 pub(super) fn make_save_defaults_dialog(
-    view_cli: Option<&'static str>,
-    sort_cli: &'static str,
+    view: Option<ViewMode>,
+    sort: SortMode,
     show_col_keys: bool,
     args: &crate::cli::Args,
 ) -> DialogMode {
     let extra_stats = &args.extra_stats;
     let config_path = writable_config_path();
-    let has_view = view_cli.is_some();
+    let has_view = view.is_some();
 
     // Build CLI string for current extra_stats
     let cols_cli = if extra_stats.is_empty() {
@@ -254,7 +257,7 @@ pub(super) fn make_save_defaults_dialog(
     } else {
         extra_stats
             .iter()
-            .map(extra_stat_cli_name)
+            .map(ExtraStat::cli_name)
             .collect::<Vec<_>>()
             .join(",")
     };
@@ -264,12 +267,12 @@ pub(super) fn make_save_defaults_dialog(
     let mut delta_parts: Vec<String> = Vec::new();
     for stat in &default_cols {
         if !extra_stats.contains(stat) {
-            delta_parts.push(format!("-{}", extra_stat_cli_name(stat)));
+            delta_parts.push(format!("-{}", stat.cli_name()));
         }
     }
     for stat in extra_stats {
         if !default_cols.contains(stat) {
-            delta_parts.push(format!("+{}", extra_stat_cli_name(stat)));
+            delta_parts.push(format!("+{}", stat.cli_name()));
         }
     }
     let cols_delta = if delta_parts.is_empty() {
@@ -282,9 +285,9 @@ pub(super) fn make_save_defaults_dialog(
         config_path: config_path.display().to_string(),
         cursor: if has_view { 0 } else { 1 },
         current: DefaultsValues {
-            view: view_cli,
+            view,
             theme: args.theme.name,
-            sort: sort_cli,
+            sort,
             keys: show_col_keys,
             window: args.window,
             scale: args.max_range,
@@ -304,9 +307,9 @@ mod defaults_file_scale_tests {
     /// Current values with neither a max range nor a span.
     fn test_values() -> DefaultsValues {
         DefaultsValues {
-            view: Some("graph"),
+            view: Some(ViewMode::Graph),
             theme: "nord",
-            sort: "none",
+            sort: SortMode::None,
             keys: true,
             window: 3600,
             scale: None,

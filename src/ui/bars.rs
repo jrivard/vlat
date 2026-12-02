@@ -23,7 +23,7 @@
 
 use super::ViewCtx;
 use super::{accent_color, fmt_rtt, layout::render_window_label};
-use crate::cli::Args;
+use crate::cli::{Args, ViewMode};
 use crate::state::TargetState;
 use crate::types::Sample;
 use ratatui::{
@@ -489,11 +489,18 @@ pub fn draw_bars(frame: &mut Frame, states: &[TargetState], bars: &mut BarsState
         ..
     } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
-    let col_keys = super::col_keys_visible("bars", show_col_keys, show_headers);
+    let col_keys = super::col_keys_visible(ViewMode::Bars, show_col_keys, show_headers);
     let area = frame.area();
     let n = states.len() as u16;
     let keys_headers = (show_col_keys, show_headers);
-    if super::layout::too_small_for(frame, "bars", states.len(), keys_headers, mode_labels, ctx) {
+    if super::layout::too_small_for(
+        frame,
+        ViewMode::Bars,
+        states.len(),
+        keys_headers,
+        mode_labels,
+        ctx,
+    ) {
         return;
     }
 
@@ -568,9 +575,9 @@ pub fn draw_bars(frame: &mut Frame, states: &[TargetState], bars: &mut BarsState
         args,
         sort_mode,
         sort_mode_changed,
-        !super::dialogs::columns_hidden_by_headers("bars", show_headers),
+        !super::dialogs::columns_hidden_by_headers(ViewMode::Bars, show_headers),
     );
-    super::layout::render_view_dialogs(frame, states, ctx, "bars", 0);
+    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Bars, 0);
 }
 
 /// Under each bar: the target's name, then its current RTT and average.

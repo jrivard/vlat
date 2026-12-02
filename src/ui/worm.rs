@@ -18,6 +18,7 @@ use super::{
     layout::render_window_label,
 };
 use super::{AxisMetric, ViewCtx};
+use crate::cli::ViewMode;
 use crate::state::TargetState;
 use crate::time::Instant;
 use ratatui::{
@@ -320,7 +321,8 @@ pub fn draw_worm(frame: &mut Frame, states: &[TargetState], nw: &WormState, ctx:
     };
     let buf = frame.buffer_mut();
     if let Some(no_data_area) = no_data_area {
-        let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("worm", show_headers);
+        let stat_cols_shown =
+            !super::dialogs::columns_hidden_by_headers(ViewMode::Worm, show_headers);
         let avoid =
             super::layout::window_label_rect(area, states, args, ctx.sort_mode, stat_cols_shown);
         super::no_data::render_no_data_row(
@@ -350,7 +352,14 @@ pub fn draw_worm(frame: &mut Frame, states: &[TargetState], nw: &WormState, ctx:
     // The shared overlay draws the frozen banner itself, on top of its dialog.
     match dialog {
         DialogMode::MetricPicker { cursor } => {
-            draw_metric_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, "worm");
+            draw_metric_picker_dialog(
+                frame,
+                area,
+                args.ascii,
+                &args.theme,
+                *cursor,
+                ViewMode::Worm,
+            );
         }
         // Worm doesn't follow the chart scale, so 'y' never opens this here.
         DialogMode::ScalePicker(_) => {}
@@ -358,7 +367,7 @@ pub fn draw_worm(frame: &mut Frame, states: &[TargetState], nw: &WormState, ctx:
         DialogMode::SpanPicker(_) => {}
         DialogMode::AxisNotice { .. } => {}
         _ => {
-            super::layout::render_view_dialogs(frame, states, ctx, "worm", 0);
+            super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Worm, 0);
             return;
         }
     }
@@ -387,12 +396,12 @@ fn worm_frame(
         ..
     } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
-    let col_keys = super::col_keys_visible("worm", show_col_keys, show_headers);
+    let col_keys = super::col_keys_visible(ViewMode::Worm, show_col_keys, show_headers);
     let area = frame.area();
     let n = states.len() as u16;
     {
         let (min_w, min_h) = super::min_size(
-            "worm",
+            ViewMode::Worm,
             states.len(),
             show_col_keys,
             show_headers,
@@ -457,7 +466,7 @@ fn worm_frame(
         col_key_areas,
     );
 
-    let stat_cols_shown = !super::dialogs::columns_hidden_by_headers("worm", show_headers);
+    let stat_cols_shown = !super::dialogs::columns_hidden_by_headers(ViewMode::Worm, show_headers);
     render_window_label(
         frame,
         area,

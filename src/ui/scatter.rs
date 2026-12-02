@@ -32,6 +32,7 @@ use super::{
     layout::{draw_too_small, render_window_label},
     lerp_rgb, DialogMode,
 };
+use crate::cli::ViewMode;
 use crate::state::TargetState;
 use ratatui::{
     layout::{Constraint, Direction, Layout},
@@ -445,7 +446,7 @@ pub fn draw_scatter(frame: &mut Frame, states: &[TargetState], ss: &ScatterState
         };
         draw_axis_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, *field, axes);
     } else {
-        super::layout::render_view_dialogs(frame, states, ctx, "scatter", 0);
+        super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Scatter, 0);
     }
 
     if frozen {
@@ -472,11 +473,11 @@ fn scatter_frame(
         ..
     } = ctx;
     // Column keys label the per-target rows, so they hide along with them.
-    let col_keys = super::col_keys_visible("scatter", show_col_keys, show_headers);
+    let col_keys = super::col_keys_visible(ViewMode::Scatter, show_col_keys, show_headers);
     let area = frame.area();
     {
         let (min_w, min_h) = super::min_size(
-            "scatter",
+            ViewMode::Scatter,
             states.len(),
             show_col_keys,
             show_headers,
@@ -539,7 +540,7 @@ fn scatter_frame(
         args,
         sort_mode,
         sort_mode_changed,
-        !super::dialogs::columns_hidden_by_headers("scatter", show_headers),
+        !super::dialogs::columns_hidden_by_headers(ViewMode::Scatter, show_headers),
     );
     Some(chunks[plot_idx])
 }

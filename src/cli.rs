@@ -469,7 +469,8 @@ impl ThemeName {
     }
 }
 
-#[derive(Clone, Copy, ValueEnum, Debug, PartialEq)]
+/// A display view: what `--view` selects and what the app is showing.
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
 pub enum ViewMode {
     /// List - one line per target, no graph
     List,
@@ -499,6 +500,56 @@ pub enum ViewMode {
     /// `ui/dialogs.rs` (VIEW_DISPLAY_ORDER / VIEW_PICKER_ORDER) once refined.
     #[value(hide = true)]
     Pong,
+}
+
+impl ViewMode {
+    /// The view's `--view` name.
+    pub const fn cli_name(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Single => "single",
+            Self::Graph => "graph",
+            Self::Worm => "worm",
+            Self::Radar => "radar",
+            Self::Ekg => "ekg",
+            Self::Bars => "bars",
+            Self::Cards => "cards",
+            Self::Bubble => "bubble",
+            Self::Scatter => "scatter",
+            Self::Pong => "pong",
+        }
+    }
+
+    /// Short description shown in the view-change notice.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::List => "one line per target, no graph",
+            Self::Single => "detailed view for one target",
+            Self::Graph => "fullscreen area graph",
+            Self::Worm => "worm screensaver",
+            Self::Radar => "radar sweep",
+            Self::Ekg => "EKG monitor",
+            Self::Bars => "vertical bar chart",
+            Self::Cards => "grid of per-target panels",
+            Self::Pong => "pong",
+            Self::Bubble => "floating latency bubbles",
+            Self::Scatter => "scatter plot: avg RTT vs loss (a: pick axes)",
+        }
+    }
+
+    /// The view `--view` starts in.  Single needs exactly one target.
+    pub const fn at_startup(self, target_count: usize) -> Self {
+        match self {
+            Self::Single if target_count != 1 => Self::List,
+            v => v,
+        }
+    }
+}
+
+impl std::fmt::Display for ViewMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.cli_name())
+    }
 }
 
 /// Metric usable on either scatter-view axis (see `--scatter-x` / `--scatter-y`,
@@ -554,7 +605,7 @@ pub enum OutputFormat {
 }
 
 /// Multi-target fullscreen sort order.
-#[derive(Clone, ValueEnum, Debug, PartialEq)]
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
 pub enum SortMode {
     /// No automatic sorting
     None,
@@ -590,6 +641,12 @@ pub enum SortMode {
     Seen,
     /// Longest without a drop to top; most recent drop to bottom
     Lost,
+}
+
+impl std::fmt::Display for SortMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 impl SortMode {
@@ -1068,10 +1125,10 @@ impl Args {
                 self.targets.join(", "), mode, self.interval, self.timeout, count, duration,
                 format_window_hms(self.window)),
             format!("config: view={} theme={} ascii={} keys={} no-color={} sort={} reverse-sort={} max-range={} span={} graph-interval={}ms columns=[{}]",
-                format!("{:?}", self.view).to_lowercase(),
+                self.view,
                 format!("{:?}", self.theme_name).to_lowercase(),
                 self.ascii, self.keys, self.no_color,
-                format!("{:?}", self.sort).to_lowercase(),
+                self.sort,
                 self.reverse_sort,
                 self.max_range.map(|r| format!("{:.0}ms", r)).unwrap_or_else(|| "auto".to_string()),
                 self.span.map(format_window_hms).unwrap_or_else(|| "auto".to_string()),
@@ -1234,6 +1291,69 @@ pub enum ExtraStat {
     Events,
 }
 
+impl BaseStat {
+    /// Every base stat, in display order.
+    pub const ALL: [Self; 4] = [Self::Avg, Self::Range, Self::Jitter, Self::Drops];
+
+    /// The name a session file stores this stat under.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Avg => "avg",
+            Self::Range => "range",
+            Self::Jitter => "jitter",
+            Self::Drops => "drops",
+        }
+    }
+
+    /// The base stat a session file names `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+impl ExtraStat {
+    /// The column's `--columns` name (also what session and defaults files store).
+    pub const fn cli_name(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Default => "default",
+            Self::None => "none",
+            Self::Mode => "mode",
+            Self::Name => "name",
+            Self::Port => "port",
+            Self::Addr => "addr",
+            Self::Resolve => "resolve",
+            Self::Mtr => "mtr",
+            Self::Std => "std",
+            Self::P01 => "p01",
+            Self::P10 => "p10",
+            Self::P50 => "p50",
+            Self::P95 => "p95",
+            Self::P99 => "p99",
+            Self::Cv => "cv",
+            Self::Srtt => "srtt",
+            Self::Seen => "seen",
+            Self::Lost => "lost",
+            Self::Recent => "recent",
+            Self::Bar => "bar",
+            Self::Status => "status",
+            Self::Quality => "quality",
+            Self::Jitpct => "jitpct",
+            Self::Loss => "loss",
+            Self::Events => "events",
+        }
+    }
+
+    /// The stat column named `name`; None for identity columns, pseudo-values
+    /// (all/default/none) and unknown names.
+    pub fn stat_from_cli_name(name: &str) -> Option<Self> {
+        EXTRA_STAT_ALL
+            .iter()
+            .find(|s| s.cli_name() == name)
+            .cloned()
+    }
+}
+
 /// Canonical display order of the stat columns used by 'all' and the 'c' dialog.
 /// Identity columns (mode/name/port/addr/resolve) are handled via ColumnVis, not this list.
 /// `Status` is appended last (rather than grouped with the other time-based stats
@@ -1320,10 +1440,17 @@ pub fn default_extra_stats() -> Vec<ExtraStat> {
 /// visibility of the identity columns. Identity columns stay automatic unless explicitly named
 /// (forced on) or swept away by 'none' (forced off until named again).
 /// 'none' resets the accumulated set at the point it appears; 'none,mtr' = just mtr.
-pub fn resolve_columns(raw: &[ExtraStat]) -> Result<(Vec<ExtraStat>, ColumnVis), String> {
+/// `--columns all` was given with other values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("--columns 'all' cannot be combined with other values")]
+pub struct AllColumnsNotAlone;
+
+pub fn resolve_columns(
+    raw: &[ExtraStat],
+) -> Result<(Vec<ExtraStat>, ColumnVis), AllColumnsNotAlone> {
     let has_all = raw.contains(&ExtraStat::All);
     if has_all && raw.iter().any(|s| *s != ExtraStat::All) {
-        return Err("--columns 'all' cannot be combined with other values".to_string());
+        return Err(AllColumnsNotAlone);
     }
     if has_all {
         let vis = ColumnVis {

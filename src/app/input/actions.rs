@@ -28,7 +28,7 @@ use crate::app::events::Flow;
 use crate::app::screensaver::Screensaver;
 use crate::app::sorting::sort_idx;
 use crate::app::tui::{inline_height, single_height, term_size};
-use crate::app::views::{view_cli_name, view_idx};
+use crate::app::views::view_idx;
 use crate::app::{identity_column_states, mode_label_str, scale, App};
 use crate::cli::{
     sort_extra_stats, BaseStat, ExtraStat, OutputFormat, SortMode, ThemeName, EXTRA_STAT_ALL,
@@ -177,16 +177,14 @@ impl App {
     }
 
     fn show_view_toast(&mut self) {
-        let (view_name, view_desc) = self.fullscreen_view.notice_label();
         self.dialog = DialogMode::ViewNotice {
             dismiss_at: after(VIEW_NOTICE_SECS),
-            view_name,
-            view_desc,
+            view: self.fullscreen_view,
         };
     }
 
     fn set_sort_with_toast(&mut self, mode: SortMode) {
-        self.sorting.set_mode(mode.clone(), Instant::now());
+        self.sorting.set_mode(mode, Instant::now());
         self.dialog = DialogMode::SortNotice {
             dismiss_at: after(SORT_NOTICE_SECS),
             sort_mode: mode,
@@ -276,7 +274,7 @@ impl App {
     }
 
     fn step_span(&mut self, longer: bool) {
-        let view = view_cli_name(self.fullscreen_view);
+        let view = self.fullscreen_view;
         let notice = dialogs::step_span(&mut self.args, view, term_size().0, longer);
         self.grow_graph_history();
         self.show_axis_toast(notice);
@@ -470,7 +468,7 @@ impl App {
             SortMode::None => "n/a",
             _ => "name",
         };
-        let ideal_h = help_dialog_ideal_height(self.fullscreen_view.notice_label().0, sort);
+        let ideal_h = help_dialog_ideal_height(self.fullscreen_view, sort);
         self.open_dialog(
             ideal_h.min(term_size().1),
             DialogMode::Help {
@@ -487,8 +485,8 @@ impl App {
 
     fn open_save_defaults(&mut self) -> io::Result<()> {
         let dialog = make_save_defaults_dialog(
-            Some(view_cli_name(self.fullscreen_view)),
-            self.sorting.mode().as_str(),
+            Some(self.fullscreen_view),
+            *self.sorting.mode(),
             self.show_col_keys,
             &self.args,
         );
@@ -502,7 +500,7 @@ impl App {
     }
 
     fn open_span_picker(&mut self) -> io::Result<()> {
-        let view = view_cli_name(self.fullscreen_view);
+        let view = self.fullscreen_view;
         let picker = dialogs::SpanPicker::new(
             self.args.span,
             dialogs::AutoSpan::new(view, &self.args, term_size().0),
@@ -666,7 +664,7 @@ mod tests {
 
     #[test]
     fn axis_picker_depends_on_the_view() {
-        use crate::app::views::FullscreenView::{Radar, Scatter};
+        use crate::cli::ViewMode::{Radar, Scatter};
         for view in [Radar, Scatter] {
             let mut app = App::for_test(&[], 1);
             app.saver = Screensaver::new(view, &app.states, &app.args, (80, 24));

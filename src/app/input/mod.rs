@@ -267,7 +267,7 @@ fn move_cursor(cursor: &mut usize, len: usize, code: KeyCode) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::views::FullscreenView;
+    use crate::cli::ViewMode;
     use crossterm::event::{KeyEvent, KeyEventState};
     use std::time::Instant;
 
@@ -423,7 +423,7 @@ mod tests {
             app.fullscreen_view = view;
             app.normal_key(code)
         };
-        use FullscreenView::{Cards, Graph, List, Single};
+        use ViewMode::{Cards, Graph, List, Single};
         let (up, left) = (KeyCode::Up, KeyCode::Left);
         assert_eq!(key(Graph, 1, up), Action::StepScale { up: true });
         assert_eq!(key(Single, 1, up), Action::StepHistory { more: true });
@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn normal_mode_makes_room_where_help_does_not() {
         let mut app = App::for_test(&[], 1);
-        app.fullscreen_view = FullscreenView::List;
+        app.fullscreen_view = ViewMode::List;
         for (ch, action) in [
             ('e', Action::OpenExplain { make_room: true }),
             ('k', Action::ToggleColKeys { resize: true }),
@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn k_does_nothing_in_single_view() {
         let mut app = App::for_test(&[], 1);
-        app.fullscreen_view = FullscreenView::Single;
+        app.fullscreen_view = ViewMode::Single;
         assert_eq!(app.normal_key(KeyCode::Char('k')), Action::None);
     }
 }

@@ -41,7 +41,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{Args, BaseStat, ColumnVis, ExtraStat, TlsVersionArg};
+use crate::cli::{Args, BaseStat, ColumnVis, ExtraStat, SortMode, TlsVersionArg, ViewMode};
 use crate::constants::SESSION_MAX_UNNAMED;
 use crate::output::{epoch_ms_to_iso, iso_timestamp, iso_to_epoch_ms};
 use crate::state::TargetState;
@@ -137,9 +137,9 @@ pub struct SessionCtx {
 }
 
 /// Runtime display state that lives outside `Args` in the app loop.
-pub struct RuntimeSettings<'a> {
-    pub view: &'a str,
-    pub sort: &'a str,
+pub struct RuntimeSettings {
+    pub view: ViewMode,
+    pub sort: SortMode,
     pub keys: bool,
 }
 
@@ -218,12 +218,12 @@ impl SessionCtx {
             extra_stats: args
                 .extra_stats
                 .iter()
-                .map(|s| stat_cli_name(s).to_string())
+                .map(|s| s.cli_name().to_string())
                 .collect(),
             hidden_base_stats: args
                 .hidden_base_stats
                 .iter()
-                .map(|s| base_stat_name(s).to_string())
+                .map(|s| s.name().to_string())
                 .collect(),
             column_vis: SavedColumnVis {
                 mode: args.column_vis.mode,
@@ -303,13 +303,48 @@ fn filename_stamp(ms: u64) -> String {
 
 // ── save side ────────────────────────────────────────────────────────────────
 
-fn write_atomic(path: &Path, file: &SessionFile) -> Result<(), String> {
-    let dir = path.parent().ok_or("no parent directory")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("create '{}': {}", dir.display(), e))?;
-    let json = serde_json::to_vec(file).map_err(|e| e.to_string())?;
+/// Why a session file couldn't be saved, loaded or renamed.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("no parent directory")]
+    NoParentDir,
+    #[error("create '{}': {error}", .path.display())]
+    CreateDir { path: PathBuf, error: io::Error },
+    #[error("{0}")]
+    Encode(serde_json::Error),
+    #[error("write '{}': {error}", .path.display())]
+    Write { path: PathBuf, error: io::Error },
+    #[error("rename to '{}': {error}", .path.display())]
+    Rename { path: PathBuf, error: io::Error },
+    #[error("cannot read '{}': {error}", .path.display())]
+    Read { path: PathBuf, error: io::Error },
+    #[error("cannot parse '{}': {error}", .path.display())]
+    Parse {
+        path: PathBuf,
+        error: serde_json::Error,
+    },
+    #[error("'{}' was saved by a newer vlat (session version {version})", .path.display())]
+    TooNew { path: PathBuf, version: u32 },
+    #[error("a session named '{0}' already exists")]
+    NameTaken(String),
+}
+
+fn write_atomic(path: &Path, file: &SessionFile) -> Result<(), SessionError> {
+    let dir = path.parent().ok_or(SessionError::NoParentDir)?;
+    std::fs::create_dir_all(dir).map_err(|error| SessionError::CreateDir {
+        path: dir.to_path_buf(),
+        error,
+    })?;
+    let json = serde_json::to_vec(file).map_err(SessionError::Encode)?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, &json).map_err(|e| format!("write '{}': {}", tmp.display(), e))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename to '{}': {}", path.display(), e))
+    std::fs::write(&tmp, &json).map_err(|error| SessionError::Write {
+        path: tmp.clone(),
+        error,
+    })?;
+    std::fs::rename(&tmp, path).map_err(|error| SessionError::Rename {
+        path: path.to_path_buf(),
+        error,
+    })
 }
 
 /// True if two saved sessions amount to the same run: same targets and same
@@ -455,7 +490,7 @@ impl Tokens {
 
 /// The view, theme, sort, timing and display settings.
 fn display_tokens(t: &mut Tokens, args: &Args, rt: &RuntimeSettings) {
-    t.val_ne("--view", rt.view, "single", rt.view.to_string());
+    t.val_ne("--view", rt.view, ViewMode::Single, rt.view.to_string());
     // Theme::colorful() is named "colorful" internally but "default" on the CLI.
     let theme = if args.theme.name == "colorful" {
         "default".to_string()
@@ -463,7 +498,7 @@ fn display_tokens(t: &mut Tokens, args: &Args, rt: &RuntimeSettings) {
         args.theme.name.to_string()
     };
     t.val_ne("--theme", theme.as_str(), "default", theme.clone());
-    t.val_ne("--sort", rt.sort, "none", rt.sort.to_string());
+    t.val_ne("--sort", rt.sort, SortMode::None, rt.sort.to_string());
     t.flag("--reverse-sort", args.reverse_sort);
     t.val_ne("--keys", rt.keys, true, rt.keys.to_string());
     t.val_ne(
@@ -562,17 +597,21 @@ fn probe_tokens(t: &mut Tokens, args: &Args) {
 
 // ── load / restart side ──────────────────────────────────────────────────────
 
-pub fn load_session(path: &Path) -> Result<SessionFile, String> {
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read '{}': {}", path.display(), e))?;
-    let file: SessionFile = serde_json::from_str(&content)
-        .map_err(|e| format!("cannot parse '{}': {}", path.display(), e))?;
+pub fn load_session(path: &Path) -> Result<SessionFile, SessionError> {
+    let content = std::fs::read_to_string(path).map_err(|error| SessionError::Read {
+        path: path.to_path_buf(),
+        error,
+    })?;
+    let file: SessionFile =
+        serde_json::from_str(&content).map_err(|error| SessionError::Parse {
+            path: path.to_path_buf(),
+            error,
+        })?;
     if file.version > SESSION_VERSION {
-        return Err(format!(
-            "'{}' was saved by a newer vlat (session version {})",
-            path.display(),
-            file.version
-        ));
+        return Err(SessionError::TooNew {
+            path: path.to_path_buf(),
+            version: file.version,
+        });
     }
     Ok(file)
 }
@@ -682,13 +721,13 @@ pub fn apply_saved_columns(args: &mut Args, session: &SessionFile, user_set_colu
     args.extra_stats = session
         .extra_stats
         .iter()
-        .filter_map(|n| stat_from_name(n))
+        .filter_map(|n| ExtraStat::stat_from_cli_name(n))
         .collect();
     crate::cli::sort_extra_stats(&mut args.extra_stats);
     args.hidden_base_stats = session
         .hidden_base_stats
         .iter()
-        .filter_map(|n| base_stat_from_name(n))
+        .filter_map(|n| BaseStat::from_name(n))
         .collect();
     args.column_vis = ColumnVis {
         mode: session.column_vis.mode,
@@ -775,11 +814,11 @@ fn clipboard_osc52(text: &str) -> String {
 
 /// Rename a saved session in place: rewrite it under the new name and remove
 /// the old file if the filename changed.  Updates `entry` on success.
-fn rename_session(entry: &mut (PathBuf, SessionFile), new_name: &str) -> Result<(), String> {
+fn rename_session(entry: &mut (PathBuf, SessionFile), new_name: &str) -> Result<(), SessionError> {
     let (path, sess) = entry;
     let new_path = named_session_path(new_name);
     if new_path != *path && new_path.exists() {
-        return Err(format!("a session named '{}' already exists", new_name));
+        return Err(SessionError::NameTaken(new_name.to_string()));
     }
     sess.name = Some(new_name.to_string());
     write_atomic(&new_path, sess)?;
@@ -1493,7 +1532,7 @@ fn rename_key(st: &mut PickerState, k: crossterm::event::KeyEvent) {
                 st.flash = Some(
                     match rename_session(&mut st.sessions[st.selected], &new_name) {
                         Ok(()) => (format!("renamed to '{}'", new_name), false, Instant::now()),
-                        Err(msg) => (msg, true, Instant::now()),
+                        Err(e) => (e.to_string(), true, Instant::now()),
                     },
                 );
             }
@@ -1819,81 +1858,20 @@ fn build_detail_lines(
 
 // ── column-name mapping ──────────────────────────────────────────────────────
 
-fn stat_cli_name(stat: &ExtraStat) -> &'static str {
-    match stat {
-        ExtraStat::Mtr => "mtr",
-        ExtraStat::Std => "std",
-        ExtraStat::P01 => "p01",
-        ExtraStat::P10 => "p10",
-        ExtraStat::P50 => "p50",
-        ExtraStat::P95 => "p95",
-        ExtraStat::P99 => "p99",
-        ExtraStat::Cv => "cv",
-        ExtraStat::Srtt => "srtt",
-        ExtraStat::Seen => "seen",
-        ExtraStat::Lost => "lost",
-        ExtraStat::Recent => "recent",
-        ExtraStat::Bar => "bar",
-        ExtraStat::Status => "status",
-        ExtraStat::Quality => "quality",
-        ExtraStat::Jitpct => "jitpct",
-        ExtraStat::Loss => "loss",
-        ExtraStat::Events => "events",
-        _ => "?",
-    }
-}
-
-fn stat_from_name(name: &str) -> Option<ExtraStat> {
-    Some(match name {
-        "mtr" => ExtraStat::Mtr,
-        "std" => ExtraStat::Std,
-        "p01" => ExtraStat::P01,
-        "p10" => ExtraStat::P10,
-        "p50" => ExtraStat::P50,
-        "p95" => ExtraStat::P95,
-        "p99" => ExtraStat::P99,
-        "cv" => ExtraStat::Cv,
-        "srtt" => ExtraStat::Srtt,
-        "seen" => ExtraStat::Seen,
-        "lost" => ExtraStat::Lost,
-        "recent" => ExtraStat::Recent,
-        "bar" => ExtraStat::Bar,
-        "status" => ExtraStat::Status,
-        "quality" => ExtraStat::Quality,
-        "jitpct" => ExtraStat::Jitpct,
-        "loss" => ExtraStat::Loss,
-        "events" => ExtraStat::Events,
-        _ => return None,
-    })
-}
-
-fn base_stat_name(stat: &BaseStat) -> &'static str {
-    match stat {
-        BaseStat::Avg => "avg",
-        BaseStat::Range => "range",
-        BaseStat::Jitter => "jitter",
-        BaseStat::Drops => "drops",
-    }
-}
-
-fn base_stat_from_name(name: &str) -> Option<BaseStat> {
-    Some(match name {
-        "avg" => BaseStat::Avg,
-        "range" => BaseStat::Range,
-        "jitter" => BaseStat::Jitter,
-        "drops" => BaseStat::Drops,
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
     fn every_extra_stat_name_round_trips() {
-        for stat in crate::cli::EXTRA_STAT_ALL {
-            let name = super::stat_cli_name(stat);
-            assert_ne!(name, "?", "{stat:?} has no session name");
-            assert_eq!(super::stat_from_name(name).as_ref(), Some(stat), "{name}");
+        use clap::ValueEnum;
+        for stat in ExtraStat::value_variants() {
+            let name = stat.cli_name();
+            assert_eq!(name, stat.to_possible_value().unwrap().get_name());
+            let is_stat = crate::cli::EXTRA_STAT_ALL.contains(stat);
+            let back = ExtraStat::stat_from_cli_name(name);
+            assert_eq!(back.as_ref(), is_stat.then_some(stat), "{name}");
+        }
+        for stat in BaseStat::ALL {
+            assert_eq!(BaseStat::from_name(stat.name()), Some(stat));
         }
     }
 
@@ -1912,8 +1890,8 @@ mod tests {
         ]);
         args.targets = vec!["1.1.1.1".to_string(), "my host".to_string()];
         let rt = RuntimeSettings {
-            view: "list",
-            sort: "none",
+            view: ViewMode::List,
+            sort: SortMode::None,
             keys: true,
         };
         assert_eq!(
@@ -1927,8 +1905,8 @@ mod tests {
         use clap::Parser;
         let args = Args::parse_from(["vlat", "example.net"]);
         let rt = RuntimeSettings {
-            view: "single",
-            sort: "none",
+            view: ViewMode::Single,
+            sort: SortMode::None,
             keys: true,
         };
         assert!(settings_tokens(&args, &rt).is_empty());
@@ -1940,8 +1918,8 @@ mod tests {
         use clap::Parser;
         let args = Args::parse_from(["vlat", "--tcp-port", "8080", "example.net"]);
         let rt = RuntimeSettings {
-            view: "graph",
-            sort: "none",
+            view: ViewMode::Graph,
+            sort: SortMode::None,
             keys: true,
         };
         let tokens = settings_tokens(&args, &rt);
@@ -1971,8 +1949,8 @@ mod tests {
 
         let args = Args::parse_from(["vlat", "example.net"]);
         let rt = RuntimeSettings {
-            view: "list",
-            sort: "none",
+            view: ViewMode::List,
+            sort: SortMode::None,
             keys: false,
         };
 

@@ -150,6 +150,7 @@ pub fn save_defaults_key(dialog: &mut SaveDefaultsDialog, code: KeyCode) -> Acti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::{SortMode, ViewMode};
     use crate::ui::DialogMode;
     use clap::Parser;
 
@@ -236,10 +237,10 @@ mod tests {
 
     #[test]
     fn save_defaults_moves_and_cycles_choices() {
-        for (view, first) in [(Some("list"), 0), (None, 1)] {
+        for (view, first) in [(Some(ViewMode::List), 0), (None, 1)] {
             let args = crate::cli::Args::parse_from(["vlat", "--theme", "nord", "x"]);
             let DialogMode::SaveDefaults(mut dialog) =
-                crate::app::defaults::make_save_defaults_dialog(view, "none", false, &args)
+                crate::app::defaults::make_save_defaults_dialog(view, SortMode::None, false, &args)
             else {
                 unreachable!()
             };
