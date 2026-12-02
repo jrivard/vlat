@@ -210,9 +210,10 @@ impl RunStats {
 }
 
 impl App {
-    /// Open the terminal in the starting view.  Exits the process if the
-    /// terminal is too small for it.
-    fn start(mut args: Args, session_ctx: SessionCtx, startup: Startup) -> io::Result<Self> {
+    /// Open the terminal in the starting view, then start the first probes.
+    /// Exits the process if the terminal is too small for it.
+    fn start(mut args: Args, session_ctx: SessionCtx, mut startup: Startup) -> io::Result<Self> {
+        let first_probes = std::mem::take(&mut startup.first_probes);
         let states = &startup.slots.states;
         let target_count = startup.target_count;
         startup::check_terminal_size(&args, states, &startup.slots.mode_labels);
@@ -248,6 +249,8 @@ impl App {
         if !matches!(app.dialog, DialogMode::None) {
             app.tui.ensure_dialog_space(3)?;
         }
+        // Last, so that nothing above can fail with a probe already running.
+        app.probes.start_first(first_probes, &app.targets);
         Ok(app)
     }
 
@@ -267,6 +270,7 @@ impl App {
                     states,
                 },
             probes,
+            first_probes: _, // Started by `start`.
             dns,
             output_file,
             warn_elevated_exec,
@@ -473,6 +477,7 @@ impl App {
             target_count: n,
             slots,
             probes: probes::tests::manager(0).0,
+            first_probes: Vec::new(),
             dns: DnsRefresher::new(n, None, Instant::now()).0,
             output_file: None,
             warn_elevated_exec: false,

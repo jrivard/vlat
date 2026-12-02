@@ -133,6 +133,21 @@ impl ProbeManager {
         self.start(slot, target, self.stagger(slot));
     }
 
+    /// Start the probes that startup chose (see `Startup::first_probes`).
+    pub fn start_first(&mut self, first: Vec<FirstProbe>, targets: &[TargetConfig]) {
+        for probe in first {
+            match probe {
+                FirstProbe::Now(slot) => self.start(slot, &targets[slot], Duration::ZERO),
+                FirstProbe::Staggered(slot) => self.start_staggered(slot, &targets[slot]),
+                FirstProbe::Demo {
+                    slot,
+                    demo,
+                    interval,
+                } => self.start_demo(slot, demo, interval),
+            }
+        }
+    }
+
     /// Start a synthetic target.  It sends the same messages a real probe
     /// would, so nothing downstream needs to know the data isn't real.
     pub fn start_demo(&mut self, slot: usize, demo: DemoTarget, interval: u64) {
@@ -171,6 +186,20 @@ impl ProbeManager {
         self.cancels.push(cancel_tx);
         (task_id, cancel_rx)
     }
+}
+
+/// A probe task for startup to start (see `Startup::first_probes`).
+pub enum FirstProbe {
+    /// Probe the target in this slot straight away.
+    Now(usize),
+    /// Probe it after its slot's stagger delay.
+    Staggered(usize),
+    /// Run the synthetic target in this slot.
+    Demo {
+        slot: usize,
+        demo: DemoTarget,
+        interval: u64,
+    },
 }
 
 /// Slots that can share one DNS lookup.

@@ -31,7 +31,7 @@ use tokio::task::JoinHandle;
 use tokio::time;
 
 use super::exec_check::{check_exec_privileges, is_elevated};
-use super::probes::{group_by_host, DnsRefresher, ProbeManager, ProbeShared};
+use super::probes::{group_by_host, DnsRefresher, FirstProbe, ProbeManager, ProbeShared};
 use super::targets::TargetConfig;
 use super::{mode_label_str, term_size};
 use crate::cli::{Args, OutputFormat, PingMode, TlsVersionArg, ViewMode};
@@ -48,11 +48,16 @@ use crate::ui::{compute_col_widths, min_size};
 /// Address of a target that doesn't have one (yet).
 const PLACEHOLDER_IP: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
 
-/// Everything the main loop needs from startup.  Probes are already running.
+/// Everything the main loop needs from startup.
 pub struct Startup {
     pub target_count: usize,
     pub slots: Slots,
     pub probes: ProbeManager,
+    /// The probes to start once nothing else can stop vlat starting up, so
+    /// that none runs (e.g. an exec command) when it then exits with an
+    /// error.  Hostnames that are looked up in the background start when
+    /// their lookup finishes instead.
+    pub first_probes: Vec<FirstProbe>,
     pub dns: DnsRefresher,
     pub output_file: Option<OutputFile>,
     pub warn_elevated_exec: bool,
@@ -91,8 +96,9 @@ struct Slot {
     state: TargetState,
 }
 
-/// Run the startup checks, then set up the targets and start their probes.
-/// Exits the process when a check fails with its own error message.
+/// Run the startup checks, then set up the targets and choose which probes
+/// to start.  Starts none.  Exits the process when a check fails with its
+/// own error message.
 ///
 /// The order is deliberate.  In particular, the exec privilege check comes
 /// before anything can start a probe (see `exec_check`).
@@ -126,7 +132,7 @@ pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), Box<dyn 
         eprintln!("{msg}");
         process::exit(1);
     });
-    let (mut probes, results, started) = ProbeManager::new(
+    let (probes, results, started) = ProbeManager::new(
         &clearance,
         ProbeShared {
             icmp4: icmp4.map(Arc::new),
@@ -145,14 +151,14 @@ pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), Box<dyn 
 
     let (init_resolved_tx, init_resolved) = mpsc::unbounded_channel();
     let mut init_resolves = 0;
-    let slots = if let Some(n) = demo_count {
-        setup_demo(n, args, &mut probes)
+    let (slots, first_probes) = if let Some(n) = demo_count {
+        setup_demo(n, args)
     } else if target_count <= 1 {
-        setup_single(args, resolver.as_ref(), &mut probes).await?
+        setup_single(args, resolver.as_ref()).await?
     } else {
-        let slots = setup_multi(args, &mut probes)?;
+        let (slots, first_probes) = setup_multi(args)?;
         init_resolves = start_initial_resolves(&slots.targets, resolver.as_ref(), init_resolved_tx);
-        slots
+        (slots, first_probes)
     };
 
     let output_file = args
@@ -168,6 +174,7 @@ pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), Box<dyn 
         target_count,
         slots,
         probes,
+        first_probes,
         dns,
         output_file,
         warn_elevated_exec: clearance.needs_warning(),
@@ -391,8 +398,9 @@ pub fn check_terminal_size(args: &Args, states: &[TargetState], mode_labels: &[S
 
 /// Set up `n` synthetic targets (see crate::demo): no DNS, no sockets, no real
 /// IP or hostname.
-fn setup_demo(n: usize, args: &Args, probes: &mut ProbeManager) -> Slots {
+fn setup_demo(n: usize, args: &Args) -> (Slots, Vec<FirstProbe>) {
     let mut slots = Slots::default();
+    let mut first_probes = Vec::new();
     for (i, demo) in crate::demo::demo_targets(n).into_iter().enumerate() {
         let mut state = TargetState::new(demo.label.clone());
         state.host = demo.addr.clone();
@@ -413,9 +421,13 @@ fn setup_demo(n: usize, args: &Args, probes: &mut ProbeManager) -> Slots {
             mode_label: demo.mode_tag.to_string(),
             state,
         });
-        probes.start_demo(i, demo, args.interval);
+        first_probes.push(FirstProbe::Demo {
+            slot: i,
+            demo,
+            interval: args.interval,
+        });
     }
-    slots
+    (slots, first_probes)
 }
 
 /// Set up the only target.  Its hostname is resolved before the TUI starts, so
@@ -423,8 +435,7 @@ fn setup_demo(n: usize, args: &Args, probes: &mut ProbeManager) -> Slots {
 async fn setup_single(
     args: &Args,
     resolver: Option<&DnsResolver>,
-    probes: &mut ProbeManager,
-) -> Result<Slots, Box<dyn Error>> {
+) -> Result<(Slots, Vec<FirstProbe>), Box<dyn Error>> {
     let spec = &args.targets[0];
     let parsed = parse_target_spec(spec, args).map_err(|e| format!("error: {}", e))?;
     let needs_dns = parsed.host.parse::<IpAddr>().is_err() && parsed.mode != PingMode::Exec;
@@ -437,23 +448,22 @@ async fn setup_single(
 
     let mut slots = Slots::default();
     slots.push(resolved_slot(resolved?, args));
-    probes.start(0, &slots.targets[0], Duration::ZERO);
-    Ok(slots)
+    Ok((slots, vec![FirstProbe::Now(0)]))
 }
 
 /// Set up several targets.  Those that don't need DNS start probing at once;
 /// the rest wait for `start_initial_resolves`.
-fn setup_multi(args: &Args, probes: &mut ProbeManager) -> Result<Slots, String> {
+fn setup_multi(args: &Args) -> Result<(Slots, Vec<FirstProbe>), String> {
     let mut slots = Slots::default();
+    let mut first_probes = Vec::new();
     for (i, spec) in args.targets.iter().enumerate() {
         let slot = unresolved_slot(spec, args)?;
-        let ready = !slot.state.resolving;
-        slots.push(slot);
-        if ready {
-            probes.start_staggered(i, &slots.targets[i]);
+        if !slot.state.resolving {
+            first_probes.push(FirstProbe::Staggered(i));
         }
+        slots.push(slot);
     }
-    Ok(slots)
+    Ok((slots, first_probes))
 }
 
 /// Look up every hostname in the background, sharing one lookup between slots
@@ -789,6 +799,24 @@ mod target_setup_tests {
             assert_eq!((ip(&s), s.state.current_ip), (addr, Some(addr)));
             assert_eq!((s.target.mode, s.target.hostname), (PingMode::Tcp, None));
         }
+    }
+
+    #[test]
+    fn several_targets_choose_probes_only_for_those_that_are_ready() {
+        let first = |specs: &[&str]| {
+            let (_, first) = setup_multi(&args(specs)).unwrap();
+            first
+                .into_iter()
+                .map(|p| match p {
+                    FirstProbe::Staggered(slot) => slot,
+                    _ => panic!("expected a staggered start"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            first(&["192.0.2.1", "host.example", "box:exec,exec=true"]),
+            [0, 2]
+        );
     }
 
     #[test]
