@@ -435,7 +435,7 @@ pub fn build_header_line<'a>(
 
     // IP change counter - auto: only shown when > 1 (single re-resolve is unremarkable);
     // forced on/off via --columns resolve / the 'c' dialog.
-    if args.column_vis.resolve.map_or(s.ip_changes > 1, |v| v) {
+    if args.column_vis.resolve.unwrap_or(s.ip_changes > 1) {
         let arrow = if args.ascii { "~" } else { "\u{21bb}" };
         spans.push(Span::styled(
             format!("  {}{}", arrow, s.ip_changes),
@@ -1824,7 +1824,7 @@ pub fn build_combined_row_line<'a>(
         }
         if ip_changes_slot_w > 0 {
             // Forced on shows the counter even at 0/1 changes; auto needs 2+.
-            if args.column_vis.resolve.map_or(s.ip_changes > 1, |v| v) {
+            if args.column_vis.resolve.unwrap_or(s.ip_changes > 1) {
                 let arrow = if args.ascii { "~" } else { "\u{21bb}" };
                 let text = format!("{}{}", arrow, s.ip_changes);
                 spans.push(Span::styled(
@@ -4232,8 +4232,8 @@ pub fn render_area_graph_multi(
                 .iter()
                 .any(|&gs| gs >= base_sub && gs < base_sub + 4);
 
-            for col in 0..total_cols {
-                if let Some(ref span) = c.col_spans[col][cell_row] {
+            for col in c.col_spans.iter().take(total_cols) {
+                if let Some(ref span) = col[cell_row] {
                     spans.push(span.clone());
                 } else if is_grid_row {
                     let ch = if args.ascii { "-" } else { "\u{2508}" };
