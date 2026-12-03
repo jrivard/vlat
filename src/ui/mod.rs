@@ -71,7 +71,7 @@ pub use radar::{draw_radar, RadarState};
 pub use scatter::{draw_scatter, AxisMetric, ScatterState};
 pub use status_text::{
     probe_latency_trend, probe_loss_trend, probe_quality, probe_quality_cell, probe_status_spans,
-    probe_status_text, Quality, QualityCell, Trend,
+    probe_status_text, Quality, QualityCell, StatusSummary, Trend,
 };
 pub use theme::Theme;
 pub use worm::{draw_worm, WormState};
@@ -1264,7 +1264,7 @@ pub fn compute_col_widths(
         }),
         // separator width is the same in --ascii
         status: text_extra(ExtraStat::Status, 1, &|s| {
-            probe_status_text(s, now, interval_ms, w, false)
+            probe_status_text(s, now, interval_ms, w, false, !want(&ExtraStat::Quality))
                 .chars()
                 .count()
         }),

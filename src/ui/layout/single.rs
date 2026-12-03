@@ -644,15 +644,7 @@ fn render_single_waiting(
 
         if args.single_status {
             line.spans.push(Span::raw("  "));
-            line.spans.extend(crate::ui::probe_status_spans(
-                state,
-                Instant::now(),
-                args.interval,
-                args.is_window(),
-                args.ascii,
-                &args.theme,
-                Style::default(),
-            ));
+            line.spans.extend(single_status_spans(state, args));
         }
     }
 
@@ -791,6 +783,20 @@ fn render_single_nominal(
     }
 }
 
+/// The probe-status text for the single view's header line. The quality word
+/// is left out while the quality column is on: the stat rows below already
+/// show it, so the text would only repeat it.
+fn single_status_spans(state: &TargetState, args: &crate::cli::Args) -> Vec<Span<'static>> {
+    let summary = crate::ui::StatusSummary::from_state(
+        state,
+        Instant::now(),
+        args.interval,
+        args.is_window(),
+    )
+    .with_quality(!args.extra_stats.contains(&ExtraStat::Quality));
+    crate::ui::probe_status_spans(&summary, args.ascii, &args.theme, Style::default())
+}
+
 /// The status line under the history rows: name/address, then the up/down
 /// badge (or DOWN) and, when enabled, the probe summary.
 fn single_status_line(
@@ -825,15 +831,7 @@ fn single_status_line(
     // args.single_status) - it lives here on the header line, not in the stat rows below.
     if args.single_status {
         line.spans.push(Span::raw("  "));
-        line.spans.extend(crate::ui::probe_status_spans(
-            state,
-            Instant::now(),
-            args.interval,
-            args.is_window(),
-            args.ascii,
-            &args.theme,
-            Style::default(),
-        ));
+        line.spans.extend(single_status_spans(state, args));
     }
     line
 }
@@ -1357,6 +1355,12 @@ mod single_view_layout_tests {
             out.contains("quality jittery"),
             "labelled word in the stats rows: {out:?}"
         );
+        // Once only: the status text on the header line leaves the word to the column.
+        assert_eq!(out.matches("jittery").count(), 1, "{out:?}");
+        // With the column off, the status text carries it instead.
+        let out = render_single_state(120, 20, &["--columns", "status,p95"], jittery());
+        assert_eq!(out.matches("jittery").count(), 1, "{out:?}");
+        assert!(out.contains("ok, jittery"), "{out:?}");
 
         // Too few replies to judge yet.
         let mut few = TargetState::new("127.0.0.1".to_string());

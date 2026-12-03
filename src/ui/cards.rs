@@ -261,7 +261,14 @@ fn extra_stat_cell(
         ExtraStat::Lost => ("lost", fmt_since(state.last_drop_at, Instant::now()), val),
         ExtraStat::Status => (
             "stat",
-            probe_status_text(state, Instant::now(), args.interval, win, args.ascii),
+            probe_status_text(
+                state,
+                Instant::now(),
+                args.interval,
+                win,
+                args.ascii,
+                !args.extra_stats.contains(&ExtraStat::Quality),
+            ),
             val,
         ),
         ExtraStat::Quality => (

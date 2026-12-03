@@ -38,7 +38,9 @@
 //!   first match of: `slow` (median >= --warn-rtt), `degraded` (median >= 2x
 //!   the target's own hour-scale baseline, after a 2-minute warm-up), `jittery` (median jitter >= 0.3x
 //!   the median), `spiky` (p99 >= 4x median). E.g. `ok, jittery`. It's left
-//!   off worse verdicts, where it would add nothing.
+//!   off worse verdicts, where it would add nothing, and off entirely wherever
+//!   the quality column is on (it already shows the word, with its trend
+//!   arrow), so the same word never shows twice on screen.
 //! - A trend word (`improving` / `worsening`) is added only where direction
 //!   changes what you'd do: the loss trend on `flapping`, `struggling` and
 //!   `lossy`, and the latency trend after `degraded`. E.g. `lossy, improving`,
@@ -403,6 +405,19 @@ impl StatusSummary {
         }
     }
 
+    /// Leaves the quality word out (and the latency trend, which only ever
+    /// follows `degraded`) when `quality` is false: wherever the quality
+    /// column is on, it already says this - with its own trend arrow.
+    pub fn with_quality(mut self, quality: bool) -> Self {
+        if !quality {
+            if self.quality == Some(Quality::Degraded) {
+                self.trend = None;
+            }
+            self.quality = None;
+        }
+        self
+    }
+
     /// The slots, worded: `[now, (record,) (coverage)]`.
     pub fn parts(&self) -> Vec<String> {
         let now = match self.now {
@@ -480,14 +495,17 @@ impl StatusSummary {
 }
 
 /// Plain-text probe-status summary, segments joined with `status_sep`.
+/// `quality`: include the quality word (see [`StatusSummary::with_quality`]).
 pub fn probe_status_text(
     state: &TargetState,
     now: Instant,
     interval_ms: u64,
     window: bool,
     ascii: bool,
+    quality: bool,
 ) -> String {
     StatusSummary::from_state(state, now, interval_ms, window)
+        .with_quality(quality)
         .parts()
         .join(status_sep(ascii))
 }
@@ -495,21 +513,14 @@ pub fn probe_status_text(
 /// Probe-status summary as spans: segments in `style`, separators in the theme's
 /// dim `status_sep` color.
 pub fn probe_status_spans(
-    state: &TargetState,
-    now: Instant,
-    interval_ms: u64,
-    window: bool,
+    summary: &StatusSummary,
     ascii: bool,
     theme: &Theme,
     style: Style,
 ) -> Vec<Span<'static>> {
     let sep_style = Style::default().fg(theme.c(theme.status_sep));
     let mut spans = Vec::with_capacity(5);
-    for (i, part) in StatusSummary::from_state(state, now, interval_ms, window)
-        .parts()
-        .into_iter()
-        .enumerate()
-    {
+    for (i, part) in summary.parts().into_iter().enumerate() {
         if i > 0 {
             spans.push(Span::styled(status_sep(ascii), sep_style));
         }
@@ -787,7 +798,7 @@ mod tests {
         }
         fn text(&self) -> String {
             let (s, now) = self.build();
-            probe_status_text(&s, now, self.interval_ms, true, false)
+            probe_status_text(&s, now, self.interval_ms, true, false, true)
         }
     }
 
@@ -1195,6 +1206,22 @@ mod tests {
     }
 
     #[test]
+    fn with_quality_false_drops_the_word_and_its_latency_trend_only() {
+        let words = |name: &str, q: bool| find(name).with_quality(q).parts()[0].clone();
+        assert_eq!(words("jittery", true), "ok, jittery");
+        assert_eq!(words("jittery", false), "ok");
+        assert_eq!(words("recovering, jittery", false), "recovering");
+        // The latency trend only qualifies "degraded"; the quality column has its own arrow.
+        assert_eq!(
+            words("degraded, worsening", true),
+            "ok, degraded, worsening"
+        );
+        assert_eq!(words("degraded, worsening", false), "ok");
+        // A loss trend isn't about quality, so it stays.
+        assert_eq!(words("lossy, worsening", false), "lossy, worsening");
+    }
+
+    #[test]
     fn trend_word_only_on_lossy_struggling_flapping_or_degraded() {
         assert_eq!(find("lossy, worsening").trend, Some(Trend::Worsening));
         assert_eq!(find("lossy, improving").trend, Some(Trend::Improving));
@@ -1358,16 +1385,16 @@ mod tests {
         s.record_result(0, Ok(10.0), 0, false);
         let now = s.first_sent_at.unwrap() + Duration::from_secs(135);
         assert_eq!(
-            probe_status_text(&s, now, 2_000, true, false),
+            probe_status_text(&s, now, 2_000, true, false, true),
             "ok \u{00b7} no loss \u{00b7} 1 sent over 2m 15s"
         );
         assert_eq!(
-            probe_status_text(&s, now, 2_000, true, true),
+            probe_status_text(&s, now, 2_000, true, true, true),
             "ok - no loss - 1 sent over 2m 15s"
         );
         // At a 1s interval the count would just restate the time, so it folds away.
         assert_eq!(
-            probe_status_text(&s, now, 1_000, true, false),
+            probe_status_text(&s, now, 1_000, true, false, true),
             "ok \u{00b7} no loss for 2m 15s"
         );
     }
@@ -1379,7 +1406,8 @@ mod tests {
         s.record_result(0, Ok(10.0), 0, false);
         let theme = crate::cli::ThemeName::Default.to_theme();
         let base = Style::default().fg(Color::White);
-        let spans = probe_status_spans(&s, Instant::now(), 2_000, true, false, &theme, base);
+        let summary = StatusSummary::from_state(&s, Instant::now(), 2_000, true);
+        let spans = probe_status_spans(&summary, false, &theme, base);
         assert_eq!(spans.len(), 5);
         let sep = Style::default().fg(theme.c(theme.status_sep));
         for (i, sp) in spans.iter().enumerate() {

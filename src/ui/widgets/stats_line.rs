@@ -21,7 +21,7 @@ use crate::state::TargetState;
 use crate::time::Instant;
 use crate::ui::{
     fmt_count, fmt_cv, fmt_jitpct, fmt_loss_col, fmt_rtt, fmt_rtt_nodec, fmt_since,
-    probe_status_spans, ColWidths, Quality, QualityCell, RttColWidth, Theme,
+    probe_status_spans, ColWidths, Quality, QualityCell, RttColWidth, StatusSummary, Theme,
 };
 use ratatui::{
     layout::Rect,
@@ -878,15 +878,11 @@ impl StatsLine<'_> {
         if self.verbose_labels {
             spans.push(Span::styled("status ", self.dim));
         }
-        let parts = probe_status_spans(
-            self.s,
-            Instant::now(),
-            self.interval_ms,
-            self.stats_window,
-            self.ascii,
-            self.theme,
-            self.bright,
-        );
+        // The quality column, when on, already says what the quality word would.
+        let summary =
+            StatusSummary::from_state(self.s, Instant::now(), self.interval_ms, self.stats_window)
+                .with_quality(self.cw.quality.is_none());
+        let parts = probe_status_spans(&summary, self.ascii, self.theme, self.bright);
         let text_w: usize = parts.iter().map(|p| p.content.chars().count()).sum();
         spans.extend(parts);
         // +1: glyph-less columns still take the 1-col glyph slot the header
@@ -1049,11 +1045,10 @@ mod quality_column_tests {
             &pfx, &cw, 2, false, false, false, false,
         ));
         let row = text(&build_stats_line(&states[0], &test_stats_opts(&cw, &theme)));
-        // Last match: the status text before it may contain the same word.
         let col = |s: &str, needle: &str| {
             s.chars()
                 .collect::<Vec<_>>()
-                .windows(needle.len())
+                .windows(needle.chars().count())
                 .rposition(|w| w.iter().collect::<String>() == needle)
         };
         // Compare offsets from the status column, so a label wider than its value
@@ -1062,12 +1057,14 @@ mod quality_column_tests {
             .zip(col(&hdr, "status"))
             .map(|(q, st)| q - st);
         let r = col(&row, "jittery")
-            .zip(col(&row, "ok,"))
+            .zip(col(&row, "ok \u{00b7}"))
             .map(|(q, st)| q - st);
         assert!(
             h.is_some() && h == r,
             "header {h:?} vs value {r:?}\n{hdr:?}\n{row:?}"
         );
+        // The quality column is on, so the status text leaves the word to it.
+        assert_eq!(row.matches("jittery").count(), 1, "{row:?}");
     }
 
     #[test]
