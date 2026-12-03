@@ -82,7 +82,7 @@ use ratatui::{style::Style, text::Span};
 /// target never reports something silly like "47m 12s". At each unit
 /// tier, the smaller sub-unit is dropped once the larger unit's count reaches 4 -
 /// by then the sub-unit is noise, not information.
-fn format_elapsed(elapsed_secs: f64) -> String {
+pub(crate) fn format_elapsed(elapsed_secs: f64) -> String {
     // Whole seconds only - a ticking tenth just flickers. Truncated rather than
     // rounded, like a clock: "0s" until a full second has actually passed.
     let secs = elapsed_secs.max(0.0) as u64;

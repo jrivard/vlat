@@ -382,6 +382,7 @@ mod row_fit_tests {
             frozen: false,
             show_headers: true,
             show_col_keys: true,
+            history_hint: false,
         };
         let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
         terminal.draw(|f| draw_list_ui(f, &states, &ctx)).unwrap();

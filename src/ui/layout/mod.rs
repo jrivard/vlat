@@ -19,6 +19,7 @@ mod window_label;
 pub use window_label::*;
 mod overlays;
 pub use overlays::*;
+mod history_rows;
 mod single;
 pub use single::*;
 mod list;

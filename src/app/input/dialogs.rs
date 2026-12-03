@@ -97,7 +97,7 @@ pub fn columns_key(cursor: &mut usize, identity: &mut [bool; 5], code: KeyCode) 
 }
 
 pub fn save_defaults_key(dialog: &mut SaveDefaultsDialog, code: KeyCode) -> Action {
-    const SAVE_ROW: usize = 8;
+    const SAVE_ROW: usize = crate::ui::dialogs::SAVE_DEFAULTS_SAVE_ROW;
     let SaveDefaultsDialog {
         current,
         save,
@@ -132,6 +132,7 @@ pub fn save_defaults_key(dialog: &mut SaveDefaultsDialog, code: KeyCode) -> Acti
                 5 => &mut save.scale,
                 6 => &mut save.span,
                 7 => &mut save.cols,
+                8 => &mut save.history_rows,
                 SAVE_ROW => return Action::WriteDefaults,
                 _ => return Action::None,
             };
@@ -249,11 +250,13 @@ mod tests {
                 save_defaults_key(&mut dialog, KeyCode::Down);
             }
             save_defaults_key(&mut dialog, KeyCode::Up);
-            assert_eq!(row(&dialog), 8);
+            assert_eq!(row(&dialog), 9);
             let save = save_defaults_key(&mut dialog, KeyCode::Enter);
             assert_eq!(save, Action::WriteDefaults);
             save_defaults_key(&mut dialog, KeyCode::Down);
             save_defaults_key(&mut dialog, KeyCode::Up);
+            save_defaults_key(&mut dialog, KeyCode::Up);
+            assert_eq!(row(&dialog), 8, "history");
             save_defaults_key(&mut dialog, KeyCode::Up);
             assert_eq!(row(&dialog), 7, "columns");
             let choice = |dialog: &SaveDefaultsDialog| dialog.save.cols;

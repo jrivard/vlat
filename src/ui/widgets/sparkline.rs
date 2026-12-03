@@ -91,8 +91,7 @@ pub const TARGET_SPARK_MIN: usize = 5;
 /// Cap on the single-target view's large recent-trend bar. Unlike
 /// `TARGET_SPARK_W` (the compact per-row sparkline column), this row gets a
 /// full row to itself, but a very wide terminal would otherwise stretch it
-/// out to dozens of probes that are mostly at the same fully-faded age
-/// brightness (see `brightness_for` below) - stretching it wider stops
+/// out to more probes than read as "recent" - stretching it wider stops
 /// adding useful signal past this point.
 pub const SINGLE_RECENT_MAX_W: usize = 60;
 
@@ -203,6 +202,21 @@ pub fn inline_range_key(
     }
 }
 
+/// Brightness of the newest few samples in a recent-RTT sparkline, newest
+/// first, so the latest probe pops; every older sample is at
+/// `RECENT_SETTLED_BRIGHTNESS`, so the rest of the line stays readable rather
+/// than fading toward black.
+const RECENT_FADE: [f64; 3] = [1.0, 0.8, 0.65];
+const RECENT_SETTLED_BRIGHTNESS: f64 = 0.55;
+
+/// A sparkline sample's brightness by `age` (0 = newest).
+fn recent_brightness(age: usize) -> f64 {
+    RECENT_FADE
+        .get(age)
+        .copied()
+        .unwrap_or(RECENT_SETTLED_BRIGHTNESS)
+}
+
 fn render_target_sparkline_with_scale(
     slice: &[Sample],
     scale: f64,
@@ -218,33 +232,28 @@ fn render_target_sparkline_with_scale(
     ];
     let bars_a = ["_", ".", "-", "v", "^", "+", "#", "M"];
 
-    let brightness_for = |age: usize| -> f64 {
-        match age {
-            0 => 1.00,
-            1 => 0.60,
-            2 => 0.38,
-            3 => 0.24,
-            _ => 0.15,
-        }
-    };
     let level_for = |v: f64| -> usize { ((v / scale).clamp(0.0, 1.0) * 7.0).round() as usize };
 
     let mut spans: Vec<Span<'static>> = Vec::with_capacity(width);
     let data_len = slice.len();
+    let shade = |(r, g, b): (u8, u8, u8), br: f64| {
+        Color::Rgb(
+            (r as f64 * br).round() as u8,
+            (g as f64 * br).round() as u8,
+            (b as f64 * br).round() as u8,
+        )
+    };
     for (age, sample) in slice.iter().rev().enumerate() {
-        let br = brightness_for(age);
+        let br = recent_brightness(age);
         match sample {
             Sample::Pending => spans.push(Span::styled(" ", pending_style)),
             Sample::Drop => {
-                let color = Color::Rgb(
-                    (dr as f64 * br).round() as u8,
-                    (dg as f64 * br).round() as u8,
-                    (db as f64 * br).round() as u8,
-                );
                 let drop_ch = if args.ascii { "x" } else { "\u{2717}" };
                 spans.push(Span::styled(
                     drop_ch,
-                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(shade((dr, dg, db), br))
+                        .add_modifier(Modifier::BOLD),
                 ));
             }
             Sample::Hit(v) => {
@@ -253,12 +262,10 @@ fn render_target_sparkline_with_scale(
                 } else {
                     bars_u[7 - level_for(*v)]
                 };
-                let color = Color::Rgb(
-                    (gr as f64 * br).round() as u8,
-                    (gg as f64 * br).round() as u8,
-                    (gb as f64 * br).round() as u8,
-                );
-                spans.push(Span::styled(ch, Style::default().fg(color)));
+                spans.push(Span::styled(
+                    ch,
+                    Style::default().fg(shade((gr, gg, gb), br)),
+                ));
             }
         }
     }
@@ -268,11 +275,13 @@ fn render_target_sparkline_with_scale(
     spans
 }
 
-/// Build a trailing-fade RTT pulse indicator for the target row.
-/// Each column = one raw probe; newest is leftmost and fully bright, older probes fade
-/// steeply so the just-arrived probe always pops visually ("phosphor decay").
+/// Build the recent-RTT sparkline for the target row.
+/// Each column = one raw probe, newest leftmost. The newest few step down in
+/// brightness so the latest probe pops; the rest hold one steady brightness
+/// (see `recent_brightness`).
 /// Height = RTT on the shared scale, enabling direct cross-target comparison.
-/// Drops render as a fading "x" in the drop color; pending/unpainted slots are blank.
+/// Drops render as an "x" in the drop color, shaded the same way;
+/// pending/unpainted slots are blank.
 pub fn build_target_sparkline_spans(
     s: &TargetState,
     args: &Args,
@@ -696,6 +705,18 @@ fn build_ascii_sparkline_spans(
 
 #[cfg(test)]
 mod recent_sparkline_tests {
+
+    #[test]
+    fn only_the_newest_few_fade_then_brightness_holds() {
+        use super::{recent_brightness, RECENT_FADE, RECENT_SETTLED_BRIGHTNESS};
+        assert_eq!(recent_brightness(0), 1.0);
+        assert!(RECENT_FADE.windows(2).all(|w| w[0] > w[1]));
+        assert!(RECENT_FADE[RECENT_FADE.len() - 1] > RECENT_SETTLED_BRIGHTNESS);
+        for age in RECENT_FADE.len()..60 {
+            assert_eq!(recent_brightness(age), RECENT_SETTLED_BRIGHTNESS);
+        }
+    }
+
     use super::*;
     use crate::cli::Args;
     use clap::Parser;

@@ -66,6 +66,9 @@ fn read_defaults_file(path: &std::path::Path) -> DefaultsFileValues {
             "--columns" => {
                 d.cols = Some(val);
             }
+            "--history-rows" => {
+                d.history_rows = Some(val);
+            }
             _ => {}
         }
     }
@@ -106,6 +109,7 @@ pub(super) fn write_defaults_file(
         scale,
         span,
         ref cols,
+        history_rows,
     } = *current;
     // Auto is the default for --max-range and --span: saving it means taking the key out.
     let save_scale = if save.scale == Some(true) && scale.is_none() {
@@ -164,6 +168,12 @@ pub(super) fn write_defaults_file(
             span.is_some(),
         ),
         key("--columns", save.cols, format!("--columns={}", cols), true),
+        key(
+            "--history-rows",
+            save.history_rows,
+            format!("--history-rows={}", history_rows),
+            true,
+        ),
     ];
 
     let existing = if path.exists() {
@@ -293,6 +303,7 @@ pub(super) fn make_save_defaults_dialog(
             scale: args.max_range,
             span: args.span,
             cols: cols_cli,
+            history_rows: args.history_rows,
         },
         cols_delta,
         save: SaveChoices::default(),
@@ -315,6 +326,7 @@ mod defaults_file_scale_tests {
             scale: None,
             span: None,
             cols: "none".to_string(),
+            history_rows: 0,
         }
     }
 
@@ -336,6 +348,46 @@ mod defaults_file_scale_tests {
         };
         write_defaults_file(&path, &current, save).unwrap();
         std::fs::read_to_string(&path).unwrap()
+    }
+
+    #[test]
+    fn history_rows_row_saves_replaces_and_clears() {
+        let dir =
+            std::env::temp_dir().join(format!("vlat-defaults-history-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("defaults");
+        let write = |existing: &str, rows: u16, save_rows: Option<bool>| {
+            std::fs::write(&path, existing).unwrap();
+            let current = DefaultsValues {
+                history_rows: rows,
+                ..test_values()
+            };
+            let save = SaveChoices {
+                history_rows: save_rows,
+                ..SaveChoices::default()
+            };
+            write_defaults_file(&path, &current, save).unwrap();
+            std::fs::read_to_string(&path).unwrap()
+        };
+        assert_eq!(
+            write("--theme=nord\n", 6, Some(true)),
+            "--theme=nord\n--history-rows=6\n"
+        );
+        assert_eq!(read_defaults_file(&path).history_rows.as_deref(), Some("6"));
+        assert_eq!(
+            write("--history-rows 3\n--sort=avg\n", 8, Some(true)),
+            "--history-rows=8\n--sort=avg\n"
+        );
+        assert_eq!(
+            write("--history-rows=3\n--sort=avg\n", 8, None),
+            "--history-rows=3\n--sort=avg\n",
+            "skip leaves it"
+        );
+        assert_eq!(
+            write("--history-rows=3\n--sort=avg\n", 8, Some(false)),
+            "--sort=avg\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

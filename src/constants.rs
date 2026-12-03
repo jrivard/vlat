@@ -162,4 +162,15 @@ pub const SORT_NOTICE_SECS: u64 = 5;
 pub const THEME_NOTICE_SECS: u64 = 5;
 pub const AXIS_NOTICE_SECS: u64 = 5;
 pub const VIEW_NOTICE_SECS: u64 = 5;
+/// How long the single view's Up/Down history hint shows after entering it
+/// (Up/Down presses don't show it again).
+pub const HISTORY_HINT_SECS: u64 = 10;
+/// How long the single view's newest history row stays highlighted after it
+/// arrives.
+pub const HISTORY_ARRIVAL_MS: u64 = 300;
+/// A gap between two probes' send times this many intervals long, and at
+/// least `PAUSE_MIN_SECS`, is a pause (the machine slept, vlat was stopped):
+/// the history rows mark it.
+pub const PAUSE_MIN_INTERVALS: f64 = 3.0;
+pub const PAUSE_MIN_SECS: f64 = 2.0;
 pub const THEME_LABEL_SECS: u64 = 3;

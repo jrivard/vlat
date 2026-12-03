@@ -18,7 +18,7 @@
 use std::io;
 
 use super::screensaver::Screensaver;
-use super::tui::{inline_height, single_height, term_size};
+use super::tui::{fit_history_rows, inline_height, single_height, term_size};
 use super::App;
 use crate::cli::ViewMode;
 use crate::ui::VIEW_PICKER_ORDER;
@@ -124,7 +124,18 @@ impl App {
         self.leave_graph();
         self.close_all_views();
         self.args.single = true;
+        // The terminal may have shrunk since the count was set.
+        self.args.history_rows = fit_history_rows(self.args.history_rows, term_size().1);
+        self.show_history_hint();
         self.tui.show_inline(single_height(self.args.history_rows))
+    }
+
+    /// Show the single view's Up/Down history hint for a few seconds.
+    fn show_history_hint(&mut self) {
+        self.history_hint_until = Some(
+            std::time::Instant::now()
+                + std::time::Duration::from_secs(crate::constants::HISTORY_HINT_SECS),
+        );
     }
 
     fn leave_graph(&mut self) {

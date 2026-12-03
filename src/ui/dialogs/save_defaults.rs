@@ -25,12 +25,15 @@ use ratatui::{
 };
 
 /// Full rendered height of the save-defaults dialog: nav hint, legend,
-/// config path, header, 8 setting rows, spacer and save button, plus
+/// config path, header, 9 setting rows, spacer and save button, plus
 /// surrounding blank lines and 2 border rows. Kept in sync with the body
 /// built in `draw_save_defaults_dialog` below - callers use this (instead of
 /// the generic `DIALOG_ROWS`) to reserve enough inline-viewport space before
 /// opening the dialog, so it isn't clipped in non-fullscreen views.
-pub const SAVE_DEFAULTS_DIALOG_H: u16 = 20;
+pub const SAVE_DEFAULTS_DIALOG_H: u16 = 21;
+
+/// Cursor row of the save-defaults dialog's Save button, after the setting rows.
+pub const SAVE_DEFAULTS_SAVE_ROW: usize = 9;
 
 /// Width of the save-defaults dialog's "current" column.
 const SAVE_DEFAULTS_CURR_W: usize = 16;
@@ -167,39 +170,18 @@ pub fn draw_save_defaults_dialog(
     let window_str = crate::cli::format_window_hms(current.window);
     let scale_str = scale_setting_str(current.scale);
     let span_str = span_setting_str(current.span);
+    let history_str = format!("{} rows", current.history_rows);
     let file_span = file.span.map(|v| span_setting_str(Some(v)));
     let file_scale = file.scale.map(|v| scale_setting_str(Some(v)));
 
     let mut body = save_defaults_header(config_path, ascii, &st);
-    body.push(if let Some(vn) = current.view {
-        st.row(
-            "view",
-            save.view,
-            vn.cli_name(),
-            file.view.as_deref(),
-            cursor == 0,
-        )
-    } else {
-        Line::from(vec![
-            Span::styled(format!("  {} ", st.check_dis), st.dim),
-            Span::styled("view    ".to_owned(), st.dim),
-            Span::styled(
-                format!(
-                    "{:<width$}",
-                    "(pong \u{2014} no --view)",
-                    width = SAVE_DEFAULTS_CURR_W
-                ),
-                st.dim,
-            ),
-            Span::styled(
-                file.view
-                    .as_deref()
-                    .unwrap_or(SAVE_DEFAULTS_NOT_SET)
-                    .to_owned(),
-                st.dim,
-            ),
-        ])
-    });
+    body.push(view_row(
+        &st,
+        current.view,
+        save.view,
+        file.view.as_deref(),
+        cursor == 0,
+    ));
     body.extend([
         st.row(
             "theme",
@@ -250,11 +232,55 @@ pub fn draw_save_defaults_dialog(
             file.cols.as_deref(),
             cursor == 7,
         ),
+        st.row(
+            "history",
+            save.history_rows,
+            &history_str,
+            file.history_rows.as_deref(),
+            cursor == 8,
+        ),
     ]);
-    push_save_defaults_footer(&mut body, cursor == 8, ascii, theme, &st);
+    push_save_defaults_footer(
+        &mut body,
+        cursor == SAVE_DEFAULTS_SAVE_ROW,
+        ascii,
+        theme,
+        &st,
+    );
 
     let title = dialog_title(" d \u{2014} save defaults ", theme);
     render_dialog_box(f, area, body, 72, title, theme);
+}
+
+/// The view row: a toggle, or greyed out when the current view (pong) has no
+/// --view value to save.
+fn view_row(
+    st: &SaveDefaultsStyles,
+    view: Option<ViewMode>,
+    save: Option<bool>,
+    file_view: Option<&str>,
+    is_sel: bool,
+) -> Line<'static> {
+    if let Some(vn) = view {
+        st.row("view", save, vn.cli_name(), file_view, is_sel)
+    } else {
+        Line::from(vec![
+            Span::styled(format!("  {} ", st.check_dis), st.dim),
+            Span::styled("view    ".to_owned(), st.dim),
+            Span::styled(
+                format!(
+                    "{:<width$}",
+                    "(pong \u{2014} no --view)",
+                    width = SAVE_DEFAULTS_CURR_W
+                ),
+                st.dim,
+            ),
+            Span::styled(
+                file_view.unwrap_or(SAVE_DEFAULTS_NOT_SET).to_owned(),
+                st.dim,
+            ),
+        ])
+    }
 }
 
 /// The save-defaults dialog's lines above the setting rows: nav hint,

@@ -73,6 +73,9 @@ impl App {
             frozen: self.frozen,
             show_headers: self.show_headers,
             show_col_keys: self.show_col_keys,
+            // Up/Down only steps the history with a single target.
+            history_hint: self.target_count == 1
+                && self.history_hint_until.is_some_and(|t| Instant::now() < t),
         };
         let logo = &self.fullscreen_logo;
 
@@ -124,6 +127,7 @@ impl App {
             || !matches!(self.dialog, DialogMode::None)
             || self.fullscreen_logo.is_active()
             || self.frozen
+            || self.history_arrival_showing()
             || self.states.iter().any(|s| {
                 s.graph_anim_start.is_some()
                     || s.bar_anim_start.is_some()
@@ -133,6 +137,23 @@ impl App {
                     // 1 Hz tick's luck.
                     || events_cell::flashing(s, now)
             })
+    }
+
+    /// Whether the single view's newest history row was just highlighted on
+    /// arrival (`HISTORY_ARRIVAL_MS`).  Fast frames draw the row as soon as it
+    /// comes in, then one more clears the highlight, rather than the 1 Hz
+    /// tick showing it late and leaving it on for up to a second.
+    fn history_arrival_showing(&self) -> bool {
+        use crate::constants::{FAST_TICK_MS, HISTORY_ARRIVAL_MS};
+        let window = std::time::Duration::from_millis(HISTORY_ARRIVAL_MS + FAST_TICK_MS);
+        self.args.single
+            && self.args.history_rows > 0
+            && self.target_count == 1
+            && self.fullscreen_target.is_none()
+            && self.saver.is_none()
+            && self.states[0]
+                .last_resolved_at()
+                .is_some_and(|t| t.elapsed() < window)
     }
 
     /// The fixed chart scale as the current view sees it (None = auto).

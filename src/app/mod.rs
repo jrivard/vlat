@@ -57,7 +57,7 @@ use screensaver::Screensaver;
 use sorting::SortController;
 use startup::{Slots, Startup};
 use targets::TargetConfig;
-use tui::{inline_height, single_height, term_size, Tui};
+use tui::{fit_history_rows, inline_height, single_height, term_size, Tui};
 
 fn mode_label_str(mode: &PingMode, port: u16, args: &Args) -> String {
     mode_label_str_vis(mode, port, args, args.column_vis.port)
@@ -163,6 +163,8 @@ struct App {
     saver: Option<Screensaver>,
     show_headers: bool,
     show_col_keys: bool,
+    /// Until when the single view shows its Up/Down history hint.
+    history_hint_until: Option<std::time::Instant>,
     dialog: DialogMode,
     sorting: SortController,
     /// The shared chart scale and its one-at-a-time animation schedule.
@@ -239,6 +241,8 @@ impl App {
             }
         }
 
+        args.history_rows = fit_history_rows(args.history_rows, term_size().1);
+
         // The inline viewport starts at content height and grows when a dialog
         // first needs the room, so there are no blank lines in normal operation.
         let content_rows = target_count as u16 * 4;
@@ -311,6 +315,10 @@ impl App {
             fullscreen_all: args.fullscreen && target_count > 1,
             show_headers: true,
             show_col_keys: args.keys,
+            history_hint_until: (fullscreen_view == ViewMode::Single).then(|| {
+                std::time::Instant::now()
+                    + std::time::Duration::from_secs(crate::constants::HISTORY_HINT_SECS)
+            }),
             dialog,
             sorting: SortController::new(
                 args.sort,

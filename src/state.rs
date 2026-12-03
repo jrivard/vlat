@@ -235,6 +235,17 @@ pub struct TargetState {
 
     /// --warn-rtt, for the `slow` grade. Set by the app before each result.
     pub warn_rtt: Option<f64>,
+    /// --interval, for spotting pauses in sending. Set by the app before each
+    /// probe is recorded; 0 (unknown) turns pause tracking off.
+    pub probe_interval_ms: u64,
+    /// Pauses in sending, e.g. the machine slept: `(history index, seconds)`
+    /// for each sample sent at least `PAUSE_MIN_INTERVALS` intervals (and
+    /// `PAUSE_MIN_SECS`) after the one before it, oldest first. The single
+    /// view's history rows mark them, since each row is one probe, not a
+    /// fixed slice of time.
+    pub history_pauses: Vec<(usize, f64)>,
+    /// When the latest probe was recorded as sent, for `history_pauses`.
+    last_sent_at: Option<Instant>,
     /// Slow-moving "normal" RTT for the `degraded` grade: the window median,
     /// time-averaged with a `GRADE_BASELINE_TAU_SECS` time constant. 0 until
     /// the first reply.
@@ -489,6 +500,9 @@ impl TargetState {
             first_sent_at: None,
             first_success_idx: None,
             warn_rtt: None,
+            probe_interval_ms: 0,
+            history_pauses: Vec::new(),
+            last_sent_at: None,
             baseline_rtt: 0.0,
             baseline_at: None,
             baseline_since: None,
@@ -515,13 +529,47 @@ impl TargetState {
         if self.first_sent_at.is_none() {
             self.first_sent_at = Some(now);
         }
+        let pause = self.pause_before(now);
+        self.last_sent_at = Some(now);
         // If the result already arrived (race: ProbeResult before ProbeStarted), skip.
         if self.early_results.remove(&seq) {
             return;
         }
+        if let Some(secs) = pause {
+            self.history_pauses.push((self.history.len(), secs));
+        }
         self.pending_map.insert(seq, self.history.len());
         self.history.push(Sample::Pending);
         self.circle_history.push(0);
+    }
+
+    /// How long sending paused before a probe sent at `now`, if long enough
+    /// to mark (see `history_pauses`).
+    fn pause_before(&self, now: Instant) -> Option<f64> {
+        use crate::constants::{PAUSE_MIN_INTERVALS, PAUSE_MIN_SECS};
+        if self.probe_interval_ms == 0 {
+            return None;
+        }
+        let secs = now
+            .saturating_duration_since(self.last_sent_at?)
+            .as_secs_f64();
+        let min =
+            (self.probe_interval_ms as f64 / 1000.0 * PAUSE_MIN_INTERVALS).max(PAUSE_MIN_SECS);
+        (secs >= min).then_some(secs)
+    }
+
+    /// The pause before the sample at `history` index `idx`, if one was marked.
+    pub fn pause_before_sample(&self, idx: usize) -> Option<f64> {
+        self.history_pauses
+            .binary_search_by_key(&idx, |&(i, _)| i)
+            .ok()
+            .map(|k| self.history_pauses[k].1)
+    }
+
+    /// When the newest resolved sample came in: the later of the last reply
+    /// and the last drop.
+    pub fn last_resolved_at(&self) -> Option<Instant> {
+        self.last_up.max(self.last_drop_at)
     }
 
     /// Called when a probe result arrives (hit or drop).

@@ -15,12 +15,11 @@
 
 //! The single-target view: per-return history, status line and stat pages.
 
+use super::history_rows::render_single_target_history;
 use super::*;
 use crate::cli::{Args, BaseStat, ExtraStat, ViewMode};
-use crate::constants::BAR_ANIM_SECS;
 use crate::state::TargetState;
 use crate::time::{Instant, SystemTime, UNIX_EPOCH};
-use crate::types::Sample;
 use crate::ui::ViewCtx;
 use crate::ui::{
     show_dups_any,
@@ -36,275 +35,6 @@ use ratatui::{
     widgets::Paragraph,
     Frame,
 };
-
-fn dim_color(color: Color, factor: f64) -> Color {
-    let (r, g, b) = crate::ui::theme::color_to_rgb(color);
-    Color::Rgb(
-        (r as f64 * factor).min(255.0) as u8,
-        (g as f64 * factor).min(255.0) as u8,
-        (b as f64 * factor).min(255.0) as u8,
-    )
-}
-
-/// The single view's recent-history rows, one per sample, into the first
-/// `n_hist` of `chunks`.
-fn render_single_target_history(
-    f: &mut Frame,
-    chunks: &[Rect],
-    n_hist: usize,
-    max_bar_w: usize,
-    state: &TargetState,
-    args: &Args,
-    shared_scale: f64,
-) {
-    // Starting at `since` (the first successful reply's index) keeps a long
-    // pre-success drop backlog out of the block: with `n_hist` now reserved at
-    // its final size (see draw_single_ui), taking the last `n_hist`
-    // non-pending samples unrestricted would reach back past the first success
-    // into that backlog to pad itself out.
-    let since = state.first_success_idx.unwrap_or(0);
-    let mut recent: Vec<(Sample, u8)> = state
-        .history
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(i, s)| *i >= since && !s.is_pending())
-        .take(n_hist)
-        .map(|(i, s)| (s.clone(), state.circle_history.get(i).copied().unwrap_or(1)))
-        .collect();
-    recent.reverse(); // oldest at index 0
-
-    for row in 0..n_hist {
-        let chunk = chunks[row];
-
-        if row >= recent.len() {
-            continue;
-        } // blank space until history fills in
-
-        // Oldest rows fade out; newest row is full brightness.
-        let brightness = 0.35 + 0.65 * ((row + 1) as f64 / recent.len() as f64);
-
-        let content_w = chunk.width as usize;
-        const RTT_W: usize = 5;
-        const GAP: usize = 1;
-        if content_w <= RTT_W + GAP {
-            continue;
-        }
-        let bar_w = (content_w - RTT_W - GAP).min(max_bar_w);
-
-        let (ref sample, tier) = recent[row];
-        let Some(spans) =
-            history_row_spans(sample, tier, bar_w, brightness, state, args, shared_scale)
-        else {
-            continue;
-        };
-        let line = truncate_line(Line::from(spans), content_w);
-        f.render_widget(Paragraph::new(line), chunk);
-    }
-}
-
-/// One history row: the sample's RTT (or drop mark) then its bar, faded to
-/// `brightness`. `None` for a pending sample.
-fn history_row_spans(
-    sample: &Sample,
-    tier: u8,
-    bar_w: usize,
-    brightness: f64,
-    state: &TargetState,
-    args: &Args,
-    shared_scale: f64,
-) -> Option<Vec<Span<'static>>> {
-    let is_animating = state.scale_anim.is_some() && state.bar_anim_old > 0.0;
-    let effective_scale = if is_animating {
-        let elapsed = state
-            .bar_anim_start
-            .map(|t| t.elapsed().as_secs_f64())
-            .unwrap_or(0.0);
-        let frac = (elapsed / BAR_ANIM_SECS).clamp(0.0, 1.0);
-        state.bar_anim_old + (shared_scale - state.bar_anim_old) * frac
-    } else {
-        shared_scale
-    };
-    let (rtt_label, base_color, fill_ratio): (String, Color, f64) = match sample {
-        Sample::Hit(rtt) => {
-            let color = match tier {
-                0 => args.theme.rtt_good,
-                2 => args.theme.rtt_warn,
-                255 => args.theme.drop_color,
-                _ => args.theme.rtt_normal,
-            };
-            let ratio = if effective_scale > 0.0 {
-                rtt / effective_scale
-            } else {
-                0.0
-            };
-            (
-                format!("{:>5}", crate::ui::fmt_rtt(*rtt)),
-                color,
-                ratio.clamp(0.0, 1.0),
-            )
-        }
-        Sample::Drop => {
-            let sym = if args.ascii { "x" } else { "\u{d7}" };
-            (format!("{:^5}", sym), args.theme.drop_color, 0.0)
-        }
-        Sample::Pending => return None,
-    };
-
-    let label_col = dim_color(base_color, brightness);
-    let colors = HistoryBarColors {
-        bar: dim_color(base_color, brightness * 0.8),
-        good: dim_color(args.theme.rtt_good, brightness * 0.8),
-        warn: dim_color(args.theme.rtt_warn, brightness * 0.8),
-        avg: dim_color(Color::White, brightness),
-    };
-
-    // Avg RTT for the ⋮ marker — non-zero only for Hit samples.
-    let avg_rtt: f64 = if matches!(sample, Sample::Hit(_)) {
-        // Use window avg when in window mode; fall back to lifetime avg when window is
-        // empty (e.g. early in session or after a window-size change).
-        let r = if args.is_window() {
-            state.win_avg()
-        } else {
-            0.0
-        };
-        if r > 0.0 {
-            r
-        } else {
-            state.avg_latency()
-        }
-    } else {
-        0.0
-    };
-    // Avg marker position in character units across a bar `w` wide.
-    let avg_pos = |w: usize| -> Option<usize> {
-        if avg_rtt > 0.0 && effective_scale > 0.0 && w > 0 {
-            let pos = ((avg_rtt / effective_scale) * w as f64).round() as usize;
-            Some(pos.min(w - 1))
-        } else {
-            None
-        }
-    };
-
-    let mut spans = vec![
-        Span::styled(rtt_label, Style::default().fg(label_col)),
-        Span::raw(" "),
-    ];
-    if is_animating {
-        // Border arrows at the outermost columns; fill renders in inner_w columns.
-        let arrow = match (args.ascii, state.bar_anim_up) {
-            (true, true) => ">",
-            (true, false) => "<",
-            (false, true) => "\u{25b6}",
-            (false, false) => "\u{25c0}",
-        };
-        spans.push(Span::styled(arrow, Style::default().fg(label_col)));
-        let inner_w = bar_w.saturating_sub(2);
-        if inner_w > 0 {
-            push_history_bar(
-                &mut spans,
-                inner_w,
-                fill_ratio,
-                avg_pos(inner_w),
-                &colors,
-                args.ascii,
-            );
-        }
-        spans.push(Span::styled(arrow, Style::default().fg(label_col)));
-    } else {
-        push_history_bar(
-            &mut spans,
-            bar_w,
-            fill_ratio,
-            avg_pos(bar_w),
-            &colors,
-            args.ascii,
-        );
-    }
-    Some(spans)
-}
-
-/// Colors of a history bar, already faded to its row's brightness.
-struct HistoryBarColors {
-    /// The fill when there's no average marker.
-    pub(super) bar: Color,
-    /// Fill below the average marker.
-    pub(super) good: Color,
-    /// Fill past the average marker.
-    pub(super) warn: Color,
-    /// The average marker.
-    avg: Color,
-}
-
-/// A history bar `w` wide filled to `fill_ratio`, with the average marked at
-/// `avg_pos` when given: `-`/`|` in ASCII, braille half-steps and `⋮` otherwise.
-fn push_history_bar(
-    spans: &mut Vec<Span<'static>>,
-    w: usize,
-    fill_ratio: f64,
-    avg_pos: Option<usize>,
-    c: &HistoryBarColors,
-    ascii: bool,
-) {
-    let fg = |color: Color| Style::default().fg(color);
-    if ascii {
-        let fill = (fill_ratio * w as f64).round() as usize;
-        match avg_pos {
-            Some(ap) if fill <= ap => {
-                spans.push(Span::styled("-".repeat(fill), fg(c.good)));
-                spans.push(Span::raw(" ".repeat(ap - fill)));
-                spans.push(Span::styled("|", fg(c.avg)));
-                spans.push(Span::raw(" ".repeat(w - ap - 1)));
-            }
-            Some(ap) => {
-                spans.push(Span::styled("-".repeat(ap), fg(c.good)));
-                spans.push(Span::styled("|", fg(c.avg)));
-                spans.push(Span::styled("-".repeat(fill - ap - 1), fg(c.warn)));
-                spans.push(Span::raw(" ".repeat(w - fill)));
-            }
-            None => {
-                spans.push(Span::styled("-".repeat(fill), fg(c.bar)));
-                spans.push(Span::raw(" ".repeat(w - fill)));
-            }
-        }
-        return;
-    }
-    let sub = (fill_ratio * w as f64 * 2.0) as usize;
-    let full = (sub / 2).min(w);
-    let half = sub % 2 == 1 && full < w;
-    let empty = w - full - if half { 1 } else { 0 };
-    let Some(ap) = avg_pos else {
-        spans.push(Span::styled("\u{2836}".repeat(full), fg(c.bar)));
-        if half {
-            spans.push(Span::styled("\u{2806}", fg(c.bar)));
-        }
-        spans.push(Span::raw(" ".repeat(empty)));
-        return;
-    };
-    let below_avg = full <= ap;
-    let green_full = if below_avg { full } else { ap };
-    // Half char lands before the marker only when fill doesn't reach marker position.
-    let green_half = half && full < ap;
-    spans.push(Span::styled("\u{2836}".repeat(green_full), fg(c.good)));
-    if green_half {
-        spans.push(Span::styled("\u{2806}", fg(c.good)));
-    }
-    if below_avg {
-        let gap = ap - green_full - if green_half { 1 } else { 0 };
-        spans.push(Span::raw(" ".repeat(gap)));
-    }
-    spans.push(Span::styled("\u{22ee}", fg(c.avg)));
-    if below_avg {
-        spans.push(Span::raw(" ".repeat(w - ap - 1)));
-    } else {
-        let orange_full = full.saturating_sub(ap + 1);
-        spans.push(Span::styled("\u{2836}".repeat(orange_full), fg(c.warn)));
-        if half {
-            spans.push(Span::styled("\u{2806}", fg(c.warn)));
-        }
-        spans.push(Span::raw(" ".repeat(empty)));
-    }
-}
 
 /// One item in the single-target view's stat row(s); packed by `compute_single_layout`
 /// into as many rows as needed and rendered with full-word labels ("jitter ", not "j").
@@ -361,7 +91,9 @@ fn compute_single_layout(
     let show_dup = show_dups_any(states, args);
     let content_w = area.width as usize; // full row width (name/address, history)
     let content_w2 = (area.width as usize).saturating_sub(INDENT_W); // 2-space indent (status, recent bar, stats)
-    let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
+                                                                     // With more than one history row, they already show the recent samples,
+                                                                     // so the recent-trend bar row would only repeat them.
+    let show_recent = args.extra_stats.contains(&ExtraStat::Recent) && args.history_rows <= 1;
 
     // The stats line gets the full row width; compensate for the status-badge + rtt
     // slot it doesn't render itself (the avg column reuses cw.rtt's width, so that
@@ -681,9 +413,9 @@ fn render_single_nominal(
     // the history block filled up, which read as the terminal scrolling. Reserving
     // the final size up front means that block paints once, in its final spot, and
     // stays there; `render_single_target_history` already leaves not-yet-filled
-    // rows blank (see its `row >= recent.len()` check) so the real rows it does
-    // have just fill in from the top, immediately above the pinned block below,
-    // with no repositioning of anything already on screen.
+    // rows blank, and draws the rows it does have bottom-up, immediately above
+    // the pinned block below, so history scrolls up into the reserved space with
+    // no repositioning of anything already on screen.
     let n_hist: usize = (args.history_rows as usize).min(avail);
 
     // A trend bar/jitter/std built from a single sample is meaningless, so its
@@ -772,9 +504,16 @@ fn render_single_nominal(
     // ── Line: large recent-trend bar (own row, closes out the block) ──────────
     // The row is reserved as soon as it's enabled (folded into `avail` above)
     // regardless of `reveal_extra`; only its content waits for the second reply.
-    if recent_w > 0 && reveal_extra {
+    if recent_w > 0 && (reveal_extra || ctx.history_hint) {
         let content_area = indent_row(chunks[n_hist + 1 + n_stats_rows]);
-        let spans = build_target_sparkline_spans(state, args, recent_w, shared_scale);
+        let mut spans = if reveal_extra {
+            build_target_sparkline_spans(state, args, recent_w, shared_scale)
+        } else {
+            Vec::new()
+        };
+        if ctx.history_hint {
+            overlay_history_hint(&mut spans, args.ascii, recent_w);
+        }
         let w = content_area.width as usize;
         f.render_widget(
             Paragraph::new(truncate_line(Line::from(spans), w)),
@@ -834,6 +573,36 @@ fn single_status_line(
         line.spans.extend(single_status_spans(state, args));
     }
     line
+}
+
+/// Column of the recent-trend bar where the Up/Down history hint starts. The
+/// bar fills in from the left, one cell per probe, covering the hint if it
+/// gets there before the hint is due to go (`HISTORY_HINT_SECS`).
+const HISTORY_HINT_COL: usize = 24;
+
+/// Writes the dim Up/Down history hint into the blank, not-yet-filled part of
+/// the recent-trend bar's `spans` (one per cell, `width` cells). Cells the bar
+/// has already painted stay as they are, so the bar overwrites the hint as it
+/// grows. Left off entirely if the bar is too narrow to hold it.
+fn overlay_history_hint(spans: &mut Vec<Span<'static>>, ascii: bool, width: usize) {
+    let hint = if ascii {
+        "up/down keys: history rows"
+    } else {
+        "\u{2191}\u{2193} keys: history rows"
+    };
+    if HISTORY_HINT_COL + hint.chars().count() > width {
+        return;
+    }
+    if spans.len() < width {
+        spans.resize(width, Span::raw(" "));
+    }
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    for (i, ch) in hint.chars().enumerate() {
+        let cell = &mut spans[HISTORY_HINT_COL + i];
+        if cell.content == " " {
+            *cell = Span::styled(ch.to_string(), dim);
+        }
+    }
 }
 
 /// One wrapped row of the single view's stat columns: `page`'s items only.
@@ -947,6 +716,7 @@ mod single_view_layout_tests {
             frozen: false,
             show_headers: false,
             show_col_keys: false,
+            history_hint: false,
         };
 
         let backend = TestBackend::new(width, height);
@@ -1010,6 +780,7 @@ mod single_view_layout_tests {
             frozen: false,
             show_headers: false,
             show_col_keys: false,
+            history_hint: false,
         };
 
         let backend = TestBackend::new(width, height);
@@ -1340,6 +1111,40 @@ mod single_view_layout_tests {
     }
 
     #[test]
+    fn history_hint_sits_in_the_blank_bar_and_the_bar_covers_it() {
+        let text = |s: &[Span]| s.iter().map(|s| s.content.as_ref()).collect::<String>();
+        let hint = "\u{2191}\u{2193} keys: history rows";
+
+        // An empty bar: the hint starts at its column.
+        let mut spans = Vec::new();
+        overlay_history_hint(&mut spans, false, 60);
+        assert_eq!(spans.len(), 60);
+        assert_eq!(text(&spans).trim(), hint);
+        assert!(text(&spans).starts_with(&" ".repeat(HISTORY_HINT_COL)));
+
+        // Bars painted up to 2 cells into it win over the hint's first 2 chars.
+        let mut spans: Vec<Span> = (0..HISTORY_HINT_COL + 2)
+            .map(|_| Span::raw("\u{2585}"))
+            .collect();
+        overlay_history_hint(&mut spans, false, 60);
+        let shown = text(&spans);
+        assert!(
+            shown.contains(&hint[hint.char_indices().nth(2).unwrap().0..]),
+            "{shown:?}"
+        );
+        assert!(!shown.contains(hint), "{shown:?}");
+
+        let mut spans = Vec::new();
+        overlay_history_hint(&mut spans, true, 60);
+        assert_eq!(text(&spans).trim(), "up/down keys: history rows");
+
+        // Too narrow to hold it: left off.
+        let mut spans = Vec::new();
+        overlay_history_hint(&mut spans, false, HISTORY_HINT_COL + 5);
+        assert!(spans.is_empty());
+    }
+
+    #[test]
     fn quality_column_shows_its_word_in_the_single_view() {
         let jittery = || {
             let mut state = TargetState::new("127.0.0.1".to_string());
@@ -1412,7 +1217,7 @@ mod single_view_layout_tests {
     }
 
     #[test]
-    fn history_leads_status_then_stats_then_the_recent_bar_closes_it_out() {
+    fn history_leads_status_then_stats_and_the_recent_bar_only_with_one_row() {
         // --history-rows defaults to 0 now (adjustable via Up/Down), so this
         // test - specifically about history-row/status/stats/bar ordering -
         // asks for some history rows explicitly rather than relying on render_single.
@@ -1420,35 +1225,29 @@ mod single_view_layout_tests {
         let out = render_single_with_args(100, 20, &["--history-rows", "10"]);
         let lines: Vec<&str> = out.lines().collect();
 
-        // First line is now a history row (no separate name/address row above it).
+        // The 6 samples sit at the bottom of the 10 reserved rows, right above
+        // the status line (no separate name/address row above them); the 4
+        // rows above stay blank until more history arrives.
         assert!(
-            is_history_row(lines[0]),
-            "first line should be a history row: {:?}",
-            lines[0]
+            lines[..4].iter().all(|l| l.trim().is_empty()),
+            "unfilled history rows are the top ones: {lines:?}"
+        );
+        assert!(
+            lines[4..10].iter().all(|l| is_history_row(l)),
+            "the history rows fill the bottom of the block: {lines:?}"
         );
 
+        // With more than one history row the recent-trend bar is left off (the
+        // rows already show recent samples): the block ends with the combined
+        // name/address + status line, then the stats line.
         let non_blank: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-        // Bottom three rows are, in order: the combined name/address + status line,
-        // the stats line, then the large recent-trend bar (swapped from the old
-        // bar/stats/status order so the name/status line follows straight after
-        // the history rows).
-        let status = non_blank[non_blank.len() - 3];
-        let stats = non_blank[non_blank.len() - 2];
-        let bar = non_blank[non_blank.len() - 1];
-        assert!(
-            !status.contains("avg"),
-            "third-to-last line should be the combined name/status line: {:?}",
-            status
-        );
+        let status = non_blank[non_blank.len() - 2];
+        let stats = non_blank[non_blank.len() - 1];
+        assert_eq!(status, lines[10], "status line follows the history rows");
         assert!(
             stats.contains("avg"),
-            "second-to-last line should be the stats line: {:?}",
+            "last line should be the stats line, no recent bar after it: {:?}",
             stats
-        );
-        assert!(
-            !bar.contains("avg"),
-            "last line should be the recent-trend bar: {:?}",
-            bar
         );
         assert!(
             status.contains("no loss"),
@@ -1461,7 +1260,6 @@ mod single_view_layout_tests {
             status
         );
         let lead = |s: &str| s.chars().take_while(|c| *c == ' ').count();
-        assert_eq!(lead(bar), 2, "recent bar indent: {:?}", bar);
         assert_eq!(lead(stats), 2, "stats line indent: {:?}", stats);
         assert_eq!(
             lead(status),
@@ -1469,6 +1267,21 @@ mod single_view_layout_tests {
             "combined name/status line shares the 2-col sort-arrow/indent lead: {:?}",
             status
         );
+
+        // One history row: the recent-trend bar closes the block out.
+        let out = render_single_with_args(100, 20, &["--history-rows", "1"]);
+        let non_blank: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert!(is_history_row(non_blank[0]), "{non_blank:?}");
+        let bar = non_blank[non_blank.len() - 1];
+        assert!(
+            non_blank[non_blank.len() - 2].contains("avg"),
+            "stats line before the bar: {non_blank:?}"
+        );
+        assert!(
+            !bar.contains("avg"),
+            "last line should be the recent-trend bar: {bar:?}"
+        );
+        assert_eq!(lead(bar), 2, "recent bar indent: {:?}", bar);
     }
 
     #[test]
@@ -1592,6 +1405,7 @@ mod single_view_layout_tests {
             frozen: false,
             show_headers: false,
             show_col_keys: false,
+            history_hint: false,
         };
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();

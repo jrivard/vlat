@@ -358,6 +358,8 @@ pub struct DefaultsValues {
     pub span: Option<u64>,
     /// The columns as a --columns value.
     pub cols: String,
+    /// The single view's history rows (--history-rows).
+    pub history_rows: u16,
 }
 
 /// What to do with each setting the defaults file can save: Some(true) =
@@ -372,6 +374,7 @@ pub struct SaveChoices {
     pub scale: Option<bool>,
     pub span: Option<bool>,
     pub cols: Option<bool>,
+    pub history_rows: Option<bool>,
 }
 
 /// The settings as the defaults file has them; None where it doesn't set one.
@@ -385,6 +388,7 @@ pub struct DefaultsFileValues {
     pub scale: Option<f64>,
     pub span: Option<u64>,
     pub cols: Option<String>,
+    pub history_rows: Option<String>,
 }
 
 /// The "save defaults" dialog.

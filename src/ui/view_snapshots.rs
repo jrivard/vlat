@@ -155,6 +155,7 @@ fn render(
         frozen: false,
         show_headers: true,
         show_col_keys: args.keys,
+        history_hint: false,
     };
     let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
     term.draw(|f| draw(f, &ctx)).unwrap();

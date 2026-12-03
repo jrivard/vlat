@@ -108,6 +108,8 @@ pub struct ViewCtx<'a> {
     pub frozen: bool,
     pub show_headers: bool,
     pub show_col_keys: bool,
+    /// Show the single view's Up/Down history hint (briefly, see `HISTORY_HINT_SECS`).
+    pub history_hint: bool,
 }
 
 pub fn has_drops(state: &TargetState, args: &Args) -> bool {

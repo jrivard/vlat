@@ -672,6 +672,7 @@ mod target_key_tests {
             frozen: false,
             show_headers,
             show_col_keys,
+            history_hint: false,
         };
         let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
         terminal

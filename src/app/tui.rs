@@ -18,9 +18,10 @@
 //!
 //! A viewport can't be resized in place, so every change replaces the ratatui
 //! `Terminal`.  The order matters: the old one must be dropped first (dropping
-//! it writes a show-cursor escape), then the old content erased, and only then
-//! the new one opened, because an inline viewport anchors itself at wherever
-//! the cursor is.  Between draws, the cursor is kept at the start of the inline
+//! it writes a show-cursor escape), and only then the new one opened, because
+//! an inline viewport anchors itself at wherever the cursor is.  The old
+//! content is erased by the next draw, in the same synchronized update as the
+//! new frame (see `Tui::show_inline`).  Between draws, the cursor is kept at the start of the inline
 //! view's top row (see `park_cursor`).  `terminal` is an `Option` so the old one
 //! can be dropped at the right moment; assigning over it would drop it last.
 
@@ -28,8 +29,11 @@ use std::io::{self, Stdout};
 use std::time::{Duration, Instant};
 
 use crossterm::{
-    cursor, execute,
-    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+    cursor, execute, queue,
+    terminal::{
+        self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate,
+        EnterAlternateScreen, LeaveAlternateScreen,
+    },
 };
 use ratatui::{
     backend::CrosstermBackend, CompletedFrame, Frame, Terminal, TerminalOptions, Viewport,
@@ -63,10 +67,28 @@ pub fn inline_height(n_targets: usize, col_keys: bool) -> u16 {
 }
 
 /// Height of the inline single view: its history rows above the name/status,
-/// stats and recent-trend rows.  The column-key legend never shows there, so
-/// whether it's on makes no difference.
+/// stats and recent-trend rows.  With more than one history row the
+/// recent-trend row isn't shown (the rows already show recent samples).  The
+/// column-key legend never shows there, so whether it's on makes no difference.
 pub fn single_height(history_rows: u16) -> u16 {
-    3 + history_rows
+    if history_rows > 1 {
+        2 + history_rows
+    } else {
+        3 + history_rows
+    }
+}
+
+/// `history_rows` cut down so the inline single view fits a terminal
+/// `term_h` rows tall.  A saved or command-line count can be more than a
+/// smaller terminal holds, and a viewport taller than the screen scrolls it.
+pub fn fit_history_rows(history_rows: u16, term_h: u16) -> u16 {
+    // The most rows that fit: past 1, each row adds one line (see `single_height`).
+    let max = if term_h >= single_height(2) {
+        term_h - single_height(0) + 1
+    } else {
+        term_h.saturating_sub(single_height(0)).min(1)
+    };
+    history_rows.min(max)
 }
 
 /// How long the terminal size must stay the same before an inline view is
@@ -100,6 +122,9 @@ pub struct Tui {
     size: (u16, u16),
     /// When the last resize not yet dealt with was noticed.
     resized_at: Option<Instant>,
+    /// The inline viewport was just replaced and the old view is still on
+    /// screen: the next draw erases it (see `show_inline`).
+    erase_pending: bool,
 }
 
 impl Tui {
@@ -115,6 +140,7 @@ impl Tui {
             in_alt_screen: false,
             size: term_size(),
             resized_at: None,
+            erase_pending: false,
         };
         if alt_screen {
             tui.open_alt_screen()?;
@@ -187,13 +213,35 @@ impl Tui {
     /// Draw a frame.  Any resize must have been dealt with (see
     /// `finish_resize`).  An inline view then parks the cursor at its
     /// top-left corner (see `park_cursor`).
+    ///
+    /// After `show_inline`, the old view is erased here, together with the new
+    /// frame and inside a synchronized update, so terminals that support one
+    /// show the switch as a single change, and the rest see the blank screen
+    /// for no longer than one write.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> io::Result<CompletedFrame<'_>> {
         let in_alt_screen = self.in_alt_screen;
-        let frame = self
+        let erase = std::mem::take(&mut self.erase_pending) && !in_alt_screen;
+        if erase {
+            // Queued, not flushed: the draw below writes to the same stdout
+            // and flushes the lot.  The cursor is parked at the view's top.
+            let top = self.viewport_top();
+            queue!(
+                io::stdout(),
+                BeginSynchronizedUpdate,
+                cursor::MoveTo(0, top),
+                Clear(ClearType::FromCursorDown)
+            )?;
+        }
+        let drawn = self
             .terminal
             .as_mut()
             .expect("terminal is open")
-            .draw(render)?;
+            .draw(render);
+        if erase {
+            // Even if the draw failed: a terminal left mid-update stops showing anything.
+            let _ = execute!(io::stdout(), EndSynchronizedUpdate);
+        }
+        let frame = drawn?;
         if !in_alt_screen {
             park_cursor(frame.buffer.area.y)?;
         }
@@ -224,9 +272,23 @@ impl Tui {
         self.close();
         // The cursor is at the start of the old inline view's top row: it was
         // parked there, or leaving the alternate screen restored it there.
-        let _ = execute!(io::stdout(), Clear(ClearType::FromCursorDown));
+        //
+        // The old view stays on screen until the next draw erases it (see
+        // `draw`).  Erasing it here would leave the screen blank while the new
+        // viewport opens, which asks the terminal where the cursor is and can
+        // wait tens of ms for the reply: a visible flash on every resize.
+        // Opening keeps the old content at or below the new top row (growing
+        // scrolls both up together), so that's all the draw has to erase.  A
+        // view taller than the screen would scroll the old one's top rows
+        // into the scrollback, though, so that one is erased first.
+        if height >= term_size().1 {
+            let _ = execute!(io::stdout(), Clear(ClearType::FromCursorDown));
+        }
         self.open(Viewport::Inline(height))?;
-        self.clear()
+        // A new terminal's back buffer is blank, so its first draw paints
+        // every cell that isn't, over whatever the erase leaves.
+        self.erase_pending = true;
+        Ok(())
     }
 
     /// Change the inline viewport's height, if it's showing and differs.
@@ -323,6 +385,7 @@ impl Tui {
             in_alt_screen: true,
             size: term_size(),
             resized_at: None,
+            erase_pending: false,
         }
     }
 
@@ -348,7 +411,23 @@ mod tests {
     #[test]
     fn single_height_counts_history_and_matches_the_old_default() {
         assert_eq!(single_height(0), 3);
-        assert_eq!(single_height(5), 8);
+        assert_eq!(single_height(1), 4);
+        // Past one history row, the recent-trend row goes.
+        assert_eq!(single_height(2), 4);
+        assert_eq!(single_height(5), 7);
+    }
+
+    #[test]
+    fn history_rows_are_cut_to_fit_the_terminal() {
+        assert_eq!(fit_history_rows(5, 24), 5);
+        assert_eq!(fit_history_rows(30, 24), 22, "single_height(22) == 24");
+        assert_eq!(single_height(fit_history_rows(30, 24)), 24);
+        for h in 0..30 {
+            let fit = fit_history_rows(100, h);
+            assert!(fit == 0 || single_height(fit) <= h, "h {h}");
+            assert!(single_height(fit + 1) > h, "h {h}: {fit} isn't the most");
+        }
+        assert_eq!(fit_history_rows(4, 2), 0, "tiny terminal");
     }
 
     #[test]
