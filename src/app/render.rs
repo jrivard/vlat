@@ -139,10 +139,11 @@ impl App {
             })
     }
 
-    /// Whether the single view's newest history row was just highlighted on
-    /// arrival (`HISTORY_ARRIVAL_MS`).  Fast frames draw the row as soon as it
-    /// comes in, then one more clears the highlight, rather than the 1 Hz
-    /// tick showing it late and leaving it on for up to a second.
+    /// Whether the single view's history rows need fast frames: the newest
+    /// row was just highlighted on arrival (`HISTORY_ARRIVAL_MS`), so fast
+    /// frames draw it as soon as it comes in and one more clears the
+    /// highlight (rather than the 1 Hz tick showing it late and leaving it on
+    /// for up to a second), or the scale ruler is fading out.
     fn history_arrival_showing(&self) -> bool {
         use crate::constants::{FAST_TICK_MS, HISTORY_ARRIVAL_MS};
         let window = std::time::Duration::from_millis(HISTORY_ARRIVAL_MS + FAST_TICK_MS);
@@ -151,9 +152,11 @@ impl App {
             && self.target_count == 1
             && self.fullscreen_target.is_none()
             && self.saver.is_none()
-            && self.states[0]
+            && (self.states[0]
                 .last_resolved_at()
                 .is_some_and(|t| t.elapsed() < window)
+                // The scale ruler fading out.
+                || self.states[0].ruler_fading(crate::time::Instant::now()))
     }
 
     /// The fixed chart scale as the current view sees it (None = auto).

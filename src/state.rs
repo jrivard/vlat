@@ -105,6 +105,39 @@ impl SparklineColCache {
     }
 }
 
+/// The latest change of the chart scale, kept after its animation ends so
+/// the single view's scale ruler can stay up and fade out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rescale {
+    pub at: Instant,
+    pub from: f64,
+    pub to: f64,
+}
+
+impl Rescale {
+    /// How visible the scale ruler is at `now`: 1 through the bar sweep and
+    /// `RULER_HOLD_SECS` after it, then fading to 0 over `RULER_FADE_SECS`;
+    /// None once it's gone.
+    pub fn ruler_alpha(&self, now: Instant) -> Option<f64> {
+        use crate::constants::{BAR_ANIM_SECS, RULER_HOLD_SECS};
+        hold_then_fade(self.at, BAR_ANIM_SECS + RULER_HOLD_SECS, now)
+    }
+}
+
+/// A ruler shown at `at`: 1 for `hold` seconds, then fading to 0 over
+/// `RULER_FADE_SECS`; None once it's gone.
+fn hold_then_fade(at: Instant, hold: f64, now: Instant) -> Option<f64> {
+    use crate::constants::RULER_FADE_SECS;
+    let t = now.saturating_duration_since(at).as_secs_f64();
+    if t < hold {
+        Some(1.0)
+    } else if t < hold + RULER_FADE_SECS {
+        Some(1.0 - (t - hold) / RULER_FADE_SECS)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TargetState {
     pub label: String,
@@ -166,6 +199,12 @@ pub struct TargetState {
     pub bar_anim_up: bool,   // range bar: true = sweep L→R, false = sweep R→L
     pub bar_anim_start: Option<Instant>, // wall-clock start of range-bar sweep animation
     pub graph_anim_start: Option<Instant>, // wall-clock start of graph rescale animation (the scale lock)
+    /// The latest scale change, for the single view's scale ruler. Unlike the
+    /// animation fields, it outlives the animation.
+    pub rescaled: Option<Rescale>,
+    /// When the scale ruler was last asked for without a scale change (Up/Down,
+    /// a terminal resize); see `ruler_alpha`.
+    pub ruler_requested_at: Option<Instant>,
     pub waiting: bool,
     pub last_was_drop: bool,
     pub graph_interval_max: f64, // peak RTT hit since last flush_to_graph; 0 = no hit yet
@@ -469,6 +508,8 @@ impl TargetState {
             bar_anim_up: true,
             bar_anim_start: None,
             graph_anim_start: None,
+            rescaled: None,
+            ruler_requested_at: None,
             waiting: true,
             last_was_drop: false,
             graph_interval_max: 0.0,
@@ -564,6 +605,26 @@ impl TargetState {
             .binary_search_by_key(&idx, |&(i, _)| i)
             .ok()
             .map(|k| self.history_pauses[k].1)
+    }
+
+    /// How visible the single view's scale ruler is at `now`, 0-1, or None
+    /// when it isn't showing: after a scale change (see `Rescale::ruler_alpha`)
+    /// or a request (`ruler_requested_at`, held `RULER_SHOW_SECS`), whichever
+    /// shows it more.
+    pub fn ruler_alpha(&self, now: Instant) -> Option<f64> {
+        let rescale = self.rescaled.and_then(|r| r.ruler_alpha(now));
+        let request = self
+            .ruler_requested_at
+            .and_then(|t| hold_then_fade(t, crate::constants::RULER_SHOW_SECS, now));
+        match (rescale, request) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Whether the scale ruler is fading out at `now` (it needs fast frames then).
+    pub fn ruler_fading(&self, now: Instant) -> bool {
+        self.ruler_alpha(now).is_some_and(|a| a < 1.0)
     }
 
     /// When the newest resolved sample came in: the later of the last reply
@@ -1873,6 +1934,55 @@ mod tests {
     }
 
     // --- record_sent / record_result state transitions ---
+
+    #[test]
+    fn the_scale_ruler_holds_then_fades_then_goes() {
+        use crate::constants::{BAR_ANIM_SECS, RULER_FADE_SECS, RULER_HOLD_SECS};
+        let at = Instant::now();
+        let r = Rescale {
+            at,
+            from: 50.0,
+            to: 100.0,
+        };
+        let after = |secs: f64| at + Duration::from_secs_f64(secs);
+        let held = BAR_ANIM_SECS + RULER_HOLD_SECS;
+        assert_eq!(r.ruler_alpha(at), Some(1.0));
+        assert_eq!(r.ruler_alpha(after(held - 0.1)), Some(1.0));
+        assert_eq!(
+            r.ruler_alpha(after(held + 0.1)).map(|a| a < 1.0),
+            Some(true)
+        );
+        let mid = r.ruler_alpha(after(held + RULER_FADE_SECS / 2.0)).unwrap();
+        assert!((mid - 0.5).abs() < 1e-6, "{mid}");
+        assert_eq!(r.ruler_alpha(after(held + RULER_FADE_SECS)), None);
+    }
+
+    #[test]
+    fn a_ruler_request_shows_it_without_a_scale_change() {
+        use crate::constants::{RULER_FADE_SECS, RULER_SHOW_SECS};
+        let mut s = TargetState::new("127.0.0.1".to_string());
+        let at = Instant::now();
+        let after = |secs: f64| at + Duration::from_secs_f64(secs);
+        assert_eq!(s.ruler_alpha(at), None);
+        s.ruler_requested_at = Some(at);
+        assert_eq!(s.ruler_alpha(after(RULER_SHOW_SECS - 0.1)), Some(1.0));
+        assert!(!s.ruler_fading(after(RULER_SHOW_SECS - 0.1)));
+        assert!(s.ruler_fading(after(RULER_SHOW_SECS + 0.1)));
+        assert_eq!(
+            s.ruler_alpha(after(RULER_SHOW_SECS + RULER_FADE_SECS)),
+            None
+        );
+        // A scale change still showing wins over a request that has gone.
+        s.rescaled = Some(Rescale {
+            at: after(RULER_SHOW_SECS),
+            from: 50.0,
+            to: 100.0,
+        });
+        assert_eq!(
+            s.ruler_alpha(after(RULER_SHOW_SECS + RULER_FADE_SECS)),
+            Some(1.0)
+        );
+    }
 
     #[test]
     fn record_sent_adds_pending_to_history() {

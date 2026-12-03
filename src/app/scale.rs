@@ -192,6 +192,11 @@ pub fn start_anim(states: &mut [TargetState], from: f64, to: f64, now: Instant) 
             s.bar_anim_up = to > bar_from;
             s.scale_anim = Some(8);
             s.bar_anim_start = Some(now);
+            s.rescaled = Some(crate::state::Rescale {
+                at: now,
+                from: bar_from,
+                to,
+            });
         }
     }
 }

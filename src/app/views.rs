@@ -130,6 +130,15 @@ impl App {
         self.tui.show_inline(single_height(self.args.history_rows))
     }
 
+    /// Show the single view's scale ruler for a few seconds, as after a scale
+    /// change: on Up/Down and when a terminal resize settles.
+    pub(super) fn request_scale_ruler(&mut self) {
+        let now = crate::time::Instant::now();
+        for s in &mut self.states {
+            s.ruler_requested_at = Some(now);
+        }
+    }
+
     /// Show the single view's Up/Down history hint for a few seconds.
     fn show_history_hint(&mut self) {
         self.history_hint_until = Some(

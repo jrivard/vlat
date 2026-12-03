@@ -437,6 +437,7 @@ async fn main_loop(app: &mut App, events: &mut EventSources) -> io::Result<()> {
             _ = events.timers.resize.tick(), if app.tui.resize_pending() => {
                 if app.tui.resize_settled() {
                     app.tui.finish_resize()?;
+                    app.request_scale_ruler();
                     Flow::Redraw
                 } else {
                     Flow::Idle

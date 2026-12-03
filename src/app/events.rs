@@ -261,7 +261,13 @@ impl App {
 
         let (state, target) = (&mut self.states[slot], &self.targets[slot]);
         state.warn_rtt = self.args.warn_rtt; // for the `slow` status grade
+        let first_reply = state.last_up.is_none();
         state.record_result(seq, outcome, self.args.window, dup);
+        if first_reply && state.last_up.is_some() {
+            // The single view's history rows appear with the first reply:
+            // show the scale ruler with them, as Up/Down does.
+            state.ruler_requested_at = Some(crate::time::Instant::now());
+        }
         if outcome.is_err() && self.args.alert {
             print!("\x07");
         }
@@ -646,6 +652,23 @@ mod tests {
         let s = &app.stats;
         assert_eq!((s.probes_sent, s.packets_received), (1, 1));
         assert_eq!((s.bytes_sent, s.bytes_received), (20, 40));
+    }
+
+    #[tokio::test]
+    async fn the_first_reply_shows_the_scale_ruler_and_later_ones_dont() {
+        let mut app = probing_app(&[], 1);
+        // for_test's targets have already replied: start this one fresh.
+        app.states[0] = TargetState::new("t".to_string());
+        let mut probe = |seq, outcome| {
+            let _ = app.on_probe_started(Some(started(0, seq)));
+            let _ = app.on_probe_result(Some(result(0, seq, outcome)));
+            app.states[0].ruler_requested_at
+        };
+        // A drop first: no reply yet, so no ruler.
+        assert_eq!(probe(0, Err(())), None);
+        let first = probe(1, Ok(5.0));
+        assert!(first.is_some(), "the first reply asks for the ruler");
+        assert_eq!(probe(2, Ok(6.0)), first, "only the first");
     }
 
     #[tokio::test]

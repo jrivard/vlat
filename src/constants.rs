@@ -173,4 +173,11 @@ pub const HISTORY_ARRIVAL_MS: u64 = 300;
 /// the history rows mark it.
 pub const PAUSE_MIN_INTERVALS: f64 = 3.0;
 pub const PAUSE_MIN_SECS: f64 = 2.0;
+/// After a scale change's bar sweep (`BAR_ANIM_SECS`), the single view's
+/// scale ruler stays up this long, then fades out over `RULER_FADE_SECS`.
+pub const RULER_HOLD_SECS: f64 = 3.0;
+/// How long the scale ruler stays up, before fading, when shown without a
+/// scale change: after Up/Down or a terminal resize.
+pub const RULER_SHOW_SECS: f64 = 4.0;
+pub const RULER_FADE_SECS: f64 = 3.0;
 pub const THEME_LABEL_SECS: u64 = 3;

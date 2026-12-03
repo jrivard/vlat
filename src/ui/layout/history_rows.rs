@@ -27,12 +27,17 @@
 //! - A pause in sending (the machine slept, vlat was stopped) gets a
 //!   separator row saying how long it was, since rows count probes, not time.
 //! - While the scale changes, the bars slide to it, and with more than 3 rows
-//!   showing, the top row becomes a ruler whose ticks slide with it.
+//!   showing (or while the block's top row is still blank), the top row
+//!   becomes a ruler whose ticks slide with it. The
+//!   ruler marks and labels the average, stays up a few seconds after the
+//!   change and then fades out (`RULER_HOLD_SECS`, `RULER_FADE_SECS`). Up/Down
+//!   and a terminal resize show it too, for `RULER_SHOW_SECS`.
 
 use super::truncate_line;
 use crate::cli::Args;
 use crate::constants::{BAR_ANIM_SECS, HISTORY_ARRIVAL_MS};
 use crate::state::TargetState;
+use crate::time::Instant;
 use crate::types::Sample;
 use ratatui::{
     layout::Rect,
@@ -54,7 +59,10 @@ fn dim_color(color: Color, factor: f64) -> Color {
 
 /// Width of the gap between a row's label and its bar.
 const GAP: usize = 1;
-/// The ruler replaces the top row only with more sample rows than this.
+/// Brightness of the bars' average marker, of the theme's `graph_avg`.
+const AVG_MARK_BRIGHTNESS: f64 = 0.55;
+/// The ruler takes the block's top row: always while that row is still
+/// blank, and over a sample only with more sample rows than this.
 const RULER_MIN_ROWS: usize = 3;
 /// Brightness boost of the newest row just after it arrives.
 const ARRIVAL_BOOST: f64 = 1.35;
@@ -117,7 +125,26 @@ pub(super) fn render_single_target_history(
     };
     let label = HistoryLabelFmt::for_samples(samples());
     let scale = HistoryScale::of(state, shared_scale);
-    let ruler = scale.animating && samples().count() > RULER_MIN_ROWS;
+    let now = Instant::now();
+    let ruler = state
+        .ruler_alpha(now)
+        .filter(|_| ruler_fits(rows.len(), samples().count(), n_hist))
+        .map(|alpha| {
+            // A scale change still showing names where it went; a ruler shown
+            // without one (Up/Down, a resize) just the scale.
+            let (from, to) = state
+                .rescaled
+                .filter(|r| r.ruler_alpha(now).is_some())
+                .map_or((scale.now, scale.now), |r| (r.from, r.to));
+            RulerSpec {
+                now: scale.now,
+                from,
+                to,
+                avg: history_avg(state, args),
+                alpha,
+                avg_color: args.theme.c(args.theme.graph_avg),
+            }
+        });
     let arrived = state
         .last_resolved_at()
         .is_some_and(|t| t.elapsed() < Duration::from_millis(HISTORY_ARRIVAL_MS));
@@ -133,7 +160,7 @@ pub(super) fn render_single_target_history(
     let top = n_hist - rows.len();
     for (i, row) in rows.iter().enumerate() {
         let pos = top + i;
-        if ruler && pos == 0 {
+        if ruler.is_some() && pos == 0 {
             continue; // the ruler takes the top row
         }
         let chunk = chunks[pos];
@@ -153,18 +180,25 @@ pub(super) fn render_single_target_history(
         let line = truncate_line(Line::from(spans), content_w);
         f.render_widget(Paragraph::new(line), chunk);
     }
-    if ruler {
+    if let Some(spec) = ruler {
         let chunk = chunks[0];
         let content_w = chunk.width as usize;
         if content_w > label.width + GAP {
             let bar_w = (content_w - label.width - GAP).min(max_bar_w);
-            let spans = ruler_spans(&scale, label.width, bar_w, args.ascii);
+            let spans = ruler_spans(&spec, label.width, bar_w, args.ascii);
             f.render_widget(
                 Paragraph::new(truncate_line(Line::from(spans), content_w)),
                 chunk,
             );
         }
     }
+}
+
+/// Whether the scale ruler can take the block's top row: when nothing is
+/// there yet (`rows` filled of `n_hist`), or when covering the oldest row
+/// still leaves more than `RULER_MIN_ROWS` samples showing.
+fn ruler_fits(rows: usize, samples: usize, n_hist: usize) -> bool {
+    n_hist > 0 && (rows < n_hist || samples > RULER_MIN_ROWS)
 }
 
 /// The average the bars mark: the stats window's, or the lifetime one when
@@ -199,21 +233,13 @@ fn history_warn_from(state: &TargetState, args: &Args) -> Option<f64> {
 struct HistoryScale {
     /// The scale this frame: the target, or partway to it.
     now: f64,
-    from: f64,
-    to: f64,
-    animating: bool,
 }
 
 impl HistoryScale {
     fn of(state: &TargetState, shared_scale: f64) -> Self {
         let animating = state.scale_anim.is_some() && state.bar_anim_old > 0.0;
         if !animating {
-            return HistoryScale {
-                now: shared_scale,
-                from: shared_scale,
-                to: shared_scale,
-                animating,
-            };
+            return HistoryScale { now: shared_scale };
         }
         let elapsed = state
             .bar_anim_start
@@ -224,9 +250,6 @@ impl HistoryScale {
         let from = state.bar_anim_old;
         HistoryScale {
             now: from + (shared_scale - from) * eased,
-            from,
-            to: shared_scale,
-            animating,
         }
     }
 }
@@ -336,7 +359,9 @@ fn sample_row_spans(
                 bar: fmt.style(color, 0.8),
                 good: fmt.style(theme.rtt_good, 0.8),
                 warn: fmt.style(theme.rtt_warn, 0.8),
-                avg: fmt.style(Color::White, 1.0),
+                // The theme's average color (as in the graph view), dimmed so
+                // the marker sits behind the bars.
+                avg: fmt.style(theme.c(theme.graph_avg), AVG_MARK_BRIGHTNESS),
                 over: fmt.style(theme.rtt_warn, 1.2).add_modifier(Modifier::BOLD),
             };
             push_cells(&mut spans, &bar_cells(&bar, &colors, ascii));
@@ -394,7 +419,8 @@ struct BarColors {
 }
 
 /// A bar's cells, `spec.w` of them: a small square per cell (`▪`, or `-` in
-/// ASCII), green then orange past `warn_from`, the average marked (`┊` / `|`) and an
+/// ASCII), green then orange past `warn_from`, the average marked with a dim
+/// dotted line in the theme's average color (`┊` / `|`) and an
 /// overflow mark (`▸` / `>`) at the end when the sample is past the scale.
 /// Blank cells have no style.
 fn bar_cells(spec: &BarSpec, c: &BarColors, ascii: bool) -> Vec<(&'static str, Option<Style>)> {
@@ -431,14 +457,15 @@ fn bar_cells(spec: &BarSpec, c: &BarColors, ascii: bool) -> Vec<(&'static str, O
 }
 
 /// Appends `cells`, merging runs of the same style into one span each.
-fn push_cells(spans: &mut Vec<Span<'static>>, cells: &[(&'static str, Option<Style>)]) {
+fn push_cells<S: AsRef<str>>(spans: &mut Vec<Span<'static>>, cells: &[(S, Option<Style>)]) {
     let mut run = String::new();
     let mut run_style: Option<Option<Style>> = None;
-    for &(ch, style) in cells {
+    for (ch, style) in cells {
+        let style = *style;
         if run_style.is_some_and(|s| s != style) {
             spans.push(styled_run(std::mem::take(&mut run), run_style.flatten()));
         }
-        run.push_str(ch);
+        run.push_str(ch.as_ref());
         run_style = Some(style);
     }
     if let Some(style) = run_style {
@@ -465,48 +492,61 @@ fn ruler_step(max: f64) -> f64 {
         .unwrap_or(10.0 * pow)
 }
 
-/// The scale ruler shown on the top row while the scale changes: "scale",
+/// What the scale ruler shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RulerSpec {
+    /// The scale this frame, mid-change or settled.
+    now: f64,
+    from: f64,
+    to: f64,
+    /// The average to mark; 0 for none.
+    avg: f64,
+    /// How visible the ruler is, 0-1 (it fades out after the change).
+    alpha: f64,
+    /// The average mark's and label's color: the theme's `graph_avg`.
+    avg_color: Color,
+}
+
+/// The scale ruler shown on the top row after the scale changes: "scale",
 /// then a dotted line `bar_w` wide with a tick every few ms at the scale this
-/// frame, so the ticks slide as it changes, ending with where it's going
-/// ("▲ 120"). The tick spacing is fixed for the whole change (from the larger
-/// of its two ends), so the ticks move rather than jump.
-fn ruler_spans(
-    scale: &HistoryScale,
-    label_w: usize,
-    bar_w: usize,
-    ascii: bool,
-) -> Vec<Span<'static>> {
-    let base = Style::default().fg(dim_color(Color::White, 0.4));
-    let tick = Style::default().fg(dim_color(Color::White, 0.7));
-    let text = Style::default().fg(dim_color(Color::White, 0.85));
-    let (line_ch, tick_ch) = if ascii {
-        ("-", "+")
+/// frame, so the ticks slide as it changes, the average marked (`▾`) and
+/// labelled where there's room, ending with where the scale went ("▲ 120"),
+/// or just the scale ("120") when it's shown without a change.
+/// The tick spacing is fixed for the whole change (from the larger of its two
+/// ends), so the ticks move rather than jump. Everything is drawn at
+/// `spec.alpha` brightness.
+fn ruler_spans(spec: &RulerSpec, label_w: usize, bar_w: usize, ascii: bool) -> Vec<Span<'static>> {
+    let shade = |factor: f64| Style::default().fg(dim_color(Color::White, factor * spec.alpha));
+    let (base, tick, text) = (shade(0.4), shade(0.7), shade(0.85));
+    let avg_style = Style::default()
+        .fg(dim_color(spec.avg_color, spec.alpha))
+        .add_modifier(Modifier::BOLD);
+    let (line_ch, tick_ch, avg_ch) = if ascii {
+        ("-", "+", "|")
     } else {
-        ("\u{2508}", "\u{250a}")
+        ("\u{2508}", "\u{250a}", "\u{25be}")
     };
-    let mut cells: Vec<(&'static str, Option<Style>)> = vec![(line_ch, Some(base)); bar_w];
-    if scale.now > 0.0 && bar_w > 0 {
-        let step = ruler_step(scale.from.max(scale.to));
+    let mut cells: Vec<(String, Option<Style>)> = vec![(line_ch.to_string(), Some(base)); bar_w];
+    if spec.now > 0.0 && bar_w > 0 {
+        let step = ruler_step(spec.from.max(spec.to));
         let mut v = step;
-        while v < scale.now {
-            let at = ((v / scale.now) * bar_w as f64).round() as usize;
+        while v < spec.now {
+            let at = ((v / spec.now) * bar_w as f64).round() as usize;
             if at < bar_w {
-                cells[at] = (tick_ch, Some(tick));
+                cells[at] = (tick_ch.to_string(), Some(tick));
             }
             v += step;
         }
     }
-    let mut spans = vec![
-        Span::styled(format!("{:>label_w$}", "scale"), text),
-        Span::raw(" ".repeat(GAP)),
-    ];
-    let arrow = match (ascii, scale.to > scale.from) {
-        (true, true) => "^",
-        (true, false) => "v",
-        (false, true) => "\u{25b2}",
-        (false, false) => "\u{25bc}",
+
+    let arrow = match (ascii, spec.to.partial_cmp(&spec.from)) {
+        (_, Some(std::cmp::Ordering::Equal) | None) => "",
+        (true, Some(std::cmp::Ordering::Greater)) => "^ ",
+        (true, _) => "v ",
+        (false, Some(std::cmp::Ordering::Greater)) => "\u{25b2} ",
+        (false, _) => "\u{25bc} ",
     };
-    let target = format!(" {} {}", arrow, crate::ui::fmt_rtt_nodec(scale.to));
+    let target = format!(" {}{}", arrow, crate::ui::fmt_rtt_nodec(spec.to));
     let target_w = target.chars().count();
     // The target only where there's room to spare for the ruler itself.
     let keep = if bar_w >= target_w + 8 {
@@ -514,6 +554,34 @@ fn ruler_spans(
     } else {
         bar_w
     };
+
+    // The average: a mark at its place on the scale, then its label to the
+    // right of it, or the left if it doesn't fit there, or none at all.
+    if spec.avg > 0.0 && spec.now > 0.0 && spec.avg < spec.now {
+        let at = ((spec.avg / spec.now) * bar_w as f64).round() as usize;
+        if at < keep {
+            cells[at] = (avg_ch.to_string(), Some(avg_style));
+            let label = format!("avg {}", crate::ui::fmt_rtt(spec.avg));
+            let w = label.chars().count();
+            let start = if at + 2 + w < keep {
+                Some(at + 2)
+            } else if at >= w + 2 {
+                Some(at - 1 - w)
+            } else {
+                None
+            };
+            if let Some(start) = start {
+                for (i, ch) in label.chars().enumerate() {
+                    cells[start + i] = (ch.to_string(), Some(avg_style));
+                }
+            }
+        }
+    }
+
+    let mut spans = vec![
+        Span::styled(format!("{:>label_w$}", "scale"), text),
+        Span::raw(" ".repeat(GAP)),
+    ];
     push_cells(&mut spans, &cells[..keep]);
     if keep < bar_w {
         spans.push(Span::styled(target, text));
@@ -643,12 +711,7 @@ mod tests {
                 decimals: 1,
                 width: 5,
             },
-            scale: HistoryScale {
-                now: 50.0,
-                from: 50.0,
-                to: 50.0,
-                animating: false,
-            },
+            scale: HistoryScale { now: 50.0 },
             avg: 0.0,
             warn_from: None,
             args: &args,
@@ -664,6 +727,20 @@ mod tests {
     }
 
     #[test]
+    fn the_ruler_uses_a_blank_top_row_or_covers_one_of_many() {
+        // Early on, with the top row still blank, it shows however few samples.
+        assert!(ruler_fits(1, 1, 10));
+        assert!(ruler_fits(0, 0, 10));
+        assert!(ruler_fits(1, 1, 2));
+        // A full block: only over the oldest of more than RULER_MIN_ROWS.
+        assert!(!ruler_fits(3, 3, 3));
+        assert!(ruler_fits(10, 10, 10));
+        // A pause row counts as filling a row, not as a sample.
+        assert!(!ruler_fits(4, 3, 4));
+        assert!(!ruler_fits(0, 0, 0));
+    }
+
+    #[test]
     fn ruler_steps_are_round_numbers() {
         assert_eq!(ruler_step(50.0), 10.0);
         assert_eq!(ruler_step(120.0), 20.0);
@@ -671,23 +748,26 @@ mod tests {
         assert_eq!(ruler_step(6.0), 1.0);
     }
 
+    fn ruler(now: f64, avg: f64, alpha: f64, bar_w: usize) -> Vec<Span<'static>> {
+        let spec = RulerSpec {
+            now,
+            from: 50.0,
+            to: 100.0,
+            avg,
+            alpha,
+            avg_color: Color::Cyan,
+        };
+        ruler_spans(&spec, 5, bar_w, true)
+    }
+
     #[test]
     fn ruler_ticks_slide_with_the_scale_and_name_the_target() {
-        let at = |now| {
-            let scale = HistoryScale {
-                now,
-                from: 50.0,
-                to: 100.0,
-                animating: true,
-            };
-            text(&ruler_spans(&scale, 5, 40, true))
-        };
-        let early = at(50.0);
-        let late = at(100.0);
+        let early = text(&ruler(50.0, 0.0, 1.0, 40));
+        let late = text(&ruler(100.0, 0.0, 1.0, 40));
         assert!(early.starts_with("scale "), "{early:?}");
         assert!(early.ends_with(" ^ 100"), "{early:?}");
-        // Step 20 on a 50ms ruler: ticks at 20 and 40 (cells 16 and 32 of 40,
-        // minus the 6-cell target text); on 100ms they've moved left to 8, 16, ...
+        // Step 20: on a 50ms ruler, ticks at 20 and 40; on 100ms they've moved
+        // left and there are more of them.
         let ticks = |s: &str| {
             s.char_indices()
                 .filter(|&(_, c)| c == '+')
@@ -696,6 +776,48 @@ mod tests {
         };
         assert_ne!(ticks(&early), ticks(&late));
         assert!(ticks(&late).len() > ticks(&early).len());
+    }
+
+    #[test]
+    fn ruler_marks_and_labels_the_average_where_it_fits() {
+        // avg 25 of 100 over 40 cells: the mark at cell 10, label after it.
+        let row = text(&ruler(100.0, 25.0, 1.0, 40));
+        let bar = &row[6..];
+        assert_eq!(bar.find('|'), Some(10), "{row:?}");
+        assert_eq!(bar.find("avg 25.0"), Some(12), "{row:?}");
+        // Near the target text: the label goes left of the mark.
+        let row = text(&ruler(100.0, 80.0, 1.0, 40));
+        let bar = &row[6..];
+        let mark = bar.find('|').unwrap();
+        assert!(bar.find("avg 80.0").unwrap() < mark, "{row:?}");
+        // No room either side: the mark alone.
+        let row = text(&ruler(100.0, 25.0, 1.0, 14));
+        assert!(row.contains('|') && !row.contains("avg"), "{row:?}");
+        // Off the scale: neither.
+        let row = text(&ruler(50.0, 75.0, 1.0, 40));
+        assert!(!row.contains("avg"), "{row:?}");
+    }
+
+    #[test]
+    fn a_ruler_without_a_scale_change_has_no_arrow() {
+        let spec = RulerSpec {
+            now: 100.0,
+            from: 100.0,
+            to: 100.0,
+            avg: 0.0,
+            alpha: 1.0,
+            avg_color: Color::Cyan,
+        };
+        let row = text(&ruler_spans(&spec, 5, 40, true));
+        assert!(row.ends_with("- 100") || row.ends_with("+ 100"), "{row:?}");
+        assert!(!row.contains('^') && !row.contains(" v "), "{row:?}");
+    }
+
+    #[test]
+    fn ruler_fades_with_alpha() {
+        let fg = |alpha| ruler(100.0, 25.0, alpha, 40)[0].style.fg;
+        assert_ne!(fg(1.0), fg(0.3));
+        assert_eq!(fg(0.0), Some(Color::Rgb(0, 0, 0)));
     }
 
     #[test]
@@ -725,12 +847,7 @@ mod tests {
                 decimals: 1,
                 width: 5,
             },
-            scale: HistoryScale {
-                now: 50.0,
-                from: 50.0,
-                to: 50.0,
-                animating: false,
-            },
+            scale: HistoryScale { now: 50.0 },
             avg: 0.0,
             warn_from: None,
             args: &args,

@@ -311,6 +311,7 @@ impl App {
         } else {
             self.args.history_rows.saturating_sub(1)
         };
+        self.request_scale_ruler();
         if self.args.single {
             self.tui
                 .resize_inline(single_height(self.args.history_rows))?;
