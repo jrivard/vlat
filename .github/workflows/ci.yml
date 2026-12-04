@@ -49,3 +49,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --all-targets
+
+  # GitHub has no FreeBSD runners: build and test inside a FreeBSD VM on a
+  # Linux runner, so FreeBSD breakage shows up here rather than at release time.
+  freebsd:
+    name: test (freebsd)
+    needs: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          usesh: true
+          copyback: false
+          prepare: |
+            pkg install -y curl git
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy
+          run: |
+            . "$HOME/.cargo/env"
+            git config --global --add safe.directory "$PWD"
+            cargo build --locked --workspace
+            cargo test --locked --workspace
+            cargo clippy --locked --workspace --all-targets -- -D warnings

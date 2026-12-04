@@ -32,12 +32,25 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
+          # Fully static binary: runs on Alpine and any other Linux, glibc or not.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          # Native ARM runners (Raspberry Pi 4/5, Graviton, ARM servers).
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
           - target: x86_64-apple-darwin
             os: macos-latest
           - target: aarch64-apple-darwin
             os: macos-latest
           - target: x86_64-pc-windows-msvc
             os: windows-latest
+          # GitHub has no FreeBSD runners: build natively inside a FreeBSD VM
+          # on a Linux runner. Built on 14.x so the binary also runs on 15.x.
+          - target: x86_64-unknown-freebsd
+            os: ubuntu-latest
+            freebsd: "14.3"
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,14 +67,44 @@ jobs:
           fi
 
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !matrix.freebsd }}
         with:
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !matrix.freebsd }}
         with:
           key: ${{ matrix.target }}
 
+      # ring compiles C code, which needs a musl-targeting C compiler. musl-tools
+      # provides `musl-gcc` for the runner's own architecture; cc-rs only falls
+      # back to that name for x86_64, so name it explicitly (CC_<target>).
+      - name: Install musl-tools
+        if: ${{ endsWith(matrix.target, '-musl') }}
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          target="${{ matrix.target }}"
+          echo "CC_${target//-/_}=musl-gcc" >> "$GITHUB_ENV"
+
       - run: cargo build --release --locked --target ${{ matrix.target }}
+        if: ${{ !matrix.freebsd }}
+
+      # Same build inside the VM; the workspace (with target/) is copied back
+      # to the runner afterwards, so the packaging step below is shared.
+      - name: Build (FreeBSD VM)
+        if: ${{ matrix.freebsd }}
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: ${{ matrix.freebsd }}
+          usesh: true
+          prepare: |
+            pkg install -y curl git
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          run: |
+            . "$HOME/.cargo/env"
+            git config --global --add safe.directory "$PWD"
+            cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package (unix)
         if: runner.os != 'Windows'
