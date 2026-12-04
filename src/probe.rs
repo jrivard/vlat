@@ -1000,6 +1000,17 @@ pub async fn http_probe(
     Ok((t0.elapsed().as_secs_f64() * 1000.0, bytes_tx, n as u64))
 }
 
+/// The *ring* rustls crypto provider used by every TLS/QUIC probe.
+///
+/// rustls 0.23.48 deprecated `ring::default_provider` because *ring* has no
+/// post-quantum key exchange. vlat only measures handshake latency, so that
+/// doesn't matter here, and switching to aws-lc-rs would add a C toolchain
+/// (cmake/NASM) to Windows builds. Keep the deprecation allowance in this one place.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// Build a TlsConnector from a TlsConfig (shared by https and tls probes).
 fn build_tls_connector(config: &TlsConfig) -> Result<tokio_rustls::TlsConnector, ()> {
     let versions: &[&rustls::SupportedProtocolVersion] = match config.version {
@@ -1008,14 +1019,12 @@ fn build_tls_connector(config: &TlsConfig) -> Result<tokio_rustls::TlsConnector,
         TlsVersion::V13 => &[&rustls::version::TLS13],
     };
     let tls_cfg = match &config.verify {
-        TlsVerify::Skip => rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(versions)
-        .map_err(|_| ())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(SkipVerifier))
-        .with_no_client_auth(),
+        TlsVerify::Skip => rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_protocol_versions(versions)
+            .map_err(|_| ())?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(SkipVerifier))
+            .with_no_client_auth(),
         TlsVerify::System => {
             let mut root_store = rustls::RootCertStore::empty();
             let loaded = rustls_native_certs::load_native_certs();
@@ -1027,13 +1036,11 @@ fn build_tls_connector(config: &TlsConfig) -> Result<tokio_rustls::TlsConnector,
                     "tls: system certificate store is empty, TLS verification will likely fail",
                 );
             }
-            rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_protocol_versions(versions)
-            .map_err(|_| ())?
-            .with_root_certificates(root_store)
-            .with_no_client_auth()
+            rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+                .with_protocol_versions(versions)
+                .map_err(|_| ())?
+                .with_root_certificates(root_store)
+                .with_no_client_auth()
         }
         TlsVerify::Cert(path) => {
             let pem = std::fs::read(path).map_err(|e| {
@@ -1053,13 +1060,11 @@ fn build_tls_connector(config: &TlsConfig) -> Result<tokio_rustls::TlsConnector,
             for cert in certs {
                 let _ = root_store.add(cert);
             }
-            rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_protocol_versions(versions)
-            .map_err(|_| ())?
-            .with_root_certificates(root_store)
-            .with_no_client_auth()
+            rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+                .with_protocol_versions(versions)
+                .map_err(|_| ())?
+                .with_root_certificates(root_store)
+                .with_no_client_auth()
         }
     };
     Ok(tokio_rustls::TlsConnector::from(Arc::new(tls_cfg)))
@@ -1545,14 +1550,12 @@ pub async fn quic_probe(
     hostname: Option<Arc<String>>,
     timeout: Duration,
 ) -> Result<f64, ()> {
-    let mut tls_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .map_err(|_| ())?
-    .dangerous()
-    .with_custom_certificate_verifier(Arc::new(SkipVerifier))
-    .with_no_client_auth();
+    let mut tls_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| ())?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(SkipVerifier))
+        .with_no_client_auth();
 
     // QUIC servers require ALPN; advertise h3 (HTTP/3) which all QUIC stacks accept.
     tls_cfg.alpn_protocols = vec![b"h3".to_vec()];
