@@ -20,25 +20,55 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
+  # One entry per release target (release.yml), each built and tested on a
+  # runner that can execute it natively. FreeBSD is the separate job below.
   test:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.target }})
     needs: fmt
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          # Intel runner, so the x86_64 macOS tests run natively; the release
+          # cross-builds this target on Apple Silicon.
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    env:
+      T: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
+          targets: ${{ matrix.target }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --workspace --verbose
-      - run: cargo test --workspace --verbose
-      - run: cargo clippy --workspace --all-targets --verbose -- -D warnings
+        with:
+          key: ${{ matrix.target }}
+      # Same musl C toolchain setup as release.yml (ring compiles C code).
+      - name: Install musl-tools
+        if: ${{ endsWith(matrix.target, '-musl') }}
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          echo "CC_${T//-/_}=musl-gcc" >> "$GITHUB_ENV"
+      - run: cargo build --workspace --verbose --target ${{ matrix.target }}
+      - run: cargo test --workspace --verbose --target ${{ matrix.target }}
+      - run: cargo clippy --workspace --all-targets --verbose --target ${{ matrix.target }} -- -D warnings
       # The shared lib (ui/state/cli) must build without the native stack.
-      - run: cargo clippy --lib --no-default-features --verbose -- -D warnings
+      - run: cargo clippy --lib --no-default-features --verbose --target ${{ matrix.target }} -- -D warnings
 
   msrv:
     name: msrv (rust-version in Cargo.toml)
@@ -49,3 +79,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --all-targets
+
+  # GitHub has no FreeBSD runners: build and test inside a FreeBSD VM on a
+  # Linux runner, so FreeBSD breakage shows up here rather than at release time.
+  freebsd:
+    name: test (freebsd)
+    needs: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          usesh: true
+          copyback: false
+          prepare: |
+            pkg install -y curl git
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy
+          run: |
+            . "$HOME/.cargo/env"
+            git config --global --add safe.directory "$PWD"
+            cargo build --locked --workspace
+            cargo test --locked --workspace
+            cargo clippy --locked --workspace --all-targets -- -D warnings
