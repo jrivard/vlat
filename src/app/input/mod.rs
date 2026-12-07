@@ -96,6 +96,8 @@ enum Action {
         resize: bool,
     },
     ToggleHeaders,
+    /// Flip ASCII mode, with a toast.
+    ToggleAscii,
     ToggleFreezeWithToast {
         make_room: bool,
     },
@@ -156,6 +158,7 @@ impl App {
                 | DialogMode::ThemeNotice { .. }
                 | DialogMode::AxisNotice { .. }
                 | DialogMode::ViewNotice { .. }
+                | DialogMode::AsciiNotice { .. }
         ) {
             self.dialog = DialogMode::None;
         }
@@ -174,6 +177,12 @@ impl App {
     /// except that the axis and metric pickers apply selections directly.
     fn key_action(&mut self, code: KeyCode, mods: KeyModifiers) -> Action {
         match &mut self.dialog {
+            // Undocumented.
+            DialogMode::None
+                if mods.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('a') =>
+            {
+                Action::ToggleAscii
+            }
             DialogMode::None => self.normal_key(code),
             DialogMode::Warning { .. } | DialogMode::About { .. } => Action::Close,
             DialogMode::Help {
@@ -230,7 +239,8 @@ impl App {
             | DialogMode::SortNotice { .. }
             | DialogMode::ThemeNotice { .. }
             | DialogMode::AxisNotice { .. }
-            | DialogMode::ViewNotice { .. } => Action::None,
+            | DialogMode::ViewNotice { .. }
+            | DialogMode::AsciiNotice { .. } => Action::None,
         }
     }
 }
@@ -326,6 +336,32 @@ mod tests {
             assert_eq!(flow(&mut app, code), Flow::Quit);
             assert!(!app.keep_display);
         }
+    }
+
+    #[test]
+    fn ctrl_a_toggles_ascii_with_a_toast() {
+        let mut app = App::for_test(&[], 1);
+        let was = app.args.ascii;
+        let flow = app.on_key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert_eq!(flow.unwrap(), Flow::Redraw);
+        assert_eq!(app.args.ascii, !was);
+        assert!(
+            matches!(app.dialog, DialogMode::AsciiNotice { now_ascii, .. } if now_ascii == !was)
+        );
+        let flow = app.on_key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert_eq!(flow.unwrap(), Flow::Redraw);
+        assert_eq!(app.args.ascii, was);
+    }
+
+    #[test]
+    fn ctrl_a_does_nothing_with_a_dialog_open() {
+        let mut app = App::for_test(&[], 1);
+        app.dialog = DialogMode::Explain { scroll: 0 };
+        let was = app.args.ascii;
+        let flow = app.on_key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert_eq!(flow.unwrap(), Flow::Redraw);
+        assert_eq!(app.args.ascii, was);
+        assert!(matches!(app.dialog, DialogMode::Explain { .. }));
     }
 
     #[test]

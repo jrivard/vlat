@@ -98,7 +98,8 @@ pub fn render_dialogs(f: &mut Frame, area: Rect, dc: &DialogCtx) {
         | DialogMode::SortNotice { .. }
         | DialogMode::AxisNotice { .. }
         | DialogMode::ThemeNotice { .. }
-        | DialogMode::ViewNotice { .. } => render_notice(f, area, args, dialog),
+        | DialogMode::ViewNotice { .. }
+        | DialogMode::AsciiNotice { .. } => render_notice(f, area, args, dialog),
         DialogMode::Help { .. } => render_help(f, area, dc),
         DialogMode::Explain { scroll } => {
             draw_explain_dialog(f, area, *scroll, args.ascii, &args.theme);
@@ -189,6 +190,19 @@ fn render_notice(f: &mut Frame, area: Rect, args: &Args, dialog: &DialogMode) {
         } => {
             let secs_left = secs_left(dismiss_at);
             draw_theme_notice_dialog(f, area, args.ascii, &args.theme, theme_name, secs_left);
+        }
+        DialogMode::AsciiNotice {
+            dismiss_at,
+            now_ascii,
+        } => {
+            let secs_left = secs_left(dismiss_at);
+            crate::ui::dialogs::draw_ascii_notice_dialog(
+                f,
+                area,
+                &args.theme,
+                *now_ascii,
+                secs_left,
+            );
         }
         DialogMode::ViewNotice { dismiss_at, view } => {
             let secs_left = secs_left(dismiss_at);

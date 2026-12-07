@@ -484,6 +484,11 @@ pub enum DialogMode {
         dismiss_at: crate::time::Instant,
         view: ViewMode,
     },
+    /// Shown after the undocumented Ctrl-A toggles ASCII mode.
+    AsciiNotice {
+        dismiss_at: crate::time::Instant,
+        now_ascii: bool,
+    },
     /// Stats-window picker ('w'): lifetime, a preset off the dial, or a typed window.
     WindowPicker(WindowPicker),
     /// `identity` caches the effective on/off state of the 5 identity columns

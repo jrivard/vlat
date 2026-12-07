@@ -125,6 +125,8 @@ pub struct Tui {
     /// The inline viewport was just replaced and the old view is still on
     /// screen: the next draw erases it (see `show_inline`).
     erase_pending: bool,
+    /// The next draw rewrites every cell, not just those that changed.
+    repaint_pending: bool,
 }
 
 impl Tui {
@@ -141,6 +143,7 @@ impl Tui {
             size: term_size(),
             resized_at: None,
             erase_pending: false,
+            repaint_pending: false,
         };
         if alt_screen {
             tui.open_alt_screen()?;
@@ -221,6 +224,13 @@ impl Tui {
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> io::Result<CompletedFrame<'_>> {
         let in_alt_screen = self.in_alt_screen;
         let erase = std::mem::take(&mut self.erase_pending) && !in_alt_screen;
+        let repaint = std::mem::take(&mut self.repaint_pending) && !erase;
+        if repaint {
+            // Clearing also forgets what was drawn, so the draw below writes
+            // every cell; the synchronized update hides the blank in between.
+            queue!(io::stdout(), BeginSynchronizedUpdate)?;
+            self.terminal().clear()?;
+        }
         if erase {
             // Queued, not flushed: the draw below writes to the same stdout
             // and flushes the lot.  The cursor is parked at the view's top.
@@ -237,7 +247,7 @@ impl Tui {
             .as_mut()
             .expect("terminal is open")
             .draw(render);
-        if erase {
+        if erase || repaint {
             // Even if the draw failed: a terminal left mid-update stops showing anything.
             let _ = execute!(io::stdout(), EndSynchronizedUpdate);
         }
@@ -246,6 +256,12 @@ impl Tui {
             park_cursor(frame.buffer.area.y)?;
         }
         Ok(frame)
+    }
+
+    /// Make the next draw rewrite every cell, for a change (like ASCII mode)
+    /// that redraws the whole view.
+    pub fn request_repaint(&mut self) {
+        self.repaint_pending = true;
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
@@ -386,6 +402,7 @@ impl Tui {
             size: term_size(),
             resized_at: None,
             erase_pending: false,
+            repaint_pending: false,
         }
     }
 

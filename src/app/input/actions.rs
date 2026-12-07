@@ -34,8 +34,8 @@ use crate::cli::{
     sort_extra_stats, BaseStat, ExtraStat, OutputFormat, SortMode, ThemeName, EXTRA_STAT_ALL,
 };
 use crate::constants::{
-    AXIS_NOTICE_SECS, DIALOG_ROWS, FREEZE_NOTICE_SECS, HELP_DISMISS_SECS, SORT_NOTICE_SECS,
-    THEME_NOTICE_SECS, VIEW_NOTICE_SECS, WARNING_DISMISS_SECS,
+    ASCII_NOTICE_SECS, AXIS_NOTICE_SECS, DIALOG_ROWS, FREEZE_NOTICE_SECS, HELP_DISMISS_SECS,
+    SORT_NOTICE_SECS, THEME_NOTICE_SECS, VIEW_NOTICE_SECS, WARNING_DISMISS_SECS,
 };
 use crate::output::{open_csv, open_json, OutputFile};
 use crate::session::effective_command;
@@ -110,6 +110,7 @@ impl App {
 
             Action::ToggleColKeys { resize } => self.toggle_col_keys(resize)?,
             Action::ToggleHeaders => self.show_headers = !self.show_headers,
+            Action::ToggleAscii => self.toggle_ascii(),
             Action::ToggleFreezeWithToast { make_room } => {
                 self.toggle_freeze();
                 if make_room {
@@ -205,6 +206,16 @@ impl App {
         if matches!(self.dialog, DialogMode::None) {
             self.show_theme_toast(idx);
         }
+    }
+
+    /// Flip ASCII mode, and repaint every cell at once.
+    fn toggle_ascii(&mut self) {
+        self.args.ascii = !self.args.ascii;
+        self.tui.request_repaint();
+        self.dialog = DialogMode::AsciiNotice {
+            dismiss_at: after(ASCII_NOTICE_SECS),
+            now_ascii: self.args.ascii,
+        };
     }
 
     fn show_theme_toast(&mut self, idx: usize) {

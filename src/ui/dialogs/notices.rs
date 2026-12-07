@@ -226,6 +226,27 @@ pub fn draw_theme_notice_dialog(
     draw_value_notice(f, area, theme, &notice, secs_left);
 }
 
+pub fn draw_ascii_notice_dialog(
+    f: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    now_ascii: bool,
+    secs_left: u64,
+) {
+    let notice = ValueNotice {
+        title: if now_ascii {
+            " ^A -- ascii mode changed "
+        } else {
+            " ^A \u{2014} ascii mode changed "
+        },
+        name: "ascii",
+        value: if now_ascii { "on" } else { "off" },
+        note: "",
+        key: None,
+    };
+    draw_value_notice(f, area, theme, &notice, secs_left);
+}
+
 pub fn draw_axis_notice_dialog(
     f: &mut Frame,
     area: Rect,

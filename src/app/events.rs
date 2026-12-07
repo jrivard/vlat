@@ -504,7 +504,8 @@ impl App {
         | DialogMode::SortNotice { dismiss_at, .. }
         | DialogMode::ThemeNotice { dismiss_at, .. }
         | DialogMode::AxisNotice { dismiss_at, .. }
-        | DialogMode::ViewNotice { dismiss_at, .. } = &self.dialog
+        | DialogMode::ViewNotice { dismiss_at, .. }
+        | DialogMode::AsciiNotice { dismiss_at, .. } = &self.dialog
         {
             if now >= *dismiss_at {
                 self.dialog = DialogMode::None;
