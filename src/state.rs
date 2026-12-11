@@ -176,9 +176,10 @@ pub struct TargetState {
     pub win_outage_times: Vec<Instant>,
     pub last_rtt: f64,
     pub current_jitter: f64,
-    pub srtt: f64,            // RFC 6298 smoothed RTT
-    pub rttvar: f64,          // RFC 6298 RTT variance
-    pub cur_drop_streak: u32, // consecutive drops right now
+    pub srtt: f64,   // RFC 6298 smoothed RTT
+    pub rttvar: f64, // RFC 6298 RTT variance
+    /// Consecutive drops right now; 0 once any newer probe is answered.
+    pub cur_drop_streak: u32,
     pub max_drop_streak: u32, // longest drop streak ever seen
     pub current_pct: f64,
     pub color_score: f64,
@@ -271,6 +272,9 @@ pub struct TargetState {
     /// sitting in `history`, and without this the view would jump straight to its
     /// full row count the instant that backlog counts as "revealed" data.
     pub first_success_idx: Option<usize>,
+    /// Index into `history` of the newest probe answered so far. A drop older
+    /// than it is a late timeout, not a sign of being down now.
+    last_success_idx: Option<usize>,
 
     /// --warn-rtt, for the `slow` grade. Set by the app before each result.
     pub warn_rtt: Option<f64>,
@@ -562,6 +566,7 @@ impl TargetState {
             ip_changed_at: None,
             first_sent_at: None,
             first_success_idx: None,
+            last_success_idx: None,
             warn_rtt: None,
             probe_interval_ms: 0,
             probe_timeout_ms: 0.0,
@@ -768,6 +773,7 @@ impl TargetState {
         if self.first_success_idx.is_none() {
             self.first_success_idx = Some(idx);
         }
+        self.last_success_idx = self.last_success_idx.max(Some(idx));
 
         // Compute p95 of the last 20 window entries BEFORE adding the current sample,
         // so the new probe is scored against prior behavior, not its own influence.
@@ -879,7 +885,6 @@ impl TargetState {
 
     /// The bookkeeping for a drop in history slot `idx`.
     fn record_drop(&mut self, now: Instant, idx: usize) {
-        self.last_was_drop = true;
         self.graph_interval_drop = true;
         self.drop_flash = 6;
         self.drops += 1;
@@ -890,18 +895,42 @@ impl TargetState {
         if idx < self.circle_history.len() {
             self.circle_history[idx] = 255; // drop sentinel - tier lookup not used for drops
         }
-        self.cur_drop_streak += 1;
-        if self.cur_drop_streak == 1 {
+        // Timeouts keep arriving for a while after a target comes back, mixed
+        // in with new replies. Those count toward the run of drops they were
+        // sent in, rather than each starting a new one.
+        let late = self.last_success_idx.is_some_and(|i| i > idx);
+        let run = if late {
+            self.drop_run_at(idx)
+        } else {
+            self.last_was_drop = true;
+            self.cur_drop_streak += 1;
+            self.cur_drop_streak
+        };
+        if run == 1 {
             self.win_drop_event_times.push(now);
             self.last_drop_events = [Some(now), self.last_drop_events[0]];
         }
-        if self.cur_drop_streak == crate::constants::GRADE_OUTAGE_MIN_DROPS {
+        if run == crate::constants::GRADE_OUTAGE_MIN_DROPS {
             self.win_outage_times.push(now);
             self.last_outage_at = Some(now);
+            if late {
+                self.recovered_at = Some(now); // known to be over already
+            }
         }
-        if self.cur_drop_streak > self.max_drop_streak {
-            self.max_drop_streak = self.cur_drop_streak;
-        }
+        self.max_drop_streak = self.max_drop_streak.max(run);
+    }
+
+    /// How many drops are known in the run around history slot `idx`: both
+    /// ways, in the order sent, up to the nearest reply. Unresolved probes
+    /// don't end a run, since they may yet turn out lost too.
+    fn drop_run_at(&self, idx: usize) -> u32 {
+        let drops = |samples: &mut dyn Iterator<Item = &Sample>| {
+            samples
+                .take_while(|s| s.is_drop() || s.is_pending())
+                .filter(|s| s.is_drop())
+                .count() as u32
+        };
+        drops(&mut self.history[..=idx].iter().rev()) + drops(&mut self.history[idx + 1..].iter())
     }
 
     /// Moves `baseline_rtt` toward the current window median, weighted by the
@@ -2654,6 +2683,59 @@ mod window_tests {
             s.record_sent_at(sent(i), i);
         }
         (s, sent(9) + rtt)
+    }
+
+    /// Probes 1s apart with 10ms replies and a 10s timeout, recorded in the
+    /// order the results arrive: '.' = reply, 'x' = lost.
+    fn with_timeouts(pattern: &str) -> TargetState {
+        let mut s = TargetState::new("t".into());
+        let t0 = Instant::now();
+        // (when, 0 = sent / 1 = result, seq, lost)
+        let mut events: Vec<(u64, u8, usize, bool)> = Vec::new();
+        for (i, c) in pattern.chars().enumerate() {
+            let (sent, lost) = (i as u64 * 1_000, c == 'x');
+            events.push((sent, 0, i, lost));
+            events.push((sent + if lost { 10_000 } else { 10 }, 1, i, lost));
+        }
+        events.sort_unstable();
+        for (ms, kind, seq, lost) in events {
+            let t = t0 + Duration::from_millis(ms);
+            if kind == 0 {
+                s.record_sent_at(t, seq);
+            } else {
+                let r = if lost { Err(()) } else { Ok(10.0) };
+                s.record_result_at(t, seq, r, 3_600, false);
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn late_timeouts_after_a_recovery_belong_to_the_outage() {
+        // Longer than the timeout (it was seen going down), and shorter (the
+        // target was back before anything timed out).
+        for lost in [20, 5] {
+            let s = with_timeouts(&(".".repeat(20) + &"x".repeat(lost) + &".".repeat(15)));
+            assert_eq!(s.drops as usize, lost, "every loss still counts");
+            assert_eq!(s.span.drop_events, 1, "{lost} lost: one event");
+            assert_eq!(s.span.outages, 1, "{lost} lost: one outage");
+            assert_eq!(s.max_drop_streak as usize, lost);
+            assert!(s.recovered_at.is_some(), "{lost} lost: and it's back");
+            assert_eq!(s.cur_drop_streak, 0);
+            assert!(!s.last_was_drop, "a newer probe was answered");
+        }
+    }
+
+    #[test]
+    fn separate_losses_found_late_stay_separate_events() {
+        let s = with_timeouts("......x..x.xx...............");
+        assert_eq!((s.drops, s.span.drop_events, s.span.outages), (4, 3, 0));
+        assert_eq!(s.max_drop_streak, 2);
+        // A new outage right after a recovery is its own.
+        let s = with_timeouts(&(".....xxxx..".to_string() + &"x".repeat(6)));
+        assert_eq!((s.span.drop_events, s.span.outages), (2, 2));
+        assert_eq!(s.cur_drop_streak, 6);
+        assert!(s.last_was_drop);
     }
 
     fn overdue_at(s: &mut TargetState, now: Instant) -> bool {

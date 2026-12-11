@@ -24,6 +24,7 @@
 //!   | `waiting for reply` | nothing has replied or timed out yet                         |
 //!   | `unreachable` | probes have timed out, and none has ever replied             |
 //!   | `down`        | the latest resolved probe was lost (agrees with the badge)   |
+//!   | `overdue`     | replies have stopped, but nothing has timed out yet (agrees with the `??` badge) |
 //!   | `struggling`  | window loss >= 25% (stays until < 20%)                       |
 //!   | `flapping`    | 2+ outages (3+ drops in a row each) in the window            |
 //!   | `lossy`       | window loss >= 5% (stays until < 3%)                         |
@@ -59,7 +60,7 @@
 //! - The record slot appears only once the target has replied at least once.
 //!   Before that, "waiting for reply" and "unreachable" already say everything.
 //! - The record slot ends with the most recent event *opposite* to the verdict:
-//!   `last failure` while ok, `last success` while down. That's the one worth
+//!   `last failure` while ok, `last success` while down or overdue. That's the one worth
 //!   knowing (the latest event of the same kind is always just now).
 //! - Every count is lifetime, and every duration has a label ("ago", "over"),
 //!   so there are never two bare durations on one line.
@@ -67,7 +68,8 @@
 //!   noise next to the count, and above it "down" already says it.
 //! - **Settling:** an age shorter than [`settle_secs`] reads "just now" rather
 //!   than "3s ago", so a fresh event doesn't tick through a flickering duration
-//!   on every probe. The verdict itself is never held back: it always agrees
+//!   on every probe. Except while `overdue`, where how long it's been quiet is
+//!   the news. The verdict itself is never held back: it always agrees
 //!   with the up/down badge.
 //!
 //! Deciding *what* to say ([`StatusSummary::from_state`]) is kept apart from
@@ -163,6 +165,9 @@ pub enum Now {
     OkNow,
     /// The most recent resolved probe was lost, having replied before.
     Down,
+    /// Not down as far as results go, but replies have stopped coming
+    /// (`TargetState::overdue`).
+    Overdue,
 }
 
 /// How well it answers, when it does - at most one is shown.
@@ -356,7 +361,7 @@ pub struct StatusSummary {
     /// Loss over the same span, only when worth showing (strictly between 1% and 99%).
     pub loss_pct: Option<f64>,
     /// The most recent event opposite to the verdict: the last failure while
-    /// ok (`None` if there has been none), the last success while down.
+    /// ok (`None` if there has been none), the last success while down or overdue.
     pub last: Option<(Event, When)>,
     pub sent: u64,
     pub watched_secs: f64,
@@ -382,6 +387,7 @@ impl StatusSummary {
             None if state.drops == 0 => Now::Waiting,
             None => Now::Unreachable,
             Some(_) if state.is_currently_down() => Now::Down,
+            Some(_) if state.overdue => Now::Overdue,
             Some(_) => match state.last_drop_at {
                 None => Now::Ok,
                 Some(_) if state.grade.loss == LossGrade::Struggling => Now::Struggling,
@@ -407,6 +413,7 @@ impl StatusSummary {
         let last = match verdict {
             Now::Waiting | Now::Unreachable => None,
             Now::Down => state.last_up.map(|t| (Event::Success, when(t))),
+            Now::Overdue => state.last_up.map(|t| (Event::Success, When::Ago(age(t)))),
             _ => state.last_drop_at.map(|t| (Event::Failure, when(t))),
         };
         let pct = state.loss_pct(window).unwrap_or(0.0);
@@ -449,6 +456,7 @@ impl StatusSummary {
             Now::Recovering => "recovering",
             Now::OkNow => "ok now",
             Now::Down => "down",
+            Now::Overdue => "overdue",
         };
         // "lossy, worsening" / "ok, degraded, improving"
         let now = [
@@ -637,6 +645,8 @@ mod tests {
         /// `watched`/`up_ago`/`drop_ago`/`drop_spacing`. Needed for trends,
         /// which split the window by time.
         timed: bool,
+        /// Sets `TargetState::overdue`.
+        overdue: bool,
         /// The stats window (`--window`; 300 is what lifetime mode uses).
         window_secs: f64,
         interval_ms: u64,
@@ -722,6 +732,7 @@ mod tests {
                 s.baseline_since = Some(now - Duration::from_secs(3_600)); // a settled, warmed-up baseline
             }
             s.regrade_at(now);
+            s.overdue = self.overdue;
             (s, now)
         }
 
@@ -778,6 +789,12 @@ mod tests {
         fn timed(self) -> Self {
             Scenario {
                 timed: true,
+                ..self
+            }
+        }
+        fn overdue(self) -> Self {
+            Scenario {
+                overdue: true,
                 ..self
             }
         }
@@ -838,6 +855,7 @@ mod tests {
             warn_rtt: None,
             baseline: None,
             timed: false,
+            overdue: false,
             window_secs: 300.0,
             interval_ms: 1_000,
         }
@@ -916,6 +934,9 @@ mod tests {
                 199.0,
             ),
             sc("just went down (unsettled)", ".x", 2.0, 1.0, 0.0),
+            sc("overdue, never lost one", "..??", 30.0, 3.0, 0.0).overdue(),
+            sc("overdue, lost some before", "..x..??", 60.0, 12.0, 40.0).overdue(),
+            sc("down, even if flagged overdue", "..x??", 30.0, 12.0, 1.0).overdue(),
             sc("down 30s", ".xxx", 34.0, 30.0, 0.0),
             sc(
                 "down, mostly lost (98%)",
@@ -1202,6 +1223,8 @@ mod tests {
             "an outage is one event, not flaky"
         );
         assert_eq!(find("flapping, two outages").now, Now::Flapping);
+        assert_eq!(find("overdue, never lost one").now, Now::Overdue);
+        assert_eq!(find("down, even if flagged overdue").now, Now::Down);
         // Down shows at once, agreeing with the badge.
         assert_eq!(find("just went down (unsettled)").now, Now::Down);
         assert_eq!(find("down 30s").now, Now::Down);

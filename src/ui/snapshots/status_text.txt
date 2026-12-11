@@ -16,6 +16,9 @@ flaky, many drops                              | flaky · 5 lost (33%), last fai
 loss 2.5%                                      | recovering · 1 lost (2.5%), last failure 39s ago
 loss 0.5% (hidden)                             | recovering · 1 lost, last failure 3m 19s ago
 just went down (unsettled)                     | down · 1 lost (50%), last success just now
+overdue, never lost one                        | overdue · no loss, last success 3s ago
+overdue, lost some before                      | overdue · 1 lost (20%), last success 12s ago
+down, even if flagged overdue                  | down · 1 lost (33%), last success 12s ago
 down 30s                                       | down · 3 lost (75%), last success 30s ago
 down, mostly lost (98%)                        | down · 39 lost (98%), last success 39s ago
 down, 99.5% lost (pct hidden)                  | down · 199 lost, last success 3m 19s ago
