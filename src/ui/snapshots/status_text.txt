@@ -12,7 +12,7 @@ one drop, unsettled, back up                   | recovering · 1 lost (50%), las
 one drop, settled                              | recovering · 1 lost (50%), last failure 30s ago
 two drops, last 45s ago (flaky)                | flaky · 2 lost (40%), last failure 45s ago
 two drops 10m apart (1 in window)              | recovering · 1 lost (25%), last failure 45s ago
-flaky, many drops                              | flaky · 5 lost (45%), last failure just now
+flaky, many drops                              | flaky · 5 lost (33%), last failure just now
 loss 2.5%                                      | recovering · 1 lost (2.5%), last failure 39s ago
 loss 0.5% (hidden)                             | recovering · 1 lost, last failure 3m 19s ago
 just went down (unsettled)                     | down · 1 lost (50%), last success just now

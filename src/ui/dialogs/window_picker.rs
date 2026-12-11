@@ -40,6 +40,8 @@ pub struct WindowPicker {
     pub(super) current: u64,
     /// `--span` when the dialog opened; a shorter window shortens it too.
     pub(super) span: Option<u64>,
+    /// Seconds of results a lifetime window keeps (the shortest grading span).
+    kept: u64,
 }
 
 impl WindowPicker {
@@ -54,7 +56,13 @@ impl WindowPicker {
             dial,
             current,
             span,
+            kept: crate::constants::GRADE_SPAN_SECS,
         }
+    }
+
+    /// Sets how much a lifetime window keeps, if not `GRADE_SPAN_SECS`.
+    pub fn kept(self, kept: u64) -> Self {
+        WindowPicker { kept, ..self }
     }
 
     /// The selected window in seconds (0 = lifetime, which can also be typed),
@@ -74,7 +82,7 @@ impl WindowPicker {
             return Default::default();
         };
         // A lifetime window only keeps this much to start a new window from.
-        let kept = crate::constants::GRADE_SPAN_SECS;
+        let kept = self.kept;
         let stats = match (self.current, new) {
             (cur, 0) if cur > kept => format!(
                 "covers the whole run; going back starts from only {}",
@@ -333,6 +341,12 @@ mod window_picker_tests {
         assert_eq!(
             effects(0, None, "1h"),
             ["starts from the last 5m, then fills up to 1h", ""]
+        );
+        let mut slow = WindowPicker::new(0, None).kept(1_500);
+        type_str(&mut slow, "1h");
+        assert_eq!(
+            slow.effects()[0],
+            "starts from the last 25m, then fills up to 1h"
         );
         assert_eq!(effects(0, None, "1m"), ["stats will cover the last 1m", ""]);
         // Unchanged or invalid: nothing to say.

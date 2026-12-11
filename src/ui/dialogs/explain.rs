@@ -47,7 +47,7 @@ pub(super) fn raw(text: impl Into<String>) -> Span<'static> {
 /// How the text columns relate to the window setting - shared by `vlat
 /// --explain`, the in-app explain dialog and the rolling-window section.
 pub const TEXT_COLUMNS_WINDOW_NOTE: &str =
-    "status and quality describe recent behaviour: the last 5m (or the whole window, if shorter); status's loss count and % cover the window";
+    "status and quality describe recent behaviour: the last 5m, or 25 probes if that takes longer (at most the window); status's loss count and % cover the window";
 
 fn fmt_secs_short(secs: u64) -> String {
     if secs.is_multiple_of(3600) {
@@ -118,8 +118,9 @@ pub fn cv_vs_jitpct_notes(ascii: bool) -> Vec<(&'static str, String)> {
         (
             "      ",
             format!(
-                "the last {}, so it can differ from the jitpct column (window or lifetime).",
-                fmt_secs_short(GRADE_SPAN_SECS)
+                "the last {} (or {} probes), so it can differ from the jitpct column.",
+                fmt_secs_short(GRADE_SPAN_SECS),
+                GRADE_SPAN_PROBES
             ),
         ),
         (
@@ -291,7 +292,7 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
             ("u", "seen  ", "time since the last successful reply"),
             ("d", "lost  ", "time since the last drop (~ = none yet)"),
             ("i", "status", "verdict, loss record and coverage, e.g. lossy, worsening  (*)"),
-            ("q", "quality", "slow / degraded / jittery / spiky / good / no reply  (~ = too soon)  (*)"),
+            ("q", "quality", "slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (~ = too soon)  (*)"),
             ("J", "jitpct", "relative jitter: median jitter / median RTT %  (~ = too soon)"),
             ("L", "loss  ", "packet loss %  (~ = nothing sent yet)"),
             ("e", "events", "last 30s: X / XX / XXX (drop / repeated / outage), XX+ (recovered), * (new IP), v ^ (trend changed); else . steady; blinks once when it changes, then X fades to x"),
@@ -312,7 +313,7 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
             ("\u{2191}", "seen  ", "time since the last successful reply"),
             ("\u{2193}", "lost  ", "time since the last drop (~ = none yet)"),
             ("\u{2139}", "status", "verdict, loss record and coverage, e.g. lossy, worsening  (*)"),
-            ("\u{25c7}", "quality", "slow / degraded / jittery / spiky / good / no reply  (~ = too soon)  (*)"),
+            ("\u{25c7}", "quality", "slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (~ = too soon)  (*)"),
             ("\u{0394}", "jitpct", "relative jitter: median jitter / median RTT %  (~ = too soon)"),
             ("\u{2113}", "loss  ", "packet loss %  (~ = nothing sent yet)"),
             ("\u{2301}", "events", "last 30s: \u{2715} / \u{2715}\u{2715} / \u{2715}\u{2715}\u{2715} (drop / repeated / outage), \u{2715}\u{2715}\u{2934} (recovered), \u{21c4} (new IP), \u{2198} \u{2197} (trend changed); else \u{00b7} steady; \u{25f7} warming up; blinks once when it changes, then lightens \u{2715} \u{2192} \u{00d7} \u{2192} \u{02e3}"),

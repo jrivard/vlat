@@ -155,7 +155,8 @@ impl App {
                 self.open_dialog(VIEW_PICKER_H, DialogMode::ViewPicker { cursor })?;
             }
             Action::OpenWindowPicker => {
-                let picker = dialogs::WindowPicker::new(self.args.window, self.args.span);
+                let picker = dialogs::WindowPicker::new(self.args.window, self.args.span)
+                    .kept(self.shortest_grade_span());
                 let dialog = DialogMode::WindowPicker(picker);
                 self.open_dialog(dialogs::WINDOW_PICKER_H, dialog)?;
             }
@@ -163,6 +164,13 @@ impl App {
             Action::OpenFilenameInput(format) => self.open_filename_input(format)?,
         }
         Ok(Flow::Redraw)
+    }
+
+    /// How much a lifetime window keeps for every target: the shortest of
+    /// their grading spans.
+    fn shortest_grade_span(&self) -> u64 {
+        let intervals = self.targets.iter().map(|t| t.interval);
+        crate::state::grade_span_secs(intervals.min().unwrap_or(self.args.interval))
     }
 
     // ── Views, sorting and themes ────────────────────────────────────────────

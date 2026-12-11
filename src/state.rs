@@ -274,8 +274,9 @@ pub struct TargetState {
 
     /// --warn-rtt, for the `slow` grade. Set by the app before each result.
     pub warn_rtt: Option<f64>,
-    /// --interval, for spotting pauses in sending. Set by the app before each
-    /// probe is recorded; 0 (unknown) turns pause tracking off.
+    /// The target's probe interval, for spotting pauses in sending and sizing
+    /// the grading span. Set by the app before each probe is recorded; 0
+    /// (unknown) turns pause tracking off.
     pub probe_interval_ms: u64,
     /// Pauses in sending, e.g. the machine slept: `(history index, seconds)`
     /// for each sample sent at least `PAUSE_MIN_INTERVALS` intervals (and
@@ -297,7 +298,7 @@ pub struct TargetState {
     pub grade: StatusGrade,
     /// Medians of the whole stats window (the jitpct column; see `WindowMedians`).
     pub medians: WindowMedians,
-    /// The same over the grading span (last `GRADE_SPAN_SECS`) - what the
+    /// The same over the grading span (see `grade_span_secs`) - what the
     /// quality grades and the degraded baseline judge.
     pub grade_medians: WindowMedians,
     grade_medians_at: Option<Instant>,
@@ -311,8 +312,18 @@ pub struct TargetState {
     pub life_jitter_hist: LogHistogram,
 }
 
-/// How much of each windowed collection falls in the grading span (the last
-/// `GRADE_SPAN_SECS`). The status text and quality column read these rather
+/// How far back the status and quality grades look for a target probed every
+/// `interval_ms` (0 = unknown): `GRADE_SPAN_SECS`, or `GRADE_SPAN_PROBES`
+/// intervals if that's longer, rounded up to a whole minute. The stats window
+/// still limits it.
+pub fn grade_span_secs(interval_ms: u64) -> u64 {
+    use crate::constants::{GRADE_SPAN_PROBES, GRADE_SPAN_SECS};
+    let probes_ms = interval_ms.saturating_mul(GRADE_SPAN_PROBES);
+    GRADE_SPAN_SECS.max(probes_ms.div_ceil(60_000) * 60)
+}
+
+/// How much of each windowed collection falls in the grading span (see
+/// `grade_span_secs`). The status text and quality column read these rather
 /// than the whole stats window, so they stay about recent behaviour even with
 /// a long `--window`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -896,10 +907,10 @@ impl TargetState {
         self.grade_medians_at = Some(now);
     }
 
-    /// Where the grading span (last `GRADE_SPAN_SECS` as of `now`) starts in
+    /// Where the grading span (`grade_span_secs` up to `now`) starts in
     /// each windowed collection. They're in time order, so a binary search.
     fn span_starts(&self, now: Instant) -> SpanStarts {
-        let span = Duration::from_secs(crate::constants::GRADE_SPAN_SECS);
+        let span = Duration::from_secs(grade_span_secs(self.probe_interval_ms));
         let old = |t: Instant| now.saturating_duration_since(t) >= span;
         SpanStarts {
             w: self.window.partition_point(|&(t, _)| old(t)),
@@ -993,7 +1004,18 @@ impl TargetState {
         let struggling = prev.loss == LossGrade::Struggling;
         let lossy_or_worse = prev.loss != LossGrade::Normal;
         let loss = if resolved < GRADE_LOSS_MIN_SAMPLES {
-            LossGrade::Normal
+            // Too few for the usual thresholds, but not to see most probes failing.
+            if resolved >= GRADE_EARLY_LOSS_MIN_SAMPLES
+                && hyst(
+                    struggling,
+                    pct >= GRADE_EARLY_STRUGGLING_PCT,
+                    pct >= GRADE_STRUGGLING_STAY_PCT,
+                )
+            {
+                LossGrade::Struggling
+            } else {
+                LossGrade::Normal
+            }
         } else if hyst(
             struggling,
             pct >= GRADE_STRUGGLING_ENTER_PCT,
@@ -1425,10 +1447,10 @@ impl TargetState {
 
     /// True if a sample taken at `t` is outside the window as of `now`.
     /// `window_secs` 0 (lifetime mode) still keeps a short window for the
-    /// status and quality grades (`GRADE_SPAN_SECS`).
+    /// status and quality grades (`grade_span_secs`).
     fn is_expired(&self, t: Instant, now: Instant, window_secs: u64) -> bool {
         let secs = if window_secs == 0 {
-            crate::constants::GRADE_SPAN_SECS
+            grade_span_secs(self.probe_interval_ms)
         } else {
             window_secs
         };
@@ -1441,7 +1463,7 @@ impl TargetState {
     /// answering still ages out. Returns true if anything was removed.
     pub fn expire_window(&mut self, now: Instant, window_secs: u64) -> bool {
         let secs = if window_secs == 0 {
-            crate::constants::GRADE_SPAN_SECS
+            grade_span_secs(self.probe_interval_ms)
         } else {
             window_secs
         };
@@ -2553,6 +2575,82 @@ mod window_tests {
             "window 0 keeps the last {W}s for the grades"
         );
         assert_eq!(s.life_rtt_hist.len(), W + 50);
+    }
+
+    #[test]
+    fn the_grading_span_grows_with_the_probe_interval() {
+        for (interval_ms, secs) in [
+            (0, 300), // unknown
+            (1_000, 300),
+            (12_000, 300),
+            (13_000, 360), // 325s, to the next minute
+            (60_000, 1_500),
+        ] {
+            assert_eq!(grade_span_secs(interval_ms), secs, "{interval_ms}ms");
+        }
+    }
+
+    /// `n` results a minute apart, every third one lost if `lossy`.
+    fn slow_poller(n: usize, window: u64, lossy: bool) -> TargetState {
+        let mut s = TargetState::new("t".into());
+        s.probe_interval_ms = 60_000;
+        let t0 = Instant::now();
+        for i in 0..n {
+            let t = t0 + Duration::from_secs(i as u64 * 60);
+            s.record_sent_at(t, i);
+            let r = if lossy && i % 3 == 0 {
+                Err(())
+            } else {
+                Ok(10.0)
+            };
+            s.record_result_at(t, i, r, window, false);
+        }
+        s
+    }
+
+    #[test]
+    fn slow_pollers_collect_enough_to_grade() {
+        use crate::ui::{probe_quality_cell, QualityCell};
+        for window in [3_600, 0] {
+            let s = slow_poller(60, window, false);
+            assert_eq!(s.span.replies, 25, "window {window}");
+            assert_eq!(probe_quality_cell(&s), QualityCell::Good);
+            let s = slow_poller(60, window, true);
+            assert_eq!(s.span.replies + s.span.drops, 25);
+            assert_eq!(probe_quality_cell(&s), QualityCell::Struggling);
+        }
+        // A shorter stats window still limits it.
+        let s = slow_poller(60, 300, false);
+        assert_eq!(s.span.replies, 5);
+        assert_eq!(probe_quality_cell(&s), QualityCell::NoData);
+    }
+
+    #[test]
+    fn heavy_loss_is_called_before_there_are_enough_for_the_other_loss_grades() {
+        let graded = |ok: u64, lost: u64| {
+            let mut f = Feed::new();
+            f.steady(0, ok);
+            for i in ok..ok + lost {
+                f.put(i, Err(()));
+            }
+            f.s.grade.loss
+        };
+        assert_eq!(graded(4, 5), LossGrade::Normal, "only 9 results");
+        assert_eq!(graded(5, 5), LossGrade::Struggling);
+        assert_eq!(graded(6, 12), LossGrade::Struggling);
+        assert_eq!(graded(7, 3), LossGrade::Normal, "could be a blip");
+        assert_eq!(graded(10, 9), LossGrade::Normal, "under half");
+
+        // Once on, it holds as results come in, across the 20-result mark.
+        let mut f = Feed::new();
+        for i in 0..5 {
+            f.put(i, Err(()));
+        }
+        f.steady(5, 5);
+        for i in 10..25 {
+            assert_eq!(f.s.grade.loss, LossGrade::Struggling, "{i} results");
+            f.steady(i, 1);
+        }
     }
 
     #[test]

@@ -902,7 +902,8 @@ impl StatsLine<'_> {
         let cell = crate::ui::probe_quality_cell(self.s);
         let style = match cell {
             QualityCell::NoData => self.dim,
-            QualityCell::NoReply => Style::default().fg(theme.drop_color),
+            QualityCell::NoReply | QualityCell::Struggling => Style::default().fg(theme.drop_color),
+            QualityCell::Lossy => Style::default().fg(theme.rtt_warn),
             QualityCell::Good => Style::default()
                 .fg(theme.rtt_good)
                 .add_modifier(Modifier::DIM),

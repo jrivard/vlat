@@ -15,7 +15,8 @@
 //! | coverage | how much have we watched?     | `N sent over <elapsed>`                                   |
 //!
 //! - The verdict is the first matching row ("window" = the grading span: the
-//!   last `GRADE_SPAN_SECS` (5m) of the stats window, or all of it if shorter -
+//!   last 5m of the stats window, or 25 probe intervals if longer (see
+//!   `grade_span_secs`), or all of it if shorter -
 //!   so it stays about recent behaviour whatever `--window` is):
 //!
 //!   | verdict       | when                                                         |
@@ -31,7 +32,8 @@
 //!   | `ok now`      | none in the window, but a failure within [`ALL_CLEAR_SECS`]  |
 //!   | `ok`          | never failed, or not for [`ALL_CLEAR_SECS`]                  |
 //!
-//!   Loss grades need 20+ resolved probes in the window. Thresholds and their
+//!   Loss grades need 20+ resolved probes in the window, except that
+//!   `struggling` can start from 10 if at least half were lost. Thresholds and their
 //!   hysteresis live in `constants.rs` (`GRADE_*`); grading happens once per
 //!   probe in `TargetState::regrade`, which remembers the previous grade.
 //! - After `ok`, `ok now` or `recovering`, at most one quality word may follow,
@@ -40,7 +42,9 @@
 //!   the median), `spiky` (p99 >= 4x median). E.g. `ok, jittery`. It's left
 //!   off worse verdicts, where it would add nothing, and off entirely wherever
 //!   the quality column is on (it already shows the word, with its trend
-//!   arrow), so the same word never shows twice on screen.
+//!   arrow), so the same quality word never shows twice on screen. (The loss
+//!   words `lossy` and `struggling` can: the column shows them too, since
+//!   grading only the replies would call a mostly-lost target `good`.)
 //! - A trend word (`improving` / `worsening`) is added only where direction
 //!   changes what you'd do: the loss trend on `flapping`, `struggling` and
 //!   `lossy`, and the latency trend after `degraded`. E.g. `lossy, improving`,
@@ -225,6 +229,12 @@ pub enum QualityCell {
     /// Enough probes resolved in the window, and none of them replied - it
     /// never has, or it's been down the whole window.
     NoReply,
+    /// Heavy loss (`LossGrade::Struggling`). Replaces any quality word: those
+    /// grade only the replies that got through, so they'd read fine while most
+    /// probes are being lost.
+    Struggling,
+    /// Sustained loss (`LossGrade::Lossy`) and no quality word - never `Good`.
+    Lossy,
     /// Graded, and nothing flagged.
     Good,
     /// A quality word, with the latency trend when it's `slow` or `degraded`
@@ -237,6 +247,8 @@ impl QualityCell {
         match self {
             QualityCell::NoData => "~".to_string(),
             QualityCell::NoReply => "no reply".to_string(),
+            QualityCell::Struggling => "struggling".to_string(),
+            QualityCell::Lossy => "lossy".to_string(),
             QualityCell::Good => "good".to_string(),
             QualityCell::Word(q, None) => q.word().to_string(),
             QualityCell::Word(q, Some(t)) => format!("{}{}", q.word(), t.arrow(ascii)),
@@ -244,17 +256,23 @@ impl QualityCell {
     }
 }
 
-/// The `quality` column's value: [`probe_quality`] plus a "good" / not-enough-
-/// data distinction. Like `probe_quality`, independent of the verdict.
+/// The `quality` column's value: [`probe_quality`] plus the loss grade and a
+/// "good" / not-enough-data distinction. Judges the whole grading span, not
+/// whether the target is up right now, so a few drops don't flip it.
 pub fn probe_quality_cell(state: &TargetState) -> QualityCell {
     let min = crate::constants::GRADE_QUALITY_MIN_SAMPLES;
     if state.span.replies == 0 && state.span.drops >= min {
         return QualityCell::NoReply;
     }
+    // Before the reply count: heavy loss is often why there are too few replies.
+    if state.grade.loss == LossGrade::Struggling {
+        return QualityCell::Struggling;
+    }
     if state.span.replies < min {
         return QualityCell::NoData;
     }
     match probe_quality(state) {
+        None if state.grade.loss == LossGrade::Lossy => QualityCell::Lossy,
         None => QualityCell::Good,
         Some(q @ (Quality::Slow | Quality::Degraded)) => {
             QualityCell::Word(q, probe_latency_trend(state))
@@ -264,7 +282,7 @@ pub fn probe_quality_cell(state: &TargetState) -> QualityCell {
 }
 
 /// The quality word judged over the whole run, for the exit summary, rather
-/// than the last `GRADE_SPAN_SECS` the live column and status line judge. It
+/// than the recent grading span the live column and status line judge. It
 /// reads the lifetime histograms, so it works for saved sessions too.
 ///
 /// It uses the grades' entry thresholds without hysteresis, because there's no
@@ -630,6 +648,7 @@ mod tests {
         fn build(&self) -> (TargetState, Instant) {
             let mut s = TargetState::new("127.0.0.1".to_string());
             s.warn_rtt = self.warn_rtt;
+            s.probe_interval_ms = self.interval_ms;
             for (seq, c) in self.probes.chars().enumerate() {
                 s.record_sent(seq);
                 let rtt = match c {
@@ -881,7 +900,7 @@ mod tests {
                 45.0,
             )
             .spaced(600.0),
-            sc("flaky, many drops", ".x.x.x.x.x.", 120.0, 1.0, 5.0).spaced(20.0),
+            sc("flaky, many drops", ".x..x..x..x..x.", 120.0, 1.0, 5.0).spaced(20.0),
             sc(
                 "loss 2.5%",
                 "x".to_string() + &rep('.', 39),
@@ -1303,6 +1322,35 @@ mod tests {
             QualityCell::Word(Quality::Degraded, Some(Trend::Worsening)).text(true),
             "degraded^"
         );
+    }
+
+    #[test]
+    fn quality_cell_counts_loss() {
+        let cell = |probes: String| {
+            let (s, _) = sc("", probes, 0.0, 0.0, 0.0).timed().build();
+            probe_quality_cell(&s)
+        };
+        // Went down after steady replies: 38 of 54 lost, still 16 replies to grade.
+        assert_eq!(cell(rep('.', 16) + &rep('x', 38)), QualityCell::Struggling);
+        // The same with jittery replies: loss outranks the word.
+        assert_eq!(
+            cell("ab".repeat(7) + &rep('x', 40)),
+            QualityCell::Struggling
+        );
+        // Too few replies to grade, but plenty of loss: not "too soon".
+        assert_eq!(cell(rep('.', 6) + &rep('x', 48)), QualityCell::Struggling);
+        // Nothing in the span replied.
+        assert_eq!(cell(rep('x', 54)), QualityCell::NoReply);
+        // A short run of drops doesn't change it, even while down.
+        assert_eq!(cell(rep('.', 100) + "xxx"), QualityCell::Good);
+        // Moderate loss: never "good", but a quality word still shows.
+        assert_eq!(cell(rep('.', 90) + &rep('x', 10)), QualityCell::Lossy);
+        assert_eq!(
+            cell("ab".repeat(45) + &rep('x', 10)),
+            QualityCell::Word(Quality::Jittery, None)
+        );
+        assert_eq!(QualityCell::Struggling.text(false), "struggling");
+        assert_eq!(QualityCell::Lossy.text(false), "lossy");
     }
 
     #[test]

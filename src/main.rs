@@ -158,7 +158,7 @@ fn explain_numerical_stats(st: ExplainStyle) {
         st.bld("ℓ")
     );
     println!(
-        "    {}  quality slow / degraded / jittery / spiky / good / no reply  (~ = too soon)  (*)",
+        "    {}  quality slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (~ = too soon)  (*)",
         st.bld("◇")
     );
     println!("    {}  p01     1st-percentile RTT", st.bld("₀"));

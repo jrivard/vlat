@@ -141,7 +141,7 @@ const STAT_TOGGLE_LABELS: [(&str, &str); STAT_TOGGLE_COUNT] = [
     ("recent", "per-probe sparkline on target row"),
     ("bar   ", "inline range bar on target row"),
     ("status", "verdict \u{00b7} loss record \u{00b7} coverage"),
-    ("quality", "slow / degraded / jittery / spiky / good"),
+    ("quality", "how well it answers, e.g. jittery, lossy"),
     ("jitpct", "relative jitter: median jitter / median RTT"),
     ("loss  ", "packet loss %"),
     ("events", "recent drops / recovery / new IP, or trend"),

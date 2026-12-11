@@ -79,7 +79,6 @@ pub fn window_label_text(
     now: Instant,
     stat_cols_shown: bool,
 ) -> String {
-    use crate::constants::GRADE_SPAN_SECS;
     let dot = if args.ascii { "-" } else { "\u{00b7}" };
     let base = if args.window == 0 {
         "lifetime".to_string()
@@ -97,9 +96,10 @@ pub fn window_label_text(
             format!("{} window", fmt_window_secs(args.window))
         }
     };
-    // The text columns judge only the last GRADE_SPAN_SECS: say so when that's
+    // The text columns judge only the grading span: say so when that's
     // narrower than what the label names, and one of them is on screen.
-    if !stat_cols_shown || (args.window != 0 && args.window <= GRADE_SPAN_SECS) {
+    let (short, long) = grade_span_range(states, args);
+    if !stat_cols_shown || (args.window != 0 && args.window <= short) {
         return base;
     }
     let which = match (
@@ -111,7 +111,35 @@ pub fn window_label_text(
         (false, true) => "quality",
         (false, false) => return base,
     };
-    format!("{base} {dot} {which} {}", fmt_window_secs(GRADE_SPAN_SECS))
+    let mut span = fmt_window_secs(short);
+    if long > short {
+        span = format!("{span}-{}", fmt_window_secs(long));
+    }
+    format!("{base} {dot} {which} {span}")
+}
+
+/// The shortest and longest grading span among the targets (they can have their
+/// own probe intervals), each limited to the stats window.
+fn grade_span_range(states: &[TargetState], args: &Args) -> (u64, u64) {
+    let span = |interval_ms| {
+        let secs = crate::state::grade_span_secs(interval_ms);
+        if args.window == 0 {
+            secs
+        } else {
+            secs.min(args.window)
+        }
+    };
+    let spans = || {
+        states.iter().map(|s| match s.probe_interval_ms {
+            0 => span(args.interval), // not probed yet
+            ms => span(ms),
+        })
+    };
+    let default = span(args.interval);
+    (
+        spans().min().unwrap_or(default),
+        spans().max().unwrap_or(default),
+    )
 }
 
 /// Where `render_window_label` draws: the bottom row of `area`, at the left
@@ -287,6 +315,28 @@ mod window_label_tests {
             "2m window",
             "a short window is the span"
         );
+    }
+
+    #[test]
+    fn slow_targets_show_their_longer_span() {
+        let now = Instant::now();
+        let label = |argv: &[&str], intervals: &[u64]| {
+            let states: Vec<TargetState> = intervals
+                .iter()
+                .map(|&ms| {
+                    let mut s = TargetState::new("t".into());
+                    s.probe_interval_ms = ms;
+                    s
+                })
+                .collect();
+            window_label_text(&states, &args(argv), now, true)
+        };
+        let q = "lifetime \u{00b7} quality";
+        assert_eq!(label(&["-w", "0", "-i", "60s"], &[]), format!("{q} 25m"));
+        assert_eq!(label(&["-w", "0"], &[60_000]), format!("{q} 25m"));
+        assert_eq!(label(&["-w", "0"], &[1_000, 60_000]), format!("{q} 5m-25m"));
+        // The window is shorter than the span: nothing to add.
+        assert!(!label(&["-w", "20m"], &[60_000]).contains("quality"));
     }
 
     #[test]

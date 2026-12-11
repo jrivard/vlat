@@ -279,7 +279,8 @@ fn exit_extra_item(stat: &ExtraStat, state: &TargetState, args: &Args) -> Option
         let cell = run_quality_cell(state, args.warn_rtt);
         let style = match cell {
             QualityCell::NoData => dim,
-            QualityCell::NoReply => Style::default().fg(theme.drop_color),
+            QualityCell::NoReply | QualityCell::Struggling => Style::default().fg(theme.drop_color),
+            QualityCell::Lossy => Style::default().fg(theme.rtt_warn),
             QualityCell::Good => Style::default()
                 .fg(theme.rtt_good)
                 .add_modifier(Modifier::DIM),

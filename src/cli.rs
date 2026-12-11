@@ -763,7 +763,8 @@ pub struct Args {
     pub timeout: f64,
 
     /// Time period used to calculate stats like avg, loss, and jitter (0 = lifetime; see TIME FORMAT).
-    /// The text columns (status, quality) describe recent behaviour: the last 5m (or the window, if shorter)
+    /// The text columns (status, quality) describe recent behaviour: the last 5m, or 25 probes
+    /// if that takes longer (at most the window)
     #[arg(short, long, default_value = "1h", value_parser = parse_window_secs)]
     pub window: u64,
 
@@ -1270,16 +1271,18 @@ pub enum ExtraStat {
     Bar,
     /// Status summary, e.g. "lossy, worsening · 20 lost (6.7%), last failure 2m ago".
     /// Same text as the single-target view's status line; excludes the up/down
-    /// badge itself. Judges the last 5m (or the whole window, if shorter); the
+    /// badge itself. Judges the last 5m, or 25 probes if longer (at most the window); the
     /// loss count and % cover the window (or the whole run with -w 0).
     Status,
     /// How well it answers when it does: slow, degraded, jittery, spiky, or
-    /// "good"; "no reply" if nothing in the window answered; "~" until there's
-    /// enough to judge. Judges the last 5m (or the whole window, if shorter)
+    /// "good"; "lossy" instead of "good" from 5% loss, "struggling" instead of
+    /// any of them from 25%; "no reply" if nothing in the window answered; "~"
+    /// until there's enough to judge. Judges the last 5m, or 25 probes if longer
+    /// (at most the window)
     Quality,
     /// Relative jitter: median probe-to-probe jitter / median RTT, as a
     /// percentage, over the window or lifetime like the other numbers. The
-    /// "jittery" quality word applies the same test to the last 5m  (Δ / J)
+    /// "jittery" quality word applies the same test to the last 5m or 25 probes  (Δ / J)
     Jitpct,
     /// Packet loss as a percentage, over the window or lifetime like the other
     /// numbers; finer precision than the status text, e.g. "0.25%"  (ℓ / L)

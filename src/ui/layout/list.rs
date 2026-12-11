@@ -406,10 +406,12 @@ mod row_fit_tests {
                 shows_quality || !header.contains(" qu"),
                 "w={w}: clipped quality key: {header}"
             );
-            for row in &lines[2..6] {
+            for (i, row) in lines[2..6].iter().enumerate() {
+                // The third target loses 5 of 60 (see `setup`).
+                let word = if i == 2 { "lossy" } else { "good" };
                 assert_eq!(
                     shows_quality,
-                    row.contains("good"),
+                    row.contains(word),
                     "w={w}: quality cell clipped or orphaned: {row}"
                 );
             }

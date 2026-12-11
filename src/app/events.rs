@@ -243,7 +243,7 @@ impl App {
     fn record_probe_started(&mut self, started: &ProbeStarted) {
         if let Some(slot) = self.probes.slot_for(started.task_id) {
             let state = &mut self.states[slot];
-            state.probe_interval_ms = self.args.interval; // for marking pauses
+            state.probe_interval_ms = self.targets[slot].interval; // pauses, grading span
             state.record_sent(started.seq);
             self.stats.probes_sent += 1;
         }

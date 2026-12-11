@@ -74,6 +74,10 @@ pub const STATUS_ALL_CLEAR_SECS: u64 = 3_600;
 //
 // Loss grades use window loss %, once the window holds enough resolved probes.
 pub const GRADE_LOSS_MIN_SAMPLES: usize = 20;
+// Between this many and GRADE_LOSS_MIN_SAMPLES only heavy loss is called: at
+// least GRADE_EARLY_STRUGGLING_PCT, since 3 drops in 10 may be a blip.
+pub const GRADE_EARLY_LOSS_MIN_SAMPLES: usize = 10;
+pub const GRADE_EARLY_STRUGGLING_PCT: f64 = 50.0;
 pub const GRADE_LOSSY_ENTER_PCT: f64 = 5.0;
 pub const GRADE_LOSSY_STAY_PCT: f64 = 3.0;
 pub const GRADE_STRUGGLING_ENTER_PCT: f64 = 25.0;
@@ -84,10 +88,14 @@ pub const GRADE_STRUGGLING_STAY_PCT: f64 = 20.0;
 pub const GRADE_OUTAGE_MIN_DROPS: u32 = 3;
 pub const GRADE_FLAPPING_OUTAGES: usize = 2;
 // The text columns (status, quality) and the grades behind them describe
-// recent behaviour: they judge only the last GRADE_SPAN_SECS of the stats
+// recent behaviour: they judge only the last GRADE_SPAN_SECS (or more, see below) of the stats
 // window (all of it, if shorter), whatever --window is. Lifetime mode keeps a
 // window of this length for them.
 pub const GRADE_SPAN_SECS: u64 = 300;
+// Slow pollers need longer to collect enough results to grade, so the span is
+// at least this many probe intervals (`state::grade_span_secs`). Above
+// GRADE_LOSS_MIN_SAMPLES, so uneven arrival times don't take the count below it.
+pub const GRADE_SPAN_PROBES: u64 = 25;
 // Quality grades judge every reply in the grading span (above), and jitpct
 // every reply in the stats window (or the whole run); both need at least this
 // many to say anything.
