@@ -498,7 +498,6 @@ impl App {
                 logo: LogoAnim::new(),
                 cursor: 0,
                 sub_menu: None,
-                collapsed: [false; 3],
             },
         )
     }

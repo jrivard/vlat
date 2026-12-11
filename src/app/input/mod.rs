@@ -189,13 +189,11 @@ impl App {
                 dismiss_at,
                 cursor,
                 sub_menu,
-                collapsed,
                 ..
             } => help::HelpKeys {
                 dismiss_at,
                 cursor,
                 sub_menu,
-                collapsed,
                 view: self.fullscreen_view,
                 n_targets: self.states.len(),
                 has_headers: self.tui.in_alt_screen() || self.saver.is_some(),
@@ -263,12 +261,12 @@ fn theme_idx(name: &str) -> usize {
     HELP_THEMES.iter().position(|&n| n == name).unwrap_or(0)
 }
 
-/// Move `cursor` through `len` rows, wrapping around, if `code` is Up/k or
-/// Down/j.  Returns whether it was.
+/// Move `cursor` through `len` rows, stopping at either end, if `code` is
+/// Up/k or Down/j.  Returns whether it was one of those.
 fn move_cursor(cursor: &mut usize, len: usize, code: KeyCode) -> bool {
     *cursor = match code {
-        KeyCode::Up | KeyCode::Char('k') => cursor.checked_sub(1).unwrap_or(len - 1),
-        KeyCode::Down | KeyCode::Char('j') => (*cursor + 1) % len,
+        KeyCode::Up | KeyCode::Char('k') => cursor.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => (*cursor + 1).min(len.saturating_sub(1)),
         _ => return false,
     };
     true

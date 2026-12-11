@@ -29,7 +29,7 @@ use crate::cli::ViewMode;
 use crate::cli::{OutputFormat, SortMode};
 use crate::constants::HELP_DISMISS_SECS;
 use crate::ui::dialogs::{
-    item_section, nav_skip, view_has_axis_menu, view_uses_col_keys, view_uses_scale, view_uses_span,
+    nav_skip, view_has_axis_menu, view_uses_col_keys, view_uses_scale, view_uses_span,
 };
 use crate::ui::{
     help_menu_items, HelpItem, HelpSubMenu, HELP_SORTS, HELP_THEMES, VIEW_PICKER_ORDER,
@@ -40,7 +40,6 @@ pub struct HelpKeys<'a> {
     pub dismiss_at: &'a mut Instant,
     pub cursor: &'a mut usize,
     pub sub_menu: &'a mut Option<HelpSubMenu>,
-    pub collapsed: &'a mut [bool; 3],
 
     pub view: ViewMode,
     pub n_targets: usize,
@@ -115,14 +114,17 @@ impl HelpKeys<'_> {
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => Action::Close,
             KeyCode::Up | KeyCode::Down => {
                 // Not `move_cursor`: 'k' toggles the column keys.
+                let from = *self.cursor;
                 move_cursor(self.cursor, items.len(), code);
-                while nav_skip(&items, *self.cursor, self.collapsed) {
+                while nav_skip(&items, *self.cursor) {
+                    let at = *self.cursor;
                     move_cursor(self.cursor, items.len(), code);
+                    if *self.cursor == at {
+                        // Only separators that way: stay put.
+                        *self.cursor = from;
+                        break;
+                    }
                 }
-                Action::None
-            }
-            KeyCode::Left | KeyCode::Right => {
-                self.toggle_section(&items);
                 Action::None
             }
             KeyCode::Enter => match items.get(*self.cursor) {
@@ -187,30 +189,6 @@ impl HelpKeys<'_> {
         }
     }
 
-    /// Collapse or expand the section the cursor is in, keeping the cursor
-    /// somewhere visible.
-    fn toggle_section(&mut self, items: &[HelpItem]) {
-        let Some(section) = item_section(items, *self.cursor) else {
-            return;
-        };
-        let collapsed = &mut self.collapsed[section as usize];
-        *collapsed = !*collapsed;
-        let new_cursor = if *collapsed {
-            items.iter().position(
-                |i| matches!(i, HelpItem::Separator { sec: Some(s), .. } if *s == section),
-            )
-        } else {
-            // From the section's separator to its first item.
-            (*self.cursor + 1..items.len()).find(|&i| {
-                !matches!(items[i], HelpItem::Separator { .. })
-                    && !nav_skip(items, i, self.collapsed)
-            })
-        };
-        if let Some(cursor) = new_cursor {
-            *self.cursor = cursor;
-        }
-    }
-
     fn open_view_menu(&mut self) -> Action {
         self.open(HelpSubMenu::View {
             cursor: view_idx(self.view),
@@ -271,7 +249,6 @@ mod tests {
         dismiss_at: Instant,
         cursor: usize,
         sub_menu: Option<HelpSubMenu>,
-        collapsed: [bool; 3],
         view: ViewMode,
         n_targets: usize,
         logging: bool,
@@ -283,7 +260,6 @@ mod tests {
                 dismiss_at: Instant::now(),
                 cursor: 0,
                 sub_menu: None,
-                collapsed: [false; 3],
                 view: ViewMode::Graph,
                 n_targets: 2,
                 logging: false,
@@ -295,7 +271,6 @@ mod tests {
                 dismiss_at: &mut self.dismiss_at,
                 cursor: &mut self.cursor,
                 sub_menu: &mut self.sub_menu,
-                collapsed: &mut self.collapsed,
                 view: self.view,
                 n_targets: self.n_targets,
                 has_headers: true,
@@ -432,54 +407,28 @@ mod tests {
         let mut help = Help::new();
         // Shift-T arrives as Null.
         assert_eq!(help.key(KeyCode::Null), (Action::None, true));
-        for code in [KeyCode::Down, KeyCode::Up, KeyCode::Right] {
+        for code in [KeyCode::Down, KeyCode::Up] {
             assert_eq!(help.key(code), (Action::None, false), "{code:?}");
         }
     }
 
     #[test]
-    fn moving_visits_every_item_but_skips_collapsed_sections() {
-        for (collapsed, n_skipped) in [([false; 3], 4), ([true; 3], 0)] {
-            let mut help = Help::new();
-            help.collapsed = collapsed;
-            let items = help.keys().items();
-            let mut visited = vec![help.cursor];
-            loop {
-                help.key(KeyCode::Down);
-                if help.cursor == 0 {
-                    break;
-                }
-                assert!(!nav_skip(&items, help.cursor, &collapsed));
-                visited.push(help.cursor);
-            }
-            if collapsed == [false; 3] {
-                assert_eq!(visited.len(), items.len() - n_skipped);
-            } else {
-                // Help, explain, three sections, quit and close.
-                assert_eq!(visited.len(), 7);
-            }
-            help.key(KeyCode::Up);
-            assert_eq!(help.cursor, items.len() - 1, "wraps");
-        }
-    }
-
-    #[test]
-    fn collapsing_a_section_keeps_the_cursor_visible() {
+    fn moving_visits_every_item_but_skips_separators() {
         let mut help = Help::new();
-        help.select(HelpItem::FreezeToggle);
-        help.key(KeyCode::Left);
-        assert_eq!(help.collapsed, [true, false, false]);
         let items = help.keys().items();
-        assert!(matches!(
-            items[help.cursor],
-            HelpItem::Separator { sec: Some(0), .. }
-        ));
-        help.key(KeyCode::Right);
-        assert_eq!(help.collapsed, [false; 3]);
-        assert!(items[help.cursor] == HelpItem::ToggleColKeys);
-        // The first items aren't in a section.
+        let mut visited = vec![help.cursor];
+        loop {
+            help.key(KeyCode::Down);
+            if help.cursor == *visited.last().unwrap() {
+                break;
+            }
+            assert!(!nav_skip(&items, help.cursor));
+            visited.push(help.cursor);
+        }
+        assert_eq!(visited.len(), items.len() - 4);
+        assert_eq!(help.cursor, items.len() - 1, "stops at the bottom");
         help.cursor = 0;
-        help.key(KeyCode::Left);
-        assert_eq!(help.collapsed, [false; 3]);
+        help.key(KeyCode::Up);
+        assert_eq!(help.cursor, 0, "stops at the top");
     }
 }

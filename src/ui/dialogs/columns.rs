@@ -276,6 +276,7 @@ pub fn draw_stat_column_toggle_dialog(
         &STAT_TOGGLE_SYMBOLS
     };
 
+    let mut focus = Focus::line(0);
     let mut body: Vec<Line> = vec![
         Line::raw(""),
         Line::from(Span::styled(nav_hint.to_owned(), st.hint)),
@@ -294,6 +295,11 @@ pub fn draw_stat_column_toggle_dialog(
     for (pos, &i) in STAT_TOGGLE_ROW_ORDER.iter().enumerate() {
         if let Some(&(_, label)) = STAT_TOGGLE_SECTIONS.iter().find(|(start, _)| *start == pos) {
             body.push(dialog_section_sep(label, ascii, theme));
+        }
+        if pos == cursor {
+            let starts_section = STAT_TOGGLE_SECTIONS.iter().any(|&(s, _)| s == pos);
+            let last = pos + 1 == STAT_TOGGLE_COUNT;
+            focus = Focus::cursor(body.len(), starts_section, pos == 0, last);
         }
         let enabled = stat_toggle_enabled(i, identity, extra_stats, hidden_base);
         let flags = ColToggleFlags {
@@ -315,7 +321,7 @@ pub fn draw_stat_column_toggle_dialog(
     push_stat_toggle_legend(&mut body, space_hidden, not_in_view, no_data, &st);
     body.push(Line::raw(""));
 
-    render_dialog_box(f, area, body, 62, title, theme);
+    render_dialog_box(f, area, body, 62, title, focus, theme);
 }
 
 /// Why an enabled column dialog row may still not be on screen.
@@ -446,6 +452,58 @@ mod stat_toggle_order_tests {
             .cloned()
             .collect();
         assert_eq!(extras, want);
+    }
+
+    /// The dialog in a terminal `h` rows tall, cursor on dialog row `cursor`.
+    fn dialog_lines(h: u16, cursor: usize) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(80, h)).unwrap();
+        let theme = Theme::default();
+        term.draw(|f| {
+            let on = ColumnsOn {
+                identity: &[true; 5],
+                extra_stats: &crate::cli::default_extra_stats(),
+                hidden_base: &[],
+            };
+            let hidden = ColumnsHidden {
+                space: 1 << 9,
+                no_data: 0,
+                not_in_view: 0,
+                by_headers: false,
+            };
+            draw_stat_column_toggle_dialog(f, f.area(), cursor, &on, hidden, false, &theme)
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_short_terminal_scrolls_to_keep_the_cursor_in_view() {
+        let shows = |lines: &[String], s: &str| lines.iter().any(|l| l.contains(s));
+        let name = |cursor: usize| {
+            format!(
+                "] {:<7} ",
+                STAT_TOGGLE_LABELS[stat_toggle_id(cursor)].0.trim()
+            )
+        };
+        // Tall enough: everything, no scrolling.
+        let tall = dialog_lines(60, 0);
+        assert!(shows(&tall, "navigate") && shows(&tall, "too narrow"));
+        for cursor in 0..STAT_TOGGLE_COUNT {
+            let lines = dialog_lines(16, cursor);
+            assert!(shows(&lines, &name(cursor)), "cursor {cursor} off screen");
+        }
+        let top = dialog_lines(16, 0);
+        assert!(shows(&top, "navigate"), "starts at the top");
+        assert!(!shows(&top, "] status "));
+        // A section's first row brings its header along.
+        let extras = dialog_lines(16, STAT_TOGGLE_SECTIONS[2].0);
+        assert!(shows(&extras, "\u{2500} extras"));
+        // The last row brings the legend under it.
+        let last = dialog_lines(16, STAT_TOGGLE_COUNT - 1);
+        assert!(shows(&last, "too narrow") && !shows(&last, "navigate"));
     }
 
     #[test]

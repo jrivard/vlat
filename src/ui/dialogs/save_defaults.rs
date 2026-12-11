@@ -175,6 +175,7 @@ pub fn draw_save_defaults_dialog(
     let file_scale = file.scale.map(|v| scale_setting_str(Some(v)));
 
     let mut body = save_defaults_header(config_path, ascii, &st);
+    let first_row = body.len();
     body.push(view_row(
         &st,
         current.view,
@@ -249,7 +250,14 @@ pub fn draw_save_defaults_dialog(
     );
 
     let title = dialog_title(" d \u{2014} save defaults ", theme);
-    render_dialog_box(f, area, body, 72, title, theme);
+    let save = cursor == SAVE_DEFAULTS_SAVE_ROW;
+    let row = if save {
+        body.len() - 2 // above the closing blank
+    } else {
+        first_row + cursor
+    };
+    let focus = Focus::cursor(row, false, cursor == 0, save);
+    render_dialog_box(f, area, body, 72, title, focus, theme);
 }
 
 /// The view row: a toggle, or greyed out when the current view (pong) has no

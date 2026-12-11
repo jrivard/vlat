@@ -210,6 +210,8 @@ pub fn draw_span_picker_dialog(
         }));
     }
 
+    // Short of room, scroll as far as it takes to show the dial whole.
+    let focus = body.len() as u16 - 1;
     body.push(Line::raw(""));
     let limit = if p.lifetime {
         format!("   max: {} (the window setting is lifetime)", hms(p.max))
@@ -220,7 +222,7 @@ pub fn draw_span_picker_dialog(
     body.push(Line::raw(""));
     body.push(dial_nav_line(theme, ascii));
 
-    draw_picker_frame(f, area, theme, " x \u{2014} time axis ", body);
+    draw_picker_frame(f, area, theme, " x \u{2014} time axis ", body, focus);
 }
 
 #[cfg(all(test, feature = "native"))]

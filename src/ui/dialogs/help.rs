@@ -19,10 +19,9 @@ use super::*;
 use crate::cli::ViewMode;
 use crate::ui::{logo::LogoAnim, Theme};
 use ratatui::{
-    layout::{Alignment, Rect},
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
     Frame,
 };
 
@@ -169,7 +168,6 @@ pub struct HelpDialog<'a> {
     pub logo: &'a LogoAnim,
     pub cursor: usize,
     pub sub_menu: Option<&'a HelpSubMenu>,
-    pub collapsed: &'a [bool; 3],
     pub secs_left: u64,
     pub current_view: ViewMode,
     /// "n/a" when there's nothing to sort (one target).
@@ -189,7 +187,6 @@ pub fn draw_help_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, h
     let &HelpDialog {
         cursor,
         sub_menu,
-        collapsed,
         current_view,
         sort_name,
         frozen,
@@ -234,7 +231,7 @@ pub fn draw_help_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, h
         max_range,
         span_secs,
     };
-    let body = help_menu_body(&items, cursor, collapsed, &menu, ascii, theme, st);
+    let body = help_menu_body(&items, cursor, &menu, ascii, theme, st);
     render_help_menu(f, area, body, help, ascii, theme, st.hint);
 }
 
@@ -289,19 +286,19 @@ fn draw_help_submenu(
         Line::from(Span::styled(nav_str.to_owned(), st.hint)),
         Line::raw(""),
     ];
-    let (title, width) = if let HelpSubMenu::View { cursor: sc } = sub {
+    let (title, width, focus) = if let HelpSubMenu::View { cursor: sc } = sub {
         // View sub-menu: sectioned layout (compact / graph / compare)
-        push_help_view_rows(&mut body, *sc, target_count, ascii, theme, st);
-        (" keys \u{203a} view ", 62u16)
+        let focus = push_help_view_rows(&mut body, *sc, target_count, ascii, theme, st);
+        (" keys \u{203a} view ", 62u16, focus)
     } else {
         let (title, items, sub_cursor) = help_submenu_items(sub, is_logging);
-        push_help_list_rows(&mut body, &items, sub_cursor, st);
-        (title, 60)
+        let focus = push_help_list_rows(&mut body, &items, sub_cursor, st);
+        (title, 60, focus)
     };
     body.push(Line::raw(""));
 
     let title = Line::from(Span::styled(title, dialog_title_style(theme)));
-    let dialog_area = render_dialog_box(f, area, body, width, title, theme);
+    let dialog_area = render_dialog_box(f, area, body, width, title, focus, theme);
     render_help_logo(f, area, dialog_area, ascii, logo, theme);
 }
 
@@ -313,7 +310,8 @@ fn push_help_view_rows(
     ascii: bool,
     theme: &Theme,
     st: HelpStyles,
-) {
+) -> Focus {
+    let mut focus = Focus::line(0);
     let sc = sc.min(VIEW_PICKER_ORDER.len().saturating_sub(1));
     for &(sec_name, start, count) in VIEW_GROUPS {
         body.push(dialog_section_sep(sec_name, ascii, theme));
@@ -327,6 +325,8 @@ fn push_help_view_rows(
                 &HELP_VIEWS[help_idx]
             };
             if display_idx == sc {
+                let last = display_idx + 1 == VIEW_PICKER_ORDER.len();
+                focus = Focus::cursor(body.len(), display_idx == start, display_idx == 0, last);
                 body.push(
                     Line::from(vec![
                         Span::styled(format!("{}{}  {:<5}", st.pref_s, k, name), st.sel),
@@ -343,6 +343,7 @@ fn push_help_view_rows(
             }
         }
     }
+    focus
 }
 
 /// Title, (name, description) items and cursor of the sort, theme and
@@ -384,10 +385,12 @@ fn push_help_list_rows(
     items: &[(&'static str, &'static str)],
     cursor: usize,
     st: HelpStyles,
-) {
+) -> Focus {
+    let mut focus = Focus::line(0);
     let sc = cursor.min(items.len().saturating_sub(1));
     for (i, (name, desc)) in items.iter().enumerate() {
         if i == sc {
+            focus = Focus::cursor(body.len(), false, i == 0, i + 1 == items.len());
             let mut spans: Vec<Span<'static>> =
                 vec![Span::styled(format!("{}{:<6}", st.pref_s, name), st.sel)];
             if !desc.is_empty() {
@@ -405,116 +408,61 @@ fn push_help_list_rows(
             body.push(Line::from(spans));
         }
     }
+    focus
 }
 
 /// The main menu's rows, and the row index the cursor lands on so the dialog
-/// can scroll to keep it in view - `cursor` is an index into `items`, not the
-/// rows (separators fold and collapsed items disappear), so this has to be
-/// tracked as rows are actually emitted.
+/// can scroll to keep it in view - `cursor` is an index into `items`, which
+/// counts separators, so this is tracked as rows are emitted.
 fn help_menu_body(
     items: &[HelpItem],
     cursor: usize,
-    collapsed: &[bool; 3],
     menu: &HelpMenuState,
     ascii: bool,
     theme: &Theme,
     st: HelpStyles,
 ) -> HelpMenuBody {
-    let mut sel_row: Option<u16> = None;
+    let mut focus = Focus::line(0);
     let mut body: Vec<Line<'static>> = Vec::new();
+    let mut first = true;
     for (i, item) in items.iter().enumerate() {
+        if let HelpItem::Separator { label } = item {
+            body.push(help_separator_line(label, ascii, theme));
+            continue;
+        }
         let is_sel = i == cursor;
-
-        if let HelpItem::Separator { label, sec } = item {
-            let sec_collapsed = sec.is_some_and(|s| collapsed[s as usize]);
-            if is_sel && sec_collapsed {
-                sel_row = Some(body.len() as u16);
-            }
-            // A collapsed header hints at how many items it's hiding.
-            let hidden = sec_collapsed.then(|| section_len(items, i));
-            body.push(help_separator_line(
-                label, *sec, hidden, is_sel, ascii, theme, st,
-            ));
-            continue;
-        }
-
-        // Skip items that belong to a collapsed section
-        if nav_skip(items, i, collapsed) {
-            continue;
-        }
-
         if is_sel {
-            sel_row = Some(body.len() as u16);
+            let after_sep = i > 0 && matches!(items[i - 1], HelpItem::Separator { .. });
+            focus = Focus::cursor(body.len(), after_sep, first, i + 1 == items.len());
         }
+        first = false;
         let line = st.row(is_sel, help_item_row(item, menu, ascii));
         body.push(if is_sel { line.style(st.sel_bg) } else { line });
     }
-    HelpMenuBody {
-        lines: body,
-        sel_row,
-    }
+    HelpMenuBody { lines: body, focus }
 }
 
 /// The help main menu's rows, and the row the cursor is on (if any is).
 struct HelpMenuBody {
     pub(super) lines: Vec<Line<'static>>,
-    sel_row: Option<u16>,
+    focus: Focus,
 }
 
-/// How many items follow the separator at `i`, up to the next separator.
-fn section_len(items: &[HelpItem], i: usize) -> usize {
-    items
-        .iter()
-        .skip(i + 1)
-        .take_while(|it| !matches!(it, HelpItem::Separator { .. }))
-        .count()
-}
-
-/// A separator / section header row of the main menu. `hidden`: how many
-/// items a collapsed section hides; None when it's open.
-fn help_separator_line(
-    label: &str,
-    sec: Option<u8>,
-    hidden: Option<usize>,
-    is_sel: bool,
-    ascii: bool,
-    theme: &Theme,
-    st: HelpStyles,
-) -> Line<'static> {
-    if sec.is_none() {
-        // Plain non-collapsible divider - same rule color and full
-        // width as the named section separators below, so it reads
-        // as part of the same visual family instead of a stray mark.
-        let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
-        let fill = if ascii {
-            "-".repeat(55)
-        } else {
-            "\u{2500}".repeat(55)
-        };
-        return Line::from(Span::styled(format!("  {}", fill), rule_sty));
-    }
-    let Some(count) = hidden else {
+/// A separator row of the main menu: a section header, or a plain divider
+/// when `label` is empty.
+fn help_separator_line(label: &str, ascii: bool, theme: &Theme) -> Line<'static> {
+    if !label.is_empty() {
         return dialog_section_sep(label, ascii, theme);
-    };
-    let open_icon = if ascii { "> " } else { "\u{25b8} " };
-    let expand_hint = if ascii {
-        format!("  [+{}]", count)
-    } else {
-        format!("  \u{25b9} ({})", count)
-    };
-    if is_sel {
-        Line::from(vec![
-            Span::styled(format!("{}{}", st.pref_s, label), st.sel),
-            Span::styled(expand_hint, st.sel),
-            Span::raw("  "),
-        ])
-        .style(st.sel_bg)
-    } else {
-        Line::from(vec![
-            Span::styled(format!("  {}{}", open_icon, label), st.hint),
-            Span::styled(expand_hint, st.hint),
-        ])
     }
+    // Same rule color and full width as the named section separators, so it
+    // reads as part of the same visual family instead of a stray mark.
+    let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
+    let fill = if ascii {
+        "-".repeat(55)
+    } else {
+        "\u{2500}".repeat(55)
+    };
+    Line::from(Span::styled(format!("  {}", fill), rule_sty))
 }
 
 /// What a (non-separator) main-menu item shows.
@@ -603,7 +551,7 @@ fn help_item_row(item: &HelpItem, menu: &HelpMenuState, ascii: bool) -> HelpRow 
 }
 
 /// The main help menu box: title with countdown and nav hints, logo above,
-/// body scrolled to keep `sel_row` in view, and a scrollbar when it doesn't fit.
+/// body scrolled to keep `sel_row` in view, with a scrollbar when it doesn't fit.
 fn render_help_menu(
     f: &mut Frame,
     area: Rect,
@@ -613,71 +561,23 @@ fn render_help_menu(
     theme: &Theme,
     hint: Style,
 ) {
-    let HelpMenuBody {
-        lines: body,
-        sel_row,
-    } = body;
+    let HelpMenuBody { lines: body, focus } = body;
     let &HelpDialog {
         logo, secs_left, ..
     } = help;
-    let content_h = body.len() as u16;
-    let ideal_h = content_h + 2;
-    let dialog_h = ideal_h.min(area.height);
-    let dialog_w = 60u16.min(area.width.saturating_sub(4));
-    let visible_rows = dialog_h.saturating_sub(2);
-    // Scroll just far enough to keep the selected row on screen - otherwise
-    // the cursor can land past the visible window (e.g. a short terminal)
-    // with no highlighted row anywhere in the dialog.
-    let max_scroll = content_h.saturating_sub(visible_rows);
-    let scroll = sel_row
-        .map(|r| (r + 1).saturating_sub(visible_rows))
-        .unwrap_or(0)
-        .min(max_scroll);
-
-    let scroll_hint = Style::default()
-        .fg(theme.c(theme.dlg_timer))
-        .add_modifier(Modifier::DIM);
     let nav_hint_str = if ascii {
-        "  Up/Down   Enter   </> collapse"
+        "  Up/Down   Enter"
     } else {
-        "  \u{2191}\u{2193}   Enter   \u{2190}\u{2192} collapse"
+        "  \u{2191}\u{2193}   Enter"
     };
-    let mut title_spans: Vec<Span<'static>> = vec![
+    let title = Line::from(vec![
         Span::styled(" keys ", dialog_title_style(theme)),
         Span::styled(
             format!(" {}s ", secs_left),
             Style::default().fg(theme.c(theme.dlg_timer)),
         ),
         Span::styled(nav_hint_str.to_owned(), hint),
-    ];
-    if content_h > visible_rows {
-        title_spans.push(Span::styled(" \u{2191}\u{2193} scroll ", scroll_hint));
-    }
-    let title = Line::from(title_spans);
-
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
+    ]);
+    let dialog_area = render_dialog_box(f, area, body, 60, title, focus, theme);
     render_help_logo(f, area, dialog_area, ascii, logo, theme);
-
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
-            .scroll((scroll, 0))
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
-    if content_h > visible_rows {
-        let mut sb_state = ScrollbarState::new(content_h as usize).position(scroll as usize);
-        f.render_stateful_widget(
-            Scrollbar::new(ScrollbarOrientation::VerticalRight)
-                .style(Style::default().fg(theme.c(theme.dlg_help_label))),
-            dialog_area,
-            &mut sb_state,
-        );
-    }
 }

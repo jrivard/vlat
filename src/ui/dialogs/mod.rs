@@ -62,10 +62,10 @@ pub enum HelpSubMenu {
 pub enum HelpItem {
     ToggleHelp,
     Explain,
-    /// Section separator. `sec` is the collapsible-section index, or `None` for a plain divider.
+    /// Section separator: a named section header, or a plain divider when
+    /// `label` is empty.
     Separator {
         label: &'static str,
-        sec: Option<u8>,
     },
     ToggleColKeys,
     ToggleExtraStats,
@@ -85,45 +85,9 @@ pub enum HelpItem {
     CloseHelp,
 }
 
-/// Returns the section index (0/1/2) that owns the item at `idx`,
-/// or `None` for items before the first collapsible separator.
-pub fn item_section(items: &[HelpItem], idx: usize) -> Option<u8> {
-    match items.get(idx) {
-        Some(HelpItem::Separator { sec, .. }) => *sec,
-        _ => {
-            let mut cur = None;
-            for (i, item) in items.iter().enumerate() {
-                if i == idx {
-                    return cur;
-                }
-                if let HelpItem::Separator { sec, .. } = item {
-                    cur = *sec;
-                }
-            }
-            None
-        }
-    }
-}
-
 /// Returns true if the item at `idx` should be skipped during Up/Down navigation.
-pub fn nav_skip(items: &[HelpItem], idx: usize, collapsed: &[bool; 3]) -> bool {
-    match items.get(idx) {
-        Some(HelpItem::Separator { sec: None, .. }) => true,
-        Some(HelpItem::Separator { sec: Some(s), .. }) => !collapsed[*s as usize],
-        Some(_) => {
-            let mut cur_sec = None;
-            for (i, item) in items.iter().enumerate() {
-                if i == idx {
-                    break;
-                }
-                if let HelpItem::Separator { sec, .. } = item {
-                    cur_sec = *sec;
-                }
-            }
-            cur_sec.is_some_and(|s| collapsed[s as usize])
-        }
-        None => true,
-    }
+pub fn nav_skip(items: &[HelpItem], idx: usize) -> bool {
+    matches!(items.get(idx), None | Some(HelpItem::Separator { .. }))
 }
 
 /// Keys reflect display order (see VIEW_DISPLAY_ORDER below), not array index.
@@ -289,10 +253,7 @@ pub fn help_menu_items(
     let mut items = vec![
         HelpItem::ToggleHelp,
         HelpItem::Explain,
-        HelpItem::Separator {
-            label: "toggles",
-            sec: Some(0),
-        },
+        HelpItem::Separator { label: "toggles" },
     ];
     if show_col_keys {
         items.push(HelpItem::ToggleColKeys);
@@ -303,10 +264,7 @@ pub fn help_menu_items(
     }
     items.extend([
         HelpItem::FreezeToggle,
-        HelpItem::Separator {
-            label: "display",
-            sec: Some(1),
-        },
+        HelpItem::Separator { label: "display" },
         HelpItem::ViewMenu,
     ]);
     if show_axis_menu {
@@ -320,17 +278,11 @@ pub fn help_menu_items(
         items.push(HelpItem::SetSpan);
     }
     items.extend([
-        HelpItem::Separator {
-            label: "utilities",
-            sec: Some(2),
-        },
+        HelpItem::Separator { label: "utilities" },
         HelpItem::SaveDefaults,
         HelpItem::ReResolve,
         HelpItem::LoggingMenu,
-        HelpItem::Separator {
-            label: "",
-            sec: None,
-        },
+        HelpItem::Separator { label: "" },
         HelpItem::Quit,
         HelpItem::CloseHelp,
     ]);
@@ -419,7 +371,6 @@ pub enum DialogMode {
         logo: LogoAnim,
         cursor: usize,
         sub_menu: Option<HelpSubMenu>,
-        collapsed: [bool; 3],
     },
     Explain {
         scroll: u16,
@@ -536,8 +487,59 @@ fn dialog_title(text: &'static str, theme: &Theme) -> Line<'static> {
     Line::from(Span::styled(text, dialog_title_style(theme)))
 }
 
+/// The body lines a dialog keeps in view when it's too short for all of them:
+/// `top..=bottom`, `bottom` past the end meaning the last line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Focus {
+    top: usize,
+    bottom: usize,
+}
+
+impl Focus {
+    fn line(i: usize) -> Self {
+        Self { top: i, bottom: i }
+    }
+
+    /// A cursor on line `row`, with what goes with it: everything above the
+    /// first item (the hints), the section header just above an item that
+    /// starts one, and everything below the last (a legend, the blank).
+    fn cursor(row: usize, header_above: bool, first: bool, last: bool) -> Self {
+        let top = if first {
+            0
+        } else {
+            row - usize::from(header_above)
+        };
+        let bottom = if last { usize::MAX } else { row };
+        Self { top, bottom }
+    }
+}
+
+thread_local! {
+    /// The title tag of the dialog last drawn, and how far it was scrolled.
+    /// One dialog is open at a time; remembering where it was lets it stay
+    /// put while the cursor moves within view, instead of snapping around.
+    static DIALOG_SCROLL: std::cell::RefCell<(String, u16)> = Default::default();
+}
+
+/// How far to scroll `content_h` lines shown `visible` at a time, from
+/// `prev`, so `focus` is in view: no further than it takes, and its top when
+/// it can't all fit.
+fn scroll_to_show(focus: Focus, prev: u16, content_h: u16, visible: u16) -> u16 {
+    let max = content_h.saturating_sub(visible);
+    let bottom = focus.bottom.min(content_h.saturating_sub(1) as usize) as u16;
+    let top = (focus.top as u16).min(bottom);
+    let mut scroll = prev.min(max);
+    if bottom >= scroll + visible {
+        scroll = (bottom + 1).saturating_sub(visible);
+    }
+    scroll.min(top).min(max)
+}
+
 /// Draws `body` in a bordered dialog box centered in `area`: `width` wide (at
 /// most the screen less 4) and as tall as its content (at most the screen).
+/// Too short for all of it, the body scrolls just far enough to show `focus`
+/// (the cursor's line, say), from where it was last drawn when the same
+/// dialog was, and a scrollbar marks the right edge.
 /// Returns the box's area.
 fn render_dialog_box(
     f: &mut Frame,
@@ -545,13 +547,27 @@ fn render_dialog_box(
     body: Vec<Line<'_>>,
     width: u16,
     title: Line<'_>,
+    focus: Focus,
     theme: &Theme,
 ) -> Rect {
+    use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
     let content_h = body.len() as u16;
     let ideal_h = content_h + 2;
     let dialog_h = ideal_h.min(area.height);
     let dialog_w = width.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
+    let visible = dialog_h.saturating_sub(2);
+    let tag: String = title
+        .spans
+        .first()
+        .map(|s| s.content.to_string())
+        .unwrap_or_default();
+    let scroll = DIALOG_SCROLL.with_borrow_mut(|(last_tag, last)| {
+        let prev = if *last_tag == tag { *last } else { 0 };
+        *last = scroll_to_show(focus, prev, content_h, visible);
+        *last_tag = tag;
+        *last
+    });
 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
@@ -562,9 +578,20 @@ fn render_dialog_box(
                     .border_style(Style::default().fg(theme.dlg_help_title))
                     .title(title),
             )
+            .scroll((scroll, 0))
             .alignment(Alignment::Left),
         dialog_area,
     );
+    if content_h > visible {
+        let mut sb = ScrollbarState::new(content_h.saturating_sub(visible) as usize + 1)
+            .position(scroll as usize);
+        f.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .style(Style::default().fg(theme.c(theme.dlg_help_label))),
+            dialog_area,
+            &mut sb,
+        );
+    }
     dialog_area
 }
 

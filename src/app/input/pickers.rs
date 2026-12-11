@@ -150,16 +150,17 @@ mod tests {
     }
 
     #[test]
-    fn moving_wraps_and_applies_the_selection() {
+    fn moving_stops_at_the_ends_and_applies_the_selection() {
         let mut cursor = 0;
-        assert_eq!(sort_key(&mut cursor, UP), Action::SetSort(SortMode::Lost));
-        assert_eq!(cursor, HELP_SORTS.len() - 1);
-        let first = Action::SetSort(SortMode::None);
-        assert_eq!(sort_key(&mut cursor, KeyCode::Char('j')), first);
+        assert_eq!(sort_key(&mut cursor, UP), Action::SetSort(SortMode::None));
+        assert_eq!(cursor, 0, "stops at the top");
+        let mut cursor = HELP_SORTS.len() - 1;
+        let last = Action::SetSort(SortMode::Lost);
+        assert_eq!(sort_key(&mut cursor, KeyCode::Char('j')), last);
+        assert_eq!(cursor, HELP_SORTS.len() - 1, "stops at the bottom");
 
-        let last = HELP_THEMES.len() - 1;
         let up = theme_key(&mut 0, KeyCode::Char('k'));
-        assert_eq!(up, Action::PreviewTheme(last));
+        assert_eq!(up, Action::PreviewTheme(0));
         assert_eq!(
             view_key(&mut 0, DOWN),
             Action::PreviewView(VIEW_PICKER_ORDER[1])

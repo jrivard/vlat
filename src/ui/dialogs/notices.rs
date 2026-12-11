@@ -515,28 +515,8 @@ pub fn draw_filename_dialog(
         )),
     ];
 
-    let content_h = body.len() as u16;
-    let ideal_h = content_h + 2;
-    let dialog_h = ideal_h.min(area.height);
-    let dialog_w = 54u16.min(area.width.saturating_sub(4));
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
-
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(Span::styled(
-                        title,
-                        Style::default()
-                            .fg(Color::Black)
-                            .bg(theme.dlg_help_title)
-                            .add_modifier(Modifier::BOLD),
-                    )),
-            )
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
+    // The filename being typed is the last line.
+    let focus = body.len() as u16 - 1;
+    let title = Line::from(Span::styled(title, dialog_title_style(theme)));
+    render_dialog_box(f, area, body, 54, title, Focus::line(focus.into()), theme);
 }

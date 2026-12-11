@@ -237,7 +237,6 @@ fn render_help(f: &mut Frame, area: Rect, dc: &DialogCtx) {
         logo,
         cursor,
         sub_menu,
-        collapsed,
         ..
     } = dialog
     else {
@@ -254,7 +253,6 @@ fn render_help(f: &mut Frame, area: Rect, dc: &DialogCtx) {
         logo,
         cursor: *cursor,
         sub_menu: sub_menu.as_ref(),
-        collapsed,
         secs_left,
         current_view,
         sort_name,

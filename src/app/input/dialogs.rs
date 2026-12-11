@@ -108,20 +108,8 @@ pub fn save_defaults_key(dialog: &mut SaveDefaultsDialog, code: KeyCode) -> Acti
     // Without a view to save, its row (the first) is skipped.
     let first_row = usize::from(view_name.is_none());
     match code {
-        KeyCode::Up | KeyCode::Char('k') => {
-            *cursor = if *cursor <= first_row {
-                SAVE_ROW
-            } else {
-                *cursor - 1
-            };
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            *cursor = if *cursor >= SAVE_ROW {
-                first_row
-            } else {
-                *cursor + 1
-            };
-        }
+        KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1).max(first_row),
+        KeyCode::Down | KeyCode::Char('j') => *cursor = (*cursor + 1).min(SAVE_ROW),
         KeyCode::Char(' ') | KeyCode::Enter => {
             let choice = match *cursor {
                 0 if view_name.is_some() => &mut save.view,
@@ -246,15 +234,16 @@ mod tests {
                 unreachable!()
             };
             let row = |dialog: &SaveDefaultsDialog| dialog.cursor;
-            while row(&dialog) != first {
+            for _ in 0..12 {
+                save_defaults_key(&mut dialog, KeyCode::Up);
+            }
+            assert_eq!(row(&dialog), first, "stops at the top");
+            for _ in 0..12 {
                 save_defaults_key(&mut dialog, KeyCode::Down);
             }
-            save_defaults_key(&mut dialog, KeyCode::Up);
-            assert_eq!(row(&dialog), 9);
+            assert_eq!(row(&dialog), 9, "stops at the bottom");
             let save = save_defaults_key(&mut dialog, KeyCode::Enter);
             assert_eq!(save, Action::WriteDefaults);
-            save_defaults_key(&mut dialog, KeyCode::Down);
-            save_defaults_key(&mut dialog, KeyCode::Up);
             save_defaults_key(&mut dialog, KeyCode::Up);
             assert_eq!(row(&dialog), 8, "history");
             save_defaults_key(&mut dialog, KeyCode::Up);

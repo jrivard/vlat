@@ -18,10 +18,9 @@
 use super::*;
 use crate::ui::Theme;
 use ratatui::{
-    layout::{Alignment, Rect},
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
     Frame,
 };
 
@@ -328,6 +327,8 @@ pub fn draw_scale_picker_dialog(
         }
     }
 
+    // Short of room, scroll as far as it takes to show the dial whole.
+    let focus = body.len() as u16 - 1;
     body.push(Line::raw(""));
     let now_str = match p.mode {
         ScaleMode::Auto => format!("   following the data: {}ms now", fmt_scale_ms(p.auto_now)),
@@ -342,7 +343,7 @@ pub fn draw_scale_picker_dialog(
     };
     body.push(Line::from(Span::styled(nav, hint)));
 
-    draw_picker_frame(f, area, theme, " y \u{2014} chart scale ", body);
+    draw_picker_frame(f, area, theme, " y \u{2014} chart scale ", body, focus);
 }
 
 /// The custom-value field and the hint (or error) line under it, shared by the
@@ -383,36 +384,18 @@ pub(super) fn custom_field_lines(
     ]
 }
 
-/// Bordered, centered box shared by the scale, time-axis and window pickers.
+/// Bordered, centered box shared by the scale, time-axis and window pickers,
+/// scrolled to keep body line `focus` in view when short of room.
 pub(super) fn draw_picker_frame(
     f: &mut Frame,
     area: Rect,
     theme: &Theme,
     title: &'static str,
     body: Vec<Line>,
+    focus: u16,
 ) {
-    let dialog_h = (body.len() as u16 + 2).min(area.height);
-    let dialog_w = 60u16.min(area.width.saturating_sub(4));
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
-    let title = Line::from(Span::styled(
-        title,
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.dlg_help_title)
-            .add_modifier(Modifier::BOLD),
-    ));
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
+    let title = Line::from(Span::styled(title, dialog_title_style(theme)));
+    render_dialog_box(f, area, body, 60, title, Focus::line(focus.into()), theme);
 }
 
 #[cfg(all(test, feature = "native"))]

@@ -928,7 +928,6 @@ mod tests {
             logo: LogoAnim::new(),
             cursor: 0,
             sub_menu: None,
-            collapsed: Default::default(),
         };
         let _ = app.on_ui_tick(now);
         let _ = app.on_fast_tick(now);

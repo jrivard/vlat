@@ -19,10 +19,9 @@ use super::*;
 use crate::cli::ViewMode;
 use crate::ui::{scatter::AxisMetric, Theme};
 use ratatui::{
-    layout::{Alignment, Rect},
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
     Frame,
 };
 
@@ -49,6 +48,7 @@ pub fn draw_sort_picker_dialog(
         (" ", st.hint)
     };
 
+    let mut focus = Focus::line(0);
     let mut body: Vec<Line> = vec![
         Line::raw(""),
         Line::from(Span::styled(nav_str.to_owned(), st.hint)),
@@ -77,13 +77,17 @@ pub fn draw_sort_picker_dialog(
         body.push(Line::from(Span::styled(sep_str, st.hint)));
         for (i, &(name, desc)) in HELP_SORTS.iter().enumerate().skip(start).take(count) {
             let sym = symbols.get(i).copied().unwrap_or(" ");
+            if i == cursor {
+                let last = i + 1 == HELP_SORTS.len();
+                focus = Focus::cursor(body.len(), i == start, i == 0, last);
+            }
             body.push(st.row(name, sym, desc, i == cursor));
         }
     }
     body.push(Line::raw(""));
 
     let title = dialog_title(" s \u{2014} select sort order ", theme);
-    render_dialog_box(f, area, body, 66, title, theme);
+    render_dialog_box(f, area, body, 66, title, focus, theme);
 }
 
 /// Styles and glyphs of the sort picker.
@@ -197,6 +201,7 @@ pub fn draw_theme_picker_dialog(
 
     let cursor = cursor.min(HELP_THEMES.len().saturating_sub(1));
 
+    let mut focus = Focus::line(0);
     let mut body: Vec<Line> = vec![
         Line::raw(""),
         Line::from(Span::styled(nav_str.to_owned(), hint)),
@@ -206,6 +211,7 @@ pub fn draw_theme_picker_dialog(
     for (i, &name) in HELP_THEMES.iter().enumerate() {
         let is_sel = i == cursor;
         if is_sel {
+            focus = Focus::cursor(body.len(), false, i == 0, i + 1 == HELP_THEMES.len());
             body.push(
                 Line::from(vec![
                     Span::styled(format!("{}{}", pref_s, name), sel_fg),
@@ -222,32 +228,11 @@ pub fn draw_theme_picker_dialog(
     }
     body.push(Line::raw(""));
 
-    let content_h = body.len() as u16;
-    let ideal_h = content_h + 2;
-    let dialog_h = ideal_h.min(area.height);
-    let dialog_w = 44u16.min(area.width.saturating_sub(4));
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
-
     let title = Line::from(Span::styled(
         " t \u{2014} select theme ",
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.dlg_help_title)
-            .add_modifier(Modifier::BOLD),
+        dialog_title_style(theme),
     ));
-
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
+    render_dialog_box(f, area, body, 44, title, focus, theme);
 }
 
 pub fn draw_view_picker_dialog(
@@ -281,6 +266,7 @@ pub fn draw_view_picker_dialog(
 
     let cursor = cursor.min(VIEW_PICKER_ORDER.len().saturating_sub(1));
 
+    let mut focus = Focus::line(0);
     let mut body: Vec<Line> = vec![
         Line::raw(""),
         Line::from(Span::styled(nav_str.to_owned(), hint)),
@@ -305,6 +291,8 @@ pub fn draw_view_picker_dialog(
             };
             let is_sel = display_idx == cursor;
             if is_sel {
+                let last = display_idx + 1 == VIEW_PICKER_ORDER.len();
+                focus = Focus::cursor(body.len(), display_idx == start, display_idx == 0, last);
                 body.push(
                     Line::from(vec![
                         Span::styled(format!("{}{:<2} {:<6}", pref_s, k, name), sel_fg),
@@ -324,32 +312,11 @@ pub fn draw_view_picker_dialog(
     }
     body.push(Line::raw(""));
 
-    let content_h = body.len() as u16;
-    let ideal_h = content_h + 2;
-    let dialog_h = ideal_h.min(area.height);
-    let dialog_w = 62u16.min(area.width.saturating_sub(4));
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
-
     let title = Line::from(Span::styled(
         " v \u{2014} select view ",
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.dlg_help_title)
-            .add_modifier(Modifier::BOLD),
+        dialog_title_style(theme),
     ));
-
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
+    render_dialog_box(f, area, body, 62, title, focus, theme);
 }
 
 /// Scatter-view axis picker: two side-by-side columns of metrics (X, Y) plus
@@ -431,7 +398,11 @@ pub fn draw_axis_picker_dialog(
     body.push(Line::raw(""));
 
     let title = dialog_title(" a \u{2014} select scatter axes ", theme);
-    render_dialog_box(f, area, body, 56, title, theme);
+    // Below the nav hint and the column headings.
+    let row = if field == AxisField::X { x_row } else { y_row };
+    let last = row + 1 == AxisMetric::ALL.len();
+    let focus = Focus::cursor(4 + row, false, row == 0, last);
+    render_dialog_box(f, area, body, 56, title, focus, theme);
 }
 
 /// The scatter view's axes, as the axis picker shows them.
@@ -520,6 +491,7 @@ pub fn draw_metric_picker_dialog(
 
     let cursor = cursor.min(AxisMetric::ALL.len().saturating_sub(1));
 
+    let mut focus = Focus::line(0);
     let mut body: Vec<Line> = vec![
         Line::raw(""),
         Line::from(Span::styled(nav_str.to_owned(), hint)),
@@ -529,6 +501,8 @@ pub fn draw_metric_picker_dialog(
     for (i, &m) in AxisMetric::ALL.iter().enumerate() {
         let is_sel = i == cursor;
         if is_sel {
+            let last = i + 1 == AxisMetric::ALL.len();
+            focus = Focus::cursor(body.len(), false, i == 0, last);
             body.push(
                 Line::from(vec![
                     Span::styled(format!("{}{}", pref_s, m.label()), sel_fg),
@@ -545,30 +519,78 @@ pub fn draw_metric_picker_dialog(
     }
     body.push(Line::raw(""));
 
-    let content_h = body.len() as u16;
-    let ideal_h = content_h + 2;
-    let dialog_h = ideal_h.min(area.height);
-    let dialog_w = 30u16.min(area.width.saturating_sub(4));
-    let dialog_area = centered_rect(dialog_w, dialog_h, area);
-
     let title = Line::from(Span::styled(
         format!(" a \u{2014} select {} metric ", view),
-        Style::default()
-            .fg(Color::Black)
-            .bg(theme.dlg_help_title)
-            .add_modifier(Modifier::BOLD),
+        dialog_title_style(theme),
     ));
+    render_dialog_box(f, area, body, 30, title, focus, theme);
+}
 
-    f.render_widget(Clear, dialog_area);
-    f.render_widget(
-        Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
-            .alignment(Alignment::Left),
-        dialog_area,
-    );
+#[cfg(all(test, feature = "native"))]
+mod scroll_tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn scrolls_only_as_far_as_the_focus_needs() {
+        let at = Focus::line;
+        // 10 lines, 4 in view, from the top.
+        assert_eq!(scroll_to_show(at(0), 0, 10, 4), 0);
+        assert_eq!(scroll_to_show(at(3), 0, 10, 4), 0);
+        assert_eq!(scroll_to_show(at(4), 0, 10, 4), 1);
+        assert_eq!(scroll_to_show(at(9), 0, 10, 4), 6);
+        assert_eq!(scroll_to_show(at(9), 0, 3, 4), 0, "fits: no scrolling");
+        // Stays put while the focus is in view, else moves just enough.
+        assert_eq!(scroll_to_show(at(7), 6, 10, 4), 6);
+        assert_eq!(scroll_to_show(at(5), 6, 10, 4), 5);
+        // What goes with it: the top wins when it can't all fit.
+        let span = Focus { top: 2, bottom: 7 };
+        assert_eq!(scroll_to_show(span, 0, 10, 4), 2);
+        let to_end = Focus {
+            top: 8,
+            bottom: usize::MAX,
+        };
+        assert_eq!(scroll_to_show(to_end, 0, 10, 4), 6);
+    }
+
+    #[test]
+    fn moving_up_from_the_bottom_keeps_the_footer_until_it_must_go() {
+        let draw = |cursor: usize| {
+            let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            term.draw(|f| draw_theme_picker_dialog(f, f.area(), false, &Theme::default(), cursor))
+                .unwrap();
+            let buf = term.backend().buffer();
+            (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let last = HELP_THEMES.len() - 1;
+        let bottom = draw(last);
+        // One up: not scrolled, so the blank under the list stays.
+        assert_eq!(draw(last - 1)[1], bottom[1]);
+        // Far enough up that it has to scroll.
+        let top = draw(0);
+        assert!(top.iter().any(|l| l.contains("to preview")));
+    }
+
+    #[test]
+    fn a_short_terminal_keeps_the_sort_cursor_in_view() {
+        for (cursor, &(name, desc)) in HELP_SORTS.iter().enumerate() {
+            let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            term.draw(|f| {
+                draw_sort_picker_dialog(f, f.area(), false, &Theme::default(), cursor, false)
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            let screen: String = (0..buf.area.height)
+                .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+                .map(|p| buf[p].symbol())
+                .collect();
+            assert!(screen.contains(desc), "cursor {cursor} ({name}) off screen");
+        }
+    }
 }

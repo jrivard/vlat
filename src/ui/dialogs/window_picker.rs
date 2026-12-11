@@ -186,6 +186,8 @@ pub fn draw_window_picker_dialog(
         }));
     }
 
+    // Short of room, scroll as far as it takes to show the dial whole.
+    let focus = body.len() as u16 - 1;
     body.push(Line::raw(""));
     let current = if p.current == 0 {
         "lifetime".to_string()
@@ -202,7 +204,7 @@ pub fn draw_window_picker_dialog(
     body.push(Line::raw(""));
     body.push(dial_nav_line(theme, ascii));
 
-    draw_picker_frame(f, area, theme, " w \u{2014} stats window ", body);
+    draw_picker_frame(f, area, theme, " w \u{2014} stats window ", body, focus);
 }
 
 #[cfg(all(test, feature = "native"))]
