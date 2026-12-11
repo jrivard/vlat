@@ -253,7 +253,7 @@ pub fn print_saved_summary(sess: &crate::session::SessionFile, args: &Args) {
         exec_cmds.push(d.exec_cmd.clone());
         states.push(s);
     }
-    let nc = args.no_color;
+    let nc = args.colorless();
     let dim = |s: &str| -> String {
         if nc {
             s.to_string()
@@ -413,7 +413,7 @@ pub(super) fn print_summary(
     if states.len() == 1 && !any_deleted {
         return print_single_summary(&states[0], mode_labels, args, elapsed_secs, opts);
     }
-    let ansi = Ansi(args.no_color);
+    let ansi = Ansi(args.colorless());
 
     let all = summary_rows(live, deleted);
 
@@ -530,7 +530,7 @@ fn print_single_summary(
         term_w,
     ) {
         widest = widest.max(line.width());
-        println!("{}", line_to_ansi(&line, args.no_color));
+        println!("{}", line_to_ansi(&line, args.colorless()));
     }
     widest
 }

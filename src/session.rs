@@ -944,7 +944,10 @@ pub fn run_picker(
         let settling = tui.check_resize() && !tui.resize_settled();
         if !settling {
             tui.finish_resize()?;
-            tui.draw(|f| draw_picker(f, &st, &view))?;
+            tui.draw(|f| {
+                draw_picker(f, &st, &view);
+                crate::ui::theme::finish_frame(f, &st.theme);
+            })?;
         }
 
         // Poll so a transient status message expires without a keypress, and

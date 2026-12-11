@@ -93,6 +93,7 @@ impl App {
                 if saver.draw(f, disp, &ctx) {
                     render_ambient_logo(f, disp.len(), ctx.show_headers, logo, args);
                 }
+                crate::ui::theme::finish_frame(f, &args.theme);
             });
         }
         let show_all = self.fullscreen_all || (args.fullscreen && disp.len() > 1);
@@ -111,6 +112,7 @@ impl App {
             } else {
                 draw_list_ui(f, disp, &ctx);
             }
+            crate::ui::theme::finish_frame(f, &args.theme);
         })
     }
 

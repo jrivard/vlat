@@ -278,7 +278,7 @@ While `vlat` is running, you can use the following keys:
 
 ## Display Options
 
-- `--theme <name>`: Start with a specific theme (`default`, `nord`, `gruvbox`, `dracula`, `solarized`, `okabe`, `highcontrast`, `phosphor`, `retro`, `nocolor`).
+- `--theme <name>`: Start with a specific theme (`default`, `nord`, `gruvbox`, `dracula`, `solarized`, `okabe`, `highcontrast`, `phosphor`, `retro`, `greyscale`, `nocolor`). `nocolor` uses the terminal's own colors, with highlights in reverse video.
 - `--ascii`: Use ASCII-only characters (no braille/Unicode).
 - `--view <mode>`: Start in a specific view (`list`, `single`, `graph`, `worm`, `radar`, `ekg`, `bars`, `cards`, `bubble`, `scatter`, `pong`). Default: `single` (falls back to `list` with more than one target).
 - `--max-range <ms|auto>`: Fix Y-axis maximum, 0.5-60000 ms. Default: `auto`, which scales to the data (0.5ms at the smallest); use it to override a saved value for one run. The cards view ignores this and is always auto. Change it while running with `y`, and save it as a default with `d`.

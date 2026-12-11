@@ -206,6 +206,7 @@ pub const HELP_THEMES: &[&str] = &[
     "highcontrast",
     "phosphor",
     "retro",
+    "greyscale",
     "nocolor",
 ];
 

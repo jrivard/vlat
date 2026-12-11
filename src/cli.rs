@@ -411,6 +411,8 @@ pub enum ThemeName {
     /// Retro green phosphor + amber CRT - classic 80s terminal
     Retro,
     /// Monochrome - no hue, brightness only
+    Greyscale,
+    /// No color: the terminal's own colors, highlights in reverse video
     Nocolor,
     /// Classic NetWare CGA palette (used automatically with --worm)
     #[value(hide = true)]
@@ -433,6 +435,7 @@ impl ThemeName {
             ThemeName::Highcontrast => Theme::highcontrast(),
             ThemeName::Phosphor => Theme::phosphor(),
             ThemeName::Retro => Theme::retro(),
+            ThemeName::Greyscale => Theme::greyscale(),
             ThemeName::Nocolor => Theme::nocolor(),
             ThemeName::Worm => Theme::worm(),
             ThemeName::Random => Theme::colorful(), // resolved before this is called
@@ -443,7 +446,7 @@ impl ThemeName {
     /// modulo. Order matches `crate::ui::HELP_THEMES`. `Worm` and `Random`
     /// are deliberately excluded - both are auto-selected, never cycled to.
     pub fn at_idx(idx: usize) -> ThemeName {
-        match idx % 10 {
+        match idx % crate::ui::HELP_THEMES.len() {
             0 => ThemeName::Default,
             1 => ThemeName::Nord,
             2 => ThemeName::Gruvbox,
@@ -453,6 +456,7 @@ impl ThemeName {
             6 => ThemeName::Highcontrast,
             7 => ThemeName::Phosphor,
             8 => ThemeName::Retro,
+            9 => ThemeName::Greyscale,
             _ => ThemeName::Nocolor,
         }
     }
@@ -1078,6 +1082,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// No color in what's printed: --no-color, or the nocolor theme.
+    pub fn colorless(&self) -> bool {
+        self.no_color || self.theme.plain
+    }
+
     pub fn is_window(&self) -> bool {
         self.window > 0
     }

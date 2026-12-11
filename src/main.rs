@@ -1214,7 +1214,7 @@ fn finish_args(args: &mut Args) -> anyhow::Result<()> {
             ThemeName::Okabe,
             ThemeName::Highcontrast,
             ThemeName::Phosphor,
-            ThemeName::Nocolor,
+            ThemeName::Greyscale,
         ];
         let idx = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

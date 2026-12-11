@@ -195,8 +195,12 @@ fn swatch_colors(t: &Theme) -> Vec<(u8, u8, u8)> {
     colors
 }
 
-/// A theme's swatch: a bar per color, with a gap between.
+/// A theme's swatch: a bar per color, with a gap between.  A theme with no
+/// colors says so instead.
 fn theme_swatches(t: &Theme, ascii: bool) -> Vec<Span<'static>> {
+    if t.plain {
+        return vec![Span::raw("terminal colors")];
+    }
     let mark = if ascii { "=" } else { "\u{25ac}" };
     swatch_colors(t)
         .into_iter()
@@ -592,6 +596,10 @@ mod scroll_tests {
                 assert!(!colors[..j].contains(c), "{name}: {c:?} twice");
             }
             let cells = theme_swatches(&t, false);
+            if t.plain {
+                assert_eq!(cells[0].content, "terminal colors");
+                continue;
+            }
             assert_eq!(cells[0].style.fg, Some(t.c(t.targets[0])), "{name}");
         }
     }
