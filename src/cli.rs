@@ -870,7 +870,7 @@ pub struct Args {
     #[arg(long)]
     pub reverse_sort: bool,
 
-    /// Fix the maximum range for all charts (1-60000 ms), or auto to scale to the data. The cards view is always auto. Change it live with 'y'.
+    /// Fix the maximum range for all charts (0.5-60000 ms), or auto to scale to the data. The cards view is always auto. Change it live with 'y'.
     #[arg(long, value_name = "MS|auto", default_value = "auto", value_parser = parse_max_range)]
     pub max_range: OrAuto<f64>,
 
@@ -1132,7 +1132,7 @@ impl Args {
                 self.ascii, self.keys, self.no_color,
                 self.sort,
                 self.reverse_sort,
-                self.max_range.map(|r| format!("{:.0}ms", r)).unwrap_or_else(|| "auto".to_string()),
+                crate::ui::dialogs::scale_setting_str(self.max_range),
                 self.span.map(format_window_hms).unwrap_or_else(|| "auto".to_string()),
                 self.graph_interval,
                 stats.join(",")),
@@ -1599,13 +1599,13 @@ mod tests {
 
     #[test]
     fn max_range_has_the_same_limits_as_the_y_dialog() {
-        for ok in ["1", "12.5", "200ms", "60000"] {
+        for ok in ["0.5", "1", "12.5", "200ms", "60000"] {
             assert!(
                 super::parse_max_range(ok).is_ok_and(|v| v.is_some()),
                 "{ok}"
             );
         }
-        for bad in ["0", "0.5", "-5", "60001", "nan", "inf", "", "fast"] {
+        for bad in ["0", "0.4", "-5", "60001", "nan", "inf", "", "fast"] {
             assert!(super::parse_max_range(bad).is_err(), "{bad}");
         }
     }

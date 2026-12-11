@@ -302,7 +302,7 @@ fn pct_scale_max(max_pct: f64) -> f64 {
 }
 
 /// Axis ceiling appropriate to the metric's unit: "nice" percent buckets for
-/// %-based metrics, "nice" ms buckets (shared with the graph/bars views) for
+/// %-based metrics, "nice" ms buckets (shared with the graph/bars views, but at least 10) for
 /// everything else. Also used by the radar view to scale its single picked
 /// metric against the reference rings.
 pub(crate) fn axis_scale_max(max_val: f64, metric: AxisMetric) -> f64 {

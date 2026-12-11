@@ -124,7 +124,7 @@ mod axis_step_tests {
         assert_eq!(a.max_range, Some(200.0));
         // Nothing below the smallest preset: auto stays auto.
         a.max_range = None;
-        let (changed, n) = step_scale(&mut a, 10.0, false);
+        let (changed, n) = step_scale(&mut a, 0.5, false);
         assert_eq!(
             (changed, a.max_range, n.value.as_str(), n.limit),
             (false, None, "auto", "(min)")

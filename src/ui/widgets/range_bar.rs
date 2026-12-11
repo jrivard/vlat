@@ -117,7 +117,7 @@ pub fn build_range_bar_spans(
     }
 
     spans.push(Span::styled("] ", dim));
-    spans.push(Span::styled(format!("{}", scale_max as u64), bright));
+    spans.push(Span::styled(crate::ui::fmt_scale(scale_max), bright));
     spans.push(Span::styled("ms", dim));
     spans
 }
@@ -135,7 +135,7 @@ fn dead_range_bar(ascii: bool, scale_max: f64, bar_width: usize) -> Vec<Span<'st
         Span::styled("ms [", style),
         Span::styled(ch.repeat(bar_width), style),
         Span::styled("] ", style),
-        Span::styled(format!("{}", scale_max as u64), style),
+        Span::styled(crate::ui::fmt_scale(scale_max), style),
         Span::styled("ms", style),
     ]
 }
@@ -319,7 +319,7 @@ fn push_animated_range_bar(
         (false, true) => "\u{2192}",
         (false, false) => "\u{2190}",
     };
-    let label_chars: Vec<char> = format!("{arrow}{}{arrow}", scale_max as u64)
+    let label_chars: Vec<char> = format!("{arrow}{}{arrow}", crate::ui::fmt_scale(scale_max))
         .chars()
         .collect();
     let label_len = label_chars.len();

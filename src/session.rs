@@ -2026,7 +2026,12 @@ mod tests {
         );
 
         // An out-of-range --max-range from an older version is brought into range.
-        for (saved, restored) in [("100000", "60000"), ("0.5", "1"), ("250", "250")] {
+        for (saved, restored) in [
+            ("100000", "60000"),
+            ("0.1", "0.5"),
+            ("0.5", "0.5"),
+            ("250", "250"),
+        ] {
             let old = SessionFile {
                 args: vec![vec!["--max-range".to_string(), saved.to_string()]],
                 targets: vec![],

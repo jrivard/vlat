@@ -28,16 +28,16 @@ use ratatui::{
 // ── Chart scale picker ('y') ──────────────────────────────────────────────────
 
 /// Preset chart maxima (ms) for the scale picker's wheel. A 1-1.5-2-3-5-7.5
-/// ladder: it contains every bucket auto-scaling picks up to 500ms (see
+/// ladder (coarser below 10ms): it contains every bucket auto-scaling picks up to 500ms (see
 /// `scale_bucket`), so switching from auto to a preset usually lands exactly
 /// on the value already on screen, and it stays fine-grained in the common
 /// 10-500ms range without dozens of steps out to 10s.
 pub const SCALE_PRESETS: &[f64] = &[
-    10.0, 20.0, 30.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0, 750.0, 1_000.0,
-    1_500.0, 2_000.0, 3_000.0, 5_000.0, 10_000.0,
+    0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0, 500.0,
+    750.0, 1_000.0, 1_500.0, 2_000.0, 3_000.0, 5_000.0, 10_000.0,
 ];
 /// Accepted range for a typed custom maximum (ms).
-pub const SCALE_CUSTOM_MIN: f64 = 1.0;
+pub const SCALE_CUSTOM_MIN: f64 = crate::constants::MIN_SCALE_MS;
 pub const SCALE_CUSTOM_MAX: f64 = 60_000.0;
 /// Rows the scale picker needs (inline mode grows the viewport to fit).
 pub const SCALE_PICKER_H: u16 = 15;
@@ -435,7 +435,9 @@ mod scale_picker_tests {
 
     #[test]
     fn presets_cover_every_auto_bucket_up_to_500() {
-        for ms in [5.0, 40.0, 90.0, 180.0, 260.0, 390.0, 480.0] {
+        for ms in [
+            0.3, 0.8, 1.5, 4.0, 7.0, 40.0, 90.0, 180.0, 260.0, 390.0, 480.0,
+        ] {
             let b = crate::state::scale_bucket(ms);
             assert!(
                 SCALE_PRESETS.contains(&b),
@@ -457,8 +459,8 @@ mod scale_picker_tests {
         );
         assert_eq!(p.mode, ScaleMode::Preset);
         assert_eq!(p.handle_key(KeyCode::Down).set, Some(Some(100.0)));
-        assert_eq!(p.handle_key(KeyCode::Home).set, Some(Some(10.0)));
-        assert_eq!(p.handle_key(KeyCode::Down).set, Some(Some(10.0)));
+        assert_eq!(p.handle_key(KeyCode::Home).set, Some(Some(0.5)));
+        assert_eq!(p.handle_key(KeyCode::Down).set, Some(Some(0.5)));
         assert_eq!(p.handle_key(KeyCode::End).set, Some(Some(10_000.0)));
     }
 

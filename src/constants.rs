@@ -165,6 +165,9 @@ pub const BAR_ANIM_SECS: f64 = 6.0;
 pub const SCALE_DECREASE_HOLD_SECS: f64 = 30.0;
 /// Auto chart scale (ms) until any target has replied.
 pub const INITIAL_SCALE_MS: f64 = 10.0;
+/// Smallest chart scale (ms), auto or fixed. Below it a chart would mostly show
+/// the local machine's own timing noise.
+pub const MIN_SCALE_MS: f64 = 0.5;
 
 // Latency coloring tiers (pct deviation from recent p95)
 pub const TIER_FAST_PCT: f64 = -0.75; // below this → fast (green)

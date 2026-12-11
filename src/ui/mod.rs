@@ -1656,11 +1656,21 @@ pub fn fmt_rtt_nodec(ms: f64) -> String {
     }
 }
 
+/// A chart scale or gridline value (ms): whole from 10 up, else with the
+/// decimals it needs ("0.5", "0.125", "2").
+pub fn fmt_scale(ms: f64) -> String {
+    if ms >= 10.0 {
+        return format!("{}", ms as u64);
+    }
+    let s = format!("{ms:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 /// Returns the display scale to use for all charts.
 /// A `fixed` scale is used directly; otherwise see `auto_scale`.
 pub fn compute_scale(fixed: Option<f64>, global_max: f64) -> f64 {
     if let Some(fixed) = fixed {
-        fixed.max(1.0)
+        fixed.max(crate::constants::MIN_SCALE_MS)
     } else {
         auto_scale(global_max)
     }
@@ -1688,8 +1698,24 @@ mod tests {
     #[test]
     fn auto_scale_starts_at_the_initial_scale_then_follows_the_data() {
         assert_eq!(auto_scale(f64::MIN), 10.0);
-        assert_eq!(auto_scale(5.0), 10.0);
+        assert_eq!(auto_scale(0.2), 0.5);
+        assert_eq!(auto_scale(7.0), 10.0);
         assert_eq!(auto_scale(250.0), 300.0);
+        assert_eq!(compute_scale(Some(0.5), 250.0), 0.5);
+    }
+
+    #[test]
+    fn scale_labels_have_only_the_decimals_they_need() {
+        for (ms, want) in [
+            (0.125, "0.125"),
+            (0.5, "0.5"),
+            (2.0, "2"),
+            (10.0, "10"),
+            (37.29, "37"),
+            (300.0, "300"),
+        ] {
+            assert_eq!(fmt_scale(ms), want);
+        }
     }
 
     // --- fmt_loss_col ---

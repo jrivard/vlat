@@ -36,7 +36,7 @@ pub(super) struct GraphLayout {
     bg_start: usize,
     bg_end: usize,
     bg_opacity: f64,
-    grid_lines: Vec<(usize, usize, u64)>, // (sub_row, cell_row, ms_value)
+    grid_lines: Vec<(usize, usize, f64)>, // (sub_row, cell_row, ms_value)
     grid_sub_rows: Vec<usize>,
     pub(super) effective_scale: f64,
     /// The scale actually on screen this frame: eased blend from
@@ -157,30 +157,33 @@ impl GraphLayout {
 
     /// Y-axis gridlines: fixed ms values that animate to new positions on
     /// scale change, as (sub_row, cell_row, ms_value), at most one per row.
-    fn animated_grid_lines(&self) -> Vec<(usize, usize, u64)> {
+    fn animated_grid_lines(&self) -> Vec<(usize, usize, f64)> {
         let (old, new) = (self.anim_old_scale, self.effective_scale);
-        let mut all_grid_ms: Vec<u64> = vec![
-            (new * 0.25) as u64,
-            (new * 0.50) as u64,
-            (new * 0.75) as u64,
-        ];
-        for ms in [
-            (old * 0.25) as u64,
-            (old * 0.50) as u64,
-            (old * 0.75) as u64,
-        ] {
+        // Whole ms, except on a scale too small for that.
+        let lines = |scale: f64| {
+            [0.25, 0.50, 0.75].map(|f| {
+                let ms = scale * f;
+                if scale >= 10.0 {
+                    ms.trunc()
+                } else {
+                    ms
+                }
+            })
+        };
+        let mut all_grid_ms: Vec<f64> = lines(new).to_vec();
+        for ms in lines(old) {
             if !all_grid_ms.contains(&ms) {
                 all_grid_ms.push(ms);
             }
         }
-        let mut result: Vec<(usize, usize, u64)> = Vec::new();
+        let mut result: Vec<(usize, usize, f64)> = Vec::new();
         let mut used_cells: Vec<usize> = Vec::new();
         for &ms in &all_grid_ms {
-            if ms == 0 {
+            if ms <= 0.0 {
                 continue;
             }
-            let old_sub = (ms as f64 / old) * self.sub_rows as f64;
-            let new_sub = (ms as f64 / new) * self.sub_rows as f64;
+            let old_sub = (ms / old) * self.sub_rows as f64;
+            let new_sub = (ms / new) * self.sub_rows as f64;
             let lerped = (old_sub * (1.0 - self.anim_lerp_eased) + new_sub * self.anim_lerp_eased)
                 .round() as usize;
             if lerped == 0 || lerped >= self.sub_rows {
@@ -237,6 +240,18 @@ pub(super) fn step_line_ascii(c: char) -> &'static str {
     }
 }
 
+/// The avg / p95 y-axis markers' value, in 3 columns (more from 1000ms up):
+/// " 24", "2.4", ".24".
+fn fmt_marker_ms(ms: f64) -> String {
+    if ms < 0.995 {
+        format!("{ms:.2}").trim_start_matches('0').to_string()
+    } else if ms < 9.95 {
+        format!("{ms:.1}")
+    } else {
+        format!("{:>3}", ms as u64)
+    }
+}
+
 /// Helper to render a consistent Y-axis label with optional animation background.
 pub(super) fn render_y_axis_label(
     cell_row: usize,
@@ -278,8 +293,19 @@ pub(super) fn render_y_axis_label(
         .iter()
         .find(|&&(_, gr, _)| gr == cell_row && !claimed(cell_row));
 
-    let lerp_ylabel_ms =
-        |old: f64, new: f64| -> u64 { (old + (new - old) * layout.anim_lerp_eased).round() as u64 };
+    // Mid-change, to the precision of the larger step, so it doesn't flicker
+    // through long decimals.
+    let lerp_ylabel_ms = |old: f64, new: f64| -> f64 {
+        if old == new || layout.anim_lerp_eased >= 1.0 {
+            return new;
+        }
+        let ms = old + (new - old) * layout.anim_lerp_eased;
+        if ms < 10.0 {
+            (ms * 10.0).round() / 10.0
+        } else {
+            ms.round()
+        }
+    };
 
     let fmt_ylabel = |s: &str| -> String {
         let w = y_label_w as usize;
@@ -295,22 +321,22 @@ pub(super) fn render_y_axis_label(
     } else if cell_row == 1 {
         let disp_ms = lerp_ylabel_ms(layout.anim_old_scale, layout.effective_scale);
         (
-            fmt_ylabel(&format!("{:>4}ms", disp_ms)),
+            fmt_ylabel(&format!("{:>4}ms", crate::ui::fmt_scale(disp_ms))),
             Style::default().fg(args.theme.xaxis_now),
         )
     } else if is_avg_row {
         (
-            fmt_ylabel(&format!("avg {:>3}ms", avg_ms.unwrap() as u64)),
+            fmt_ylabel(&format!("avg {}ms", fmt_marker_ms(avg_ms.unwrap()))),
             Style::default().fg(args.theme.c(args.theme.graph_avg)),
         )
     } else if is_p95_row {
         (
-            fmt_ylabel(&format!("p95 {:>3}ms", p95_ms.unwrap() as u64)),
+            fmt_ylabel(&format!("p95 {}ms", fmt_marker_ms(p95_ms.unwrap()))),
             Style::default().fg(args.theme.c(args.theme.graph_p95)),
         )
     } else if let Some(&(_, _, ms_val)) = grid_label {
         (
-            fmt_ylabel(&format!("{:>4}ms", ms_val)),
+            fmt_ylabel(&format!("{:>4}ms", crate::ui::fmt_scale(ms_val))),
             Style::default().fg(args.theme.xaxis_now),
         )
     } else if cell_row == layout.graph_h - 1 {
@@ -364,7 +390,11 @@ pub(super) fn render_scale_annotation(
             "\u{2193}"
         }
     };
-    let text = format!(" {} {}ms ", arrow, layout.effective_scale as u64);
+    let text = format!(
+        " {} {}ms ",
+        arrow,
+        crate::ui::fmt_scale(layout.effective_scale)
+    );
     let tw = text.len() as u16;
     let data_w = area.width.saturating_sub(y_label_w);
 

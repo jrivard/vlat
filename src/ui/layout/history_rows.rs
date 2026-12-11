@@ -569,7 +569,7 @@ fn ruler_spans(spec: &RulerSpec, label_w: usize, bar_w: usize, ascii: bool) -> V
         (false, Some(std::cmp::Ordering::Greater)) => "\u{25b2} ",
         (false, _) => "\u{25bc} ",
     };
-    let target = format!(" {}{}", arrow, crate::ui::fmt_rtt_nodec(spec.to));
+    let target = format!(" {}{}", arrow, crate::ui::fmt_scale(spec.to));
     let target_w = target.chars().count();
     // The target only where there's room to spare for the ruler itself.
     let keep = if bar_w >= target_w + 8 {

@@ -1784,9 +1784,18 @@ pub fn pct_to_circle_tier(pct: f64) -> u8 {
     }
 }
 
+/// The chart scale for data reaching `max_ms`: the next step up from
+/// `MIN_SCALE_MS`, or `INITIAL_SCALE_MS` when there's no data (0 or a sentinel).
 pub fn scale_bucket(max_ms: f64) -> f64 {
-    if max_ms <= 10.0 || max_ms == f64::MAX {
-        10.0
+    use crate::constants::{INITIAL_SCALE_MS, MIN_SCALE_MS};
+    if max_ms <= 0.0 || max_ms == f64::MAX {
+        return INITIAL_SCALE_MS;
+    }
+    if let Some(step) = [MIN_SCALE_MS, 1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .find(|&s| max_ms <= s)
+    {
+        step
     } else if max_ms <= 50.0 {
         50.0
     } else if max_ms <= 100.0 {
@@ -1873,8 +1882,17 @@ mod tests {
     }
 
     #[test]
-    fn scale_within_ten() {
-        assert_eq!(scale_bucket(5.0), 10.0);
+    fn scale_steps_below_ten() {
+        for (ms, scale) in [
+            (0.02, 0.5),
+            (0.5, 0.5),
+            (0.51, 1.0),
+            (1.5, 2.0),
+            (2.1, 5.0),
+            (5.1, 10.0),
+        ] {
+            assert_eq!(scale_bucket(ms), scale, "{ms}ms");
+        }
     }
 
     #[test]

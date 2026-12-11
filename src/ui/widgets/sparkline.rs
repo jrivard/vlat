@@ -119,14 +119,14 @@ pub fn build_key_scale_anim_spans(
         ((elapsed / BAR_ANIM_SECS * BAR_ANIM_STEPS as f64) as usize).min(BAR_ANIM_STEPS);
     let label_str: String = if ascii {
         if s.bar_anim_up {
-            format!("->{}->", scale_max as u64)
+            format!("->{}->", crate::ui::fmt_scale(scale_max))
         } else {
-            format!("<-{}<-", scale_max as u64)
+            format!("<-{}<-", crate::ui::fmt_scale(scale_max))
         }
     } else if s.bar_anim_up {
-        format!("\u{2192}{}\u{2192}", scale_max as u64)
+        format!("\u{2192}{}\u{2192}", crate::ui::fmt_scale(scale_max))
     } else {
-        format!("\u{2190}{}\u{2190}", scale_max as u64)
+        format!("\u{2190}{}\u{2190}", crate::ui::fmt_scale(scale_max))
     };
     let label_chars: Vec<char> = label_str.chars().collect();
     let label_len = label_chars.len();
@@ -137,7 +137,7 @@ pub fn build_key_scale_anim_spans(
     } else {
         scale_max
     };
-    let scale_str = format!("{}", bg_scale as u64);
+    let scale_str = crate::ui::fmt_scale(bg_scale);
     let scale_chars: Vec<char> = scale_str.chars().collect();
     let scale_start = bar_w.saturating_sub(scale_chars.len()); // first pos covered by scale number
     let wavefront: isize = if s.bar_anim_up {
@@ -189,7 +189,7 @@ pub fn inline_range_key(
         }
     }
     if shared_scale > 0.0 {
-        let scale_str = format!("{}", shared_scale as u64);
+        let scale_str = crate::ui::fmt_scale(shared_scale);
         let prefix = " 0";
         let dash_ch = if ascii { "-" } else { "\u{2500}" };
         let dashes = slot.saturating_sub(prefix.len() + scale_str.len());
