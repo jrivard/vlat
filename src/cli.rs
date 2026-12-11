@@ -878,7 +878,8 @@ pub struct Args {
     #[arg(long, value_name = "DURATION|auto", default_value = "auto", value_parser = parse_span)]
     pub span: OrAuto<u64>,
 
-    /// Number of per-return history rows shown above the stats line in single view (default: 0; adjust with Up/Down)
+    /// Number of per-return history rows shown above the stats line in single view (default: 0; adjust with Up/Down).
+    /// A ? row is a probe still waiting for its reply
     #[arg(long, default_value_t = crate::constants::SINGLE_HISTORY_ROWS)]
     pub history_rows: u16,
 

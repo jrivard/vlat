@@ -17,7 +17,7 @@ use crate::hist::LogHistogram;
 use crate::time::Instant;
 use crate::types::Sample;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 /// Per-target column cache for the step-line graph.
@@ -282,13 +282,15 @@ pub struct TargetState {
     /// the grading span. Set by the app before each probe is recorded; 0
     /// (unknown) turns pause tracking off.
     pub probe_interval_ms: u64,
-    /// The target's probe timeout, for `refresh_overdue`. Set like
+    /// The target's probe timeout, for `refresh_waiting`. Set like
     /// `probe_interval_ms`; 0 = unknown.
     pub probe_timeout_ms: f64,
-    /// Probes still in flight, oldest first: `(seq, sent at)`. A reply also
-    /// removes the ones sent before it: they're lost or very late, and say
-    /// nothing about whether the target is answering now.
-    unanswered: VecDeque<(usize, Instant)>,
+    /// Probes still in flight: `history` index → when it was sent. Ones well
+    /// past their timeout were cancelled (e.g. the address changed) and will
+    /// never resolve, so `refresh_waiting` takes them out.
+    waiting_probes: BTreeMap<usize, Instant>,
+    /// `history` index of the probe that resolved last, however old it is.
+    pub last_resolved_idx: Option<usize>,
     /// Up as far as results go, but replies have stopped coming. Display only:
     /// nothing counts as lost until it times out. Kept as a flag, refreshed
     /// before each frame, so a frozen display holds it still.
@@ -570,7 +572,8 @@ impl TargetState {
             warn_rtt: None,
             probe_interval_ms: 0,
             probe_timeout_ms: 0.0,
-            unanswered: VecDeque::new(),
+            waiting_probes: BTreeMap::new(),
+            last_resolved_idx: None,
             overdue: false,
             history_pauses: Vec::new(),
             last_sent_at: None,
@@ -609,7 +612,7 @@ impl TargetState {
         if let Some(secs) = pause {
             self.history_pauses.push((self.history.len(), secs));
         }
-        self.unanswered.push_back((seq, now));
+        self.waiting_probes.insert(self.history.len(), now);
         self.pending_map.insert(seq, self.history.len());
         self.history.push(Sample::Pending);
         self.circle_history.push(0);
@@ -710,43 +713,52 @@ impl TargetState {
             self.update_baseline(now);
         }
         self.regrade_fresh(now);
-        // The last match: a restarted probe task counts from 0 again.
-        if let Some(i) = self.unanswered.iter().rposition(|&(s, _)| s == seq) {
-            if outcome.is_ok() {
-                self.unanswered.drain(..=i);
-            } else {
-                self.unanswered.remove(i);
-            }
-        }
-        self.refresh_overdue(now);
+        self.waiting_probes.remove(&idx);
+        self.last_resolved_idx = Some(idx);
+        self.refresh_waiting(now);
     }
 
-    /// Updates `overdue`: whether an up target should have answered by `now`
-    /// but hasn't. That takes `OVERDUE_LATE_PROBES` late probes, or, when
-    /// probes are too far apart for that to be quick, one that has used up half
-    /// its timeout.
-    pub fn refresh_overdue(&mut self, now: Instant) {
+    /// Whether the probe in `history` slot `idx` is in flight and can still
+    /// resolve.
+    pub fn is_waiting_for(&self, idx: usize) -> bool {
+        self.waiting_probes.contains_key(&idx)
+    }
+
+    /// Forgets cancelled probes and updates `overdue`, as of `now`. Runs on
+    /// every result and before each frame (but not while the display is frozen,
+    /// so what it shows holds still).
+    pub fn refresh_waiting(&mut self, now: Instant) {
+        use crate::constants::CANCELLED_GRACE_MS;
+        if self.probe_timeout_ms > 0.0 {
+            let max_ms = self.probe_timeout_ms + CANCELLED_GRACE_MS;
+            self.waiting_probes.retain(|_, sent| {
+                now.saturating_duration_since(*sent).as_secs_f64() * 1000.0 < max_ms
+            });
+        }
         self.overdue = self.is_overdue(now);
     }
 
+    /// Whether an up target should have answered by `now` but hasn't. That
+    /// takes `OVERDUE_LATE_PROBES` late probes, or, when probes are too far
+    /// apart for that to be quick, one that has used up half its timeout.
     fn is_overdue(&self, now: Instant) -> bool {
         use crate::constants::{OVERDUE_LATE_PROBES, OVERDUE_MIN_WAIT_MS};
         let Some(last_up) = self.last_up else {
             return false;
         };
-        if self.unanswered.is_empty() || self.is_currently_down() {
+        if self.is_currently_down() {
             return false;
         }
         let ms_since = |t: Instant| now.saturating_duration_since(t).as_secs_f64() * 1000.0;
         let timeout = self.probe_timeout_ms;
         let late_after = (self.srtt + 4.0 * self.rttvar).max(OVERDUE_MIN_WAIT_MS);
         // Any reply shows the target is answering, so waits restart from it.
-        // Probes well past their timeout were cancelled and will never resolve.
+        // Probes older than the newest one answered say nothing about now.
+        let newer = self.last_success_idx.map_or(0, |i| i + 1);
         let waits = || {
-            self.unanswered
-                .iter()
-                .filter(|&&(_, sent)| timeout <= 0.0 || ms_since(sent) < timeout + 2_000.0)
-                .map(|&(_, sent)| ms_since(sent.max(last_up)))
+            self.waiting_probes
+                .range(newer..)
+                .map(|(_, &sent)| ms_since(sent.max(last_up)))
         };
         if waits().filter(|&w| w >= late_after).count() >= OVERDUE_LATE_PROBES {
             return true;
@@ -2739,7 +2751,7 @@ mod window_tests {
     }
 
     fn overdue_at(s: &mut TargetState, now: Instant) -> bool {
-        s.refresh_overdue(now);
+        s.refresh_waiting(now);
         s.overdue
     }
 
@@ -2752,11 +2764,11 @@ mod window_tests {
         assert!(overdue_at(&mut s, up + ms(2_600)));
         assert_eq!(s.drops, 0, "nothing has been lost yet");
 
-        // The newer probe answers: back to normal, and the older one is forgotten.
+        // The newer probe answers: back to normal, and the older one no longer matters.
         let mut back = s.clone();
         back.record_result_at(up + ms(2_700), 11, Ok(700.0), 3_600, false);
         assert!(!back.overdue);
-        assert!(back.unanswered.is_empty());
+        assert!(back.is_waiting_for(10), "though it may still resolve");
 
         // A timeout: down, which says more than overdue.
         s.record_result_at(up + ms(10_990), 10, Err(()), 3_600, false);
@@ -2779,8 +2791,10 @@ mod window_tests {
         let sent = up + Duration::from_millis(59_990);
         assert!(!overdue_at(&mut s, sent + Duration::from_millis(4_900)));
         assert!(overdue_at(&mut s, sent + Duration::from_millis(5_100)));
+        assert!(s.is_waiting_for(10));
         // Cancelled (e.g. the address changed): it will never resolve.
         assert!(!overdue_at(&mut s, sent + Duration::from_secs(13)));
+        assert!(!s.is_waiting_for(10));
     }
 
     #[test]

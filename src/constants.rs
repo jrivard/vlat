@@ -64,12 +64,14 @@ pub const EVENTS_LIGHT_BEAT: u64 = 9;
 pub const EVENTS_EVENT_SECS: f64 = 30.0;
 pub const EVENTS_IP_EVENT_SECS: f64 = 60.0;
 
-// Overdue (`TargetState::refresh_overdue`): an up target that has gone quiet but
+// Overdue (`TargetState::is_overdue`): an up target that has gone quiet but
 // hasn't timed out yet. A probe is late after srtt + 4 x rttvar (TCP's
 // retransmit rule), and never sooner than this.
 pub const OVERDUE_MIN_WAIT_MS: f64 = 500.0;
 // One late probe may be a lone loss, so it takes this many.
 pub const OVERDUE_LATE_PROBES: usize = 2;
+// A probe with no result this long after its timeout was cancelled.
+pub const CANCELLED_GRACE_MS: f64 = 2_000.0;
 
 // Status text: how long without a failure before a target that has had losses
 // reads plain "ok · no loss for T" again, instead of "ok now · N lost, ...".

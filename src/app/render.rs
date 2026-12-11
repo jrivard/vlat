@@ -44,7 +44,7 @@ impl App {
         if !self.frozen {
             let now = crate::time::Instant::now();
             for s in &mut self.states {
-                s.refresh_overdue(now);
+                s.refresh_waiting(now);
             }
         }
         let shared_scale = self.update_scale();

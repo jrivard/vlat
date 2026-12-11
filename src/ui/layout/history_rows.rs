@@ -18,12 +18,15 @@
 //! scale.
 //!
 //! - The block is bottom-anchored: rows not filled yet are the top ones.
-//! - The newest row's label is highlighted briefly when it arrives
-//!   (`HISTORY_ARRIVAL_MS`); its bar isn't.
+//! - A row's label is highlighted briefly when its probe resolves
+//!   (`HISTORY_ARRIVAL_MS`), wherever it is; its bar isn't.
 //! - A bar is green up to the average plus the mean jitter, orange past it;
 //!   the average is marked. A bar past the scale ends in an overflow mark.
 //! - A drop fills its bar with a dim pattern in the drop color, so an outage
 //!   reads as a band.
+//! - A probe still in flight holds its place with a dim `?` row once a newer
+//!   one has resolved, so the rows don't shift when it does. While the target
+//!   is overdue or down, the newest ones show too.
 //! - A pause in sending (the machine slept, vlat was stopped) gets a
 //!   separator row saying how long it was, since rows count probes, not time.
 //! - While the scale changes, the bars slide to it, and with more than 3 rows
@@ -71,6 +74,9 @@ const ARRIVAL_BOOST: f64 = 1.35;
 #[derive(Clone, Debug, PartialEq)]
 enum HistRow {
     Sample {
+        /// Index into `TargetState::history`.
+        idx: usize,
+        /// `Pending` is a probe still in flight, holding its place.
         sample: Sample,
         tier: u8,
     },
@@ -79,21 +85,27 @@ enum HistRow {
 }
 
 /// The block's rows, oldest first: at most `n` of them, from the first
-/// successful reply on, skipping probes still in flight. A marked pause
+/// successful reply on. A probe still in flight gets a row only once a newer one
+/// has resolved, or while the target is overdue or down: normally the newest
+/// would just flicker by. Cancelled probes never get one. A marked pause
 /// (`TargetState::history_pauses`) goes above the sample sent after it.
 fn history_rows(state: &TargetState, n: usize) -> Vec<HistRow> {
     // Starting at the first successful reply keeps a long pre-success drop
     // backlog out of the block.
     let since = state.first_success_idx.unwrap_or(0);
+    let mut show_waiting = state.overdue || state.is_currently_down();
     let mut rows = Vec::with_capacity(n);
     for (i, s) in state.history.iter().enumerate().skip(since).rev() {
         if rows.len() >= n {
             break;
         }
-        if s.is_pending() {
+        if !s.is_pending() {
+            show_waiting = true;
+        } else if !show_waiting || !state.is_waiting_for(i) {
             continue;
         }
         rows.push(HistRow::Sample {
+            idx: i,
             sample: s.clone(),
             tier: state.circle_history.get(i).copied().unwrap_or(1),
         });
@@ -168,13 +180,14 @@ pub(super) fn render_single_target_history(
         if content_w <= label.width + GAP {
             continue;
         }
-        let newest = i + 1 == rows.len();
+        let resolved_last =
+            matches!(row, HistRow::Sample { idx, .. } if state.last_resolved_idx == Some(*idx));
         let fmt = HistoryRowFmt {
             bar_w: (content_w - label.width - GAP).min(max_bar_w),
-            arrived: newest && arrived,
+            arrived: resolved_last && arrived,
         };
         let spans = match row {
-            HistRow::Sample { sample, tier } => sample_row_spans(sample, *tier, &fmt, &ctx),
+            HistRow::Sample { sample, tier, .. } => sample_row_spans(sample, *tier, &fmt, &ctx),
             HistRow::Pause(secs) => pause_row_spans(*secs, &fmt, &ctx),
         };
         let line = truncate_line(Line::from(spans), content_w);
@@ -305,7 +318,7 @@ struct RowCtx<'a> {
 /// Layout and look of one row.
 struct HistoryRowFmt {
     bar_w: usize,
-    /// The newest row, just arrived: its label is highlighted.
+    /// The probe that resolved last, just now: its label is highlighted.
     arrived: bool,
 }
 
@@ -377,7 +390,17 @@ fn sample_row_spans(
                 Span::styled(pattern.repeat(fmt.bar_w), fmt.style(theme.drop_color, 0.5)),
             ]
         }
-        Sample::Pending => Vec::new(),
+        // Dimmer and sparser than a drop: no verdict yet.
+        Sample::Pending => {
+            let w = ctx.label.width;
+            let pattern = if ascii { "." } else { "\u{2508}" };
+            let color = theme.rtt_warn;
+            vec![
+                Span::styled(format!("{:^w$}", "?"), fmt.style(color, 0.8)),
+                Span::raw(" ".repeat(GAP)),
+                Span::styled(pattern.repeat(fmt.bar_w), fmt.style(color, 0.35)),
+            ]
+        }
     }
 }
 
@@ -818,6 +841,87 @@ mod tests {
         let fg = |alpha| ruler(100.0, 25.0, alpha, 40)[0].style.fg;
         assert_ne!(fg(1.0), fg(0.3));
         assert_eq!(fg(0.0), Some(Color::Rgb(0, 0, 0)));
+    }
+
+    /// The rows as text, oldest first: '.' reply, 'x' drop, '?' in flight.
+    fn row_marks(s: &TargetState) -> String {
+        history_rows(s, 20)
+            .iter()
+            .map(|r| match r {
+                HistRow::Pause(_) => 'p',
+                HistRow::Sample { sample, .. } => match sample {
+                    Sample::Hit(_) => '.',
+                    Sample::Drop => 'x',
+                    Sample::Pending => '?',
+                },
+            })
+            .collect()
+    }
+
+    #[test]
+    fn probes_in_flight_hold_their_place_until_they_resolve() {
+        let mut s = TargetState::new("127.0.0.1".to_string());
+        s.probe_interval_ms = 1_000;
+        s.probe_timeout_ms = 10_000.0;
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        for seq in 0..3usize {
+            s.record_sent_at(at(seq as u64 * 1_000), seq);
+            s.record_result_at(at(seq as u64 * 1_000 + 10), seq, Ok(10.0), 0, false);
+        }
+        s.record_sent_at(at(3_000), 3);
+        assert_eq!(row_marks(&s), "...", "the newest in flight isn't shown");
+        s.record_sent_at(at(4_000), 4);
+        s.record_result_at(at(4_010), 4, Ok(10.0), 0, false);
+        assert_eq!(row_marks(&s), "...?.", "a skipped one is");
+
+        // Replies stop: overdue shows the ones being waited for.
+        for seq in 5..8usize {
+            s.record_sent_at(at(seq as u64 * 1_000), seq);
+        }
+        assert_eq!(row_marks(&s), "...?.");
+        s.refresh_waiting(at(7_100));
+        assert!(s.overdue);
+        assert_eq!(row_marks(&s), "...?.???");
+
+        // Each resolves in place: the first timeout, then going down.
+        s.record_result_at(at(13_000), 3, Err(()), 0, false);
+        assert_eq!(row_marks(&s), "...x.???");
+        assert_eq!(s.last_resolved_idx, Some(3), "the row to highlight");
+        s.record_result_at(at(15_000), 5, Err(()), 0, false);
+        assert!(s.is_currently_down());
+        assert_eq!(row_marks(&s), "...x.x??");
+
+        // Probes cancelled midway never resolve, so they stop being shown.
+        s.refresh_waiting(at(18_500));
+        assert_eq!(row_marks(&s), "...x.x?", "past its timeout and the grace");
+        s.refresh_waiting(at(19_500));
+        assert_eq!(row_marks(&s), "...x.x");
+    }
+
+    #[test]
+    fn waiting_rows_are_as_wide_as_the_others() {
+        for flag in [None, Some("--ascii")] {
+            let argv = ["vlat", "127.0.0.1"].into_iter().chain(flag);
+            let args = <crate::cli::Args as clap::Parser>::parse_from(argv);
+            let ctx = RowCtx {
+                label: HistoryLabelFmt {
+                    decimals: 1,
+                    width: 5,
+                },
+                scale: HistoryScale { now: 50.0 },
+                avg: 0.0,
+                warn_from: None,
+                args: &args,
+            };
+            let fmt = HistoryRowFmt {
+                bar_w: 10,
+                arrived: false,
+            };
+            let row = text(&sample_row_spans(&Sample::Pending, 0, &fmt, &ctx));
+            assert!(row.starts_with("  ?  "), "{row:?}");
+            assert_eq!(row.chars().count(), 5 + GAP + 10);
+        }
     }
 
     #[test]
