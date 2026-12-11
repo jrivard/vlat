@@ -244,6 +244,8 @@ impl App {
         if let Some(slot) = self.probes.slot_for(started.task_id) {
             let state = &mut self.states[slot];
             state.probe_interval_ms = self.targets[slot].interval; // pauses, grading span
+            let timeout = self.targets[slot].timeout;
+            state.probe_timeout_ms = timeout.min(crate::constants::MAX_PROBE_TIMEOUT_SECS) * 1000.0;
             state.record_sent(started.seq);
             self.stats.probes_sent += 1;
         }

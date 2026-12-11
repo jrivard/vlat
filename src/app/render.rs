@@ -41,6 +41,12 @@ impl App {
     /// Ctrl-C "preserve view" once showed an empty screen in every fullscreen
     /// view.)
     pub fn render(&mut self) -> io::Result<CompletedFrame<'_>> {
+        if !self.frozen {
+            let now = crate::time::Instant::now();
+            for s in &mut self.states {
+                s.refresh_overdue(now);
+            }
+        }
         let shared_scale = self.update_scale();
         let disp: &[TargetState] = if self.frozen {
             &self.states_snapshot

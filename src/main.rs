@@ -192,7 +192,7 @@ fn explain_numerical_stats(st: ExplainStyle) {
         "    {}  status  verdict, loss record and coverage, e.g. lossy, worsening  (*)",
         st.bld("ℹ")
     );
-    println!("    {}  events  last 30s: ✕ / ✕✕ / ✕✕✕ (drop / repeated / outage), ✕✕⤴ (recovered), ⇄ (new IP), ↘ ↗ (trend changed); else · steady; ◷ warming up", st.bld("⌁"));
+    println!("    {}  events  last 30s: ✕ / ✕✕ / ✕✕✕ (drop / repeated / outage), ✕✕⤴ (recovered), ⇄ (new IP), ↘ ↗ (trend changed); ? replies overdue, not timed out yet; else · steady; ◷ warming up", st.bld("⌁"));
     println!(
         "         a changed glyph blinks once, then pulses and lightens on a 2s beat: ✕ → × → ˣ"
     );

@@ -24,6 +24,16 @@ use ratatui::{
     text::Span,
 };
 
+/// Style of the current RTT: greyed out while the target is overdue, since
+/// it's the last value heard rather than how the target is doing now.
+pub fn current_rtt_style(s: &TargetState, theme: &Theme) -> Style {
+    if s.overdue {
+        Style::default().fg(Color::DarkGray)
+    } else {
+        latency_style(s.current_pct, theme)
+    }
+}
+
 /// Color a latency value using pct deviation from the recent p95 baseline.
 /// Three tiers, no background:  < −30% = green  |  −30–75% = white  |  > +75% = red
 pub fn latency_style(pct: f64, theme: &Theme) -> Style {

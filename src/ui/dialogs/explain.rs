@@ -295,7 +295,7 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
             ("q", "quality", "slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (~ = too soon)  (*)"),
             ("J", "jitpct", "relative jitter: median jitter / median RTT %  (~ = too soon)"),
             ("L", "loss  ", "packet loss %  (~ = nothing sent yet)"),
-            ("e", "events", "last 30s: X / XX / XXX (drop / repeated / outage), XX+ (recovered), * (new IP), v ^ (trend changed); else . steady; blinks once when it changes, then X fades to x"),
+            ("e", "events", "last 30s: X / XX / XXX (drop / repeated / outage), XX+ (recovered), * (new IP), v ^ (trend changed); ? replies overdue, not timed out yet; else . steady; blinks once when it changes, then X fades to x"),
         ] {
             lines.push(Line::from(vec![raw("    "), span(sym, bld), raw("  "), raw(format!("{name:<7}")), raw("  "), raw(desc)]));
         }
@@ -316,7 +316,7 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
             ("\u{25c7}", "quality", "slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (~ = too soon)  (*)"),
             ("\u{0394}", "jitpct", "relative jitter: median jitter / median RTT %  (~ = too soon)"),
             ("\u{2113}", "loss  ", "packet loss %  (~ = nothing sent yet)"),
-            ("\u{2301}", "events", "last 30s: \u{2715} / \u{2715}\u{2715} / \u{2715}\u{2715}\u{2715} (drop / repeated / outage), \u{2715}\u{2715}\u{2934} (recovered), \u{21c4} (new IP), \u{2198} \u{2197} (trend changed); else \u{00b7} steady; \u{25f7} warming up; blinks once when it changes, then lightens \u{2715} \u{2192} \u{00d7} \u{2192} \u{02e3}"),
+            ("\u{2301}", "events", "last 30s: \u{2715} / \u{2715}\u{2715} / \u{2715}\u{2715}\u{2715} (drop / repeated / outage), \u{2715}\u{2715}\u{2934} (recovered), \u{21c4} (new IP), \u{2198} \u{2197} (trend changed); ? replies overdue, not timed out yet; else \u{00b7} steady; \u{25f7} warming up; blinks once when it changes, then lightens \u{2715} \u{2192} \u{00d7} \u{2192} \u{02e3}"),
         ] {
             lines.push(Line::from(vec![raw("    "), span(sym, bld), raw("  "), raw(format!("{name:<7}")), raw("  "), raw(desc)]));
         }

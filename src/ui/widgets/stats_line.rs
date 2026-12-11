@@ -316,7 +316,7 @@ pub fn build_stats_line<'a>(s: &TargetState, opts: &StatsLineOpts) -> Line<'a> {
         ln.push_waiting(&mut spans, show_current_rtt);
         return Line::from(spans);
     } else if show_current_rtt {
-        let lat_style = latency_style(s.current_pct, theme);
+        let lat_style = current_rtt_style(s, theme);
         push_rtt_val(
             &mut spans,
             s.last_rtt,
@@ -902,6 +902,7 @@ impl StatsLine<'_> {
         let cell = crate::ui::probe_quality_cell(self.s);
         let style = match cell {
             QualityCell::NoData => self.dim,
+            _ if self.s.overdue => Style::default().fg(Color::DarkGray), // not confirmed right now
             QualityCell::NoReply | QualityCell::Struggling => Style::default().fg(theme.drop_color),
             QualityCell::Lossy => Style::default().fg(theme.rtt_warn),
             QualityCell::Good => Style::default()

@@ -274,7 +274,11 @@ fn extra_stat_cell(
         ExtraStat::Quality => (
             "qual",
             super::probe_quality_cell(state).text(args.ascii),
-            val,
+            if state.overdue {
+                Style::default().fg(Color::DarkGray)
+            } else {
+                val
+            },
         ),
         ExtraStat::Jitpct => ("jit%", super::fmt_jitpct(state.jitter_pct(win)), val),
         ExtraStat::Loss => {
@@ -436,6 +440,12 @@ fn panel_rtt_line(state: &TargetState, args: &Args, target_color: Color) -> Line
             Style::default()
                 .fg(args.theme.drop_color)
                 .add_modifier(Modifier::BOLD),
+        )
+    } else if state.overdue {
+        // The last value heard, not how it's doing now.
+        (
+            fmt_rtt(state.last_rtt),
+            Style::default().fg(Color::DarkGray),
         )
     } else if state.last_rtt > 0.0 {
         (

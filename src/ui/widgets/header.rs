@@ -195,7 +195,7 @@ fn push_header_indicators(
     }
 }
 
-/// Renders the 3-char UP/××/spinner status badge as a vec of spans (always 3 display chars wide).
+/// Renders the 3-char UP/??/××/spinner status badge as a vec of spans (always 3 display chars wide).
 /// Returns empty vec if the target is in an error or resolving-wait state (caller should
 /// skip the badge and let build_stats_line render the status text instead).
 pub fn build_status_badge_spans(
@@ -251,6 +251,16 @@ pub fn build_status_badge_spans(
             let x = if ascii { "xx" } else { "\u{00d7}\u{00d7}" }; // ××
             vec![Span::styled(x, bright), Span::raw(" ")]
         }
+        // Up at last word, but overdue: not confirmed down until a probe times out.
+        Some(_) if s.overdue => vec![
+            Span::styled(
+                "??",
+                Style::default()
+                    .fg(theme.rtt_warn)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+        ],
         Some(_) => {
             let now = Instant::now();
             let secs_since_drop = s
@@ -397,7 +407,7 @@ fn current_rtt_value_spans(s: &TargetState, cw: &ColWidths, theme: &Theme) -> Ve
             vec![Span::styled(format!("{:>w$}", d, w = col.compact), dim)]
         };
     }
-    let lat_style = latency_style(s.current_pct, theme);
+    let lat_style = current_rtt_style(s, theme);
     let frac_style = lat_style.add_modifier(Modifier::DIM);
     let sv = fmt_rtt(s.last_rtt);
     let col = &cw.rtt;
@@ -423,5 +433,38 @@ fn current_rtt_value_spans(s: &TargetState, cw: &ColWidths, theme: &Theme) -> Ve
         } else {
             vec![Span::styled(full, lat_style)]
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overdue_badge_and_greyed_rtt_until_confirmed_down() {
+        let theme = Theme::default();
+        let badge = |s: &TargetState| -> String {
+            build_status_badge_spans(s, 0, &theme, true)
+                .iter()
+                .map(|sp| sp.content.as_ref())
+                .collect()
+        };
+        let mut s = TargetState::new("127.0.0.1".to_string());
+        s.current_ip = Some("127.0.0.1".parse().unwrap());
+        for seq in 0..5 {
+            s.record_sent(seq);
+            s.record_result(seq, Ok(10.0), 0, false);
+        }
+        assert_eq!(badge(&s), "UP ");
+        let grey = Some(Color::DarkGray);
+        assert_ne!(current_rtt_style(&s, &theme).fg, grey);
+
+        s.overdue = true;
+        assert_eq!(badge(&s), "?? ");
+        assert_eq!(current_rtt_style(&s, &theme).fg, grey);
+
+        s.record_sent(5);
+        s.record_result(5, Err(()), 0, false);
+        assert_eq!(badge(&s), "xx ");
     }
 }

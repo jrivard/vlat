@@ -1289,7 +1289,8 @@ pub enum ExtraStat {
     Loss,
     /// What happened in the last 30s, as glyphs that fade with age: ✕ drop,
     /// ✕✕ repeated drops, ✕✕✕ outage, ✕✕⤴ recovered from one, ⇄ new IP;
-    /// ↘ ↗ latency+loss trend changed; otherwise · when steady (including an
+    /// ↘ ↗ latency+loss trend changed; ? replies overdue, but not timed out yet
+    /// (the up/down badge reads ??); otherwise · when steady (including an
     /// outage older than 30s), or ◷ until the first reply  (!)
     Events,
 }

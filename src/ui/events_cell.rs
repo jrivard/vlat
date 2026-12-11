@@ -37,7 +37,8 @@
 //! trend arrow (`↘ ↗`, bold when steep) for `EVENTS_EVENT_SECS` after the trend
 //! changes. An outage that has outlasted `EVENTS_EVENT_SECS` is steady too: the
 //! UP column already says it is down. `◷` (`.` in ASCII) shows only until the
-//! target's first result.
+//! target's first result. `?` replaces the `·` or arrow while replies are
+//! overdue: an early sign of an outage, before any probe has timed out.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
@@ -80,6 +81,8 @@ pub enum Part {
         trend: MtrTrend,
         clock: Clock,
     },
+    /// Replies have stopped but nothing has timed out (`TargetState::overdue`).
+    Overdue,
     /// Nothing changing: no recent events, latency flat (or a long outage).
     Steady,
 }
@@ -246,7 +249,9 @@ pub fn events_cell(s: &TargetState, now: Instant, trend: MtrTrend, ascii: bool) 
     if ip && parts.len() < EVENTS_CELL_W {
         parts.push(Part::IpChanged(clocks[G_IP]));
     }
-    if parts.is_empty() {
+    if parts.is_empty() && s.overdue {
+        parts.push(Part::Overdue);
+    } else if parts.is_empty() {
         // Steady unless the trend changed recently: an arrow is news, a
         // long-standing slope (or a trend still warming up) is not.
         let trend_news = clocks[G_TREND].age < EVENTS_EVENT_SECS;
@@ -270,6 +275,7 @@ impl Part {
         match (self, ascii) {
             (Part::Empty, false) => "\u{25f7}", // ◷ clock face: "please wait"
             (Part::Empty, true) => ".",
+            (Part::Overdue, _) => "?",
             (Part::Steady, false) => "\u{00b7}", // ·
             (Part::Steady, true) => ".",
             // Each event glyph lightens in shape as it ages (see Clock::shape).
@@ -312,6 +318,9 @@ impl Part {
         };
         match self {
             Part::Empty | Part::Steady => dim,
+            Part::Overdue => Style::default()
+                .fg(theme.rtt_warn)
+                .add_modifier(Modifier::BOLD),
             Part::Drop(c) => fade(c, theme.drop_color, true),
             Part::Recovered(c) => fade(c, theme.rtt_good, true),
             Part::IpChanged(c) => fade(c, theme.ip_change, true),
@@ -416,6 +425,19 @@ mod tests {
         // ...and coming back is news again.
         let (s, now) = run(&(down + ".."));
         assert_eq!(events_cell(&s, now, MtrTrend::Flat, true).text(), "XX+");
+    }
+
+    #[test]
+    fn overdue_shows_a_question_mark_unless_there_are_events() {
+        for (pattern, trend, want) in [
+            ("..........", MtrTrend::Flat, "?"),
+            ("..........", MtrTrend::GentleUp, "?"),
+            (".....x....", MtrTrend::Flat, "X"),
+        ] {
+            let (mut s, now) = run(pattern);
+            s.overdue = true;
+            assert_eq!(events_cell(&s, now, trend, true).text(), want);
+        }
     }
 
     #[test]
