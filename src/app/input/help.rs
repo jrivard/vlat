@@ -13,34 +13,25 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Keys for the help menu and its sub-menus.
+//! Keys for the main menu ('h').
 //!
-//! Some keys work like they do with no dialog open, but not all.  Those that
-//! open a picker there open a sub-menu here, and many leave help open.
-
-use std::time::{Duration, Instant};
+//! A row's hotkey selects it and does what Enter would, so the menu and the
+//! keys behave the same.  Left/Right change a value in place, without a
+//! toast: the menu shows the new value.  What a row opens returns to the
+//! menu when it closes (see `App::apply`).
 
 use crossterm::event::KeyCode;
 
-use super::{digit_view, move_cursor, theme_idx, Action};
+use super::{digit_view, theme_idx, Action};
 use crate::app::sorting::{sort_idx, sort_mode_at_idx};
 use crate::app::views::view_idx;
-use crate::cli::ViewMode;
-use crate::cli::{OutputFormat, SortMode};
-use crate::constants::HELP_DISMISS_SECS;
-use crate::ui::dialogs::{
-    nav_skip, view_has_axis_menu, view_uses_col_keys, view_uses_scale, view_uses_span,
-};
-use crate::ui::{
-    help_menu_items, HelpItem, HelpSubMenu, HELP_SORTS, HELP_THEMES, VIEW_PICKER_ORDER,
-};
+use crate::cli::{OutputFormat, SortMode, ViewMode};
+use crate::ui::dialogs::{menu_cursor_pos, nav_skip};
+use crate::ui::{help_menu_items, HelpItem, HELP_SORTS, HELP_THEMES, VIEW_PICKER_ORDER};
 
-/// The help dialog's own state, and what it needs to know about the app.
+/// The menu's cursor, and what it needs to know about the app.
 pub struct HelpKeys<'a> {
-    pub dismiss_at: &'a mut Instant,
-    pub cursor: &'a mut usize,
-    pub sub_menu: &'a mut Option<HelpSubMenu>,
-
+    pub cursor: &'a mut HelpItem,
     pub view: ViewMode,
     pub n_targets: usize,
     /// Whether there are headers for 'i' to toggle.
@@ -52,225 +43,139 @@ pub struct HelpKeys<'a> {
 
 impl HelpKeys<'_> {
     pub fn key(&mut self, code: KeyCode) -> Action {
-        if self.sub_menu.is_some() {
-            self.sub_menu_key(code)
-        } else {
-            self.menu_key(code)
-        }
-    }
-
-    fn sub_menu_key(&mut self, code: KeyCode) -> Action {
-        let Some(sub) = self.sub_menu.as_mut() else {
-            return Action::None;
-        };
-        let (cursor, len) = match &mut *sub {
-            // Not HELP_VIEWS, which also has the hidden pong view.
-            HelpSubMenu::View { cursor } => (cursor, VIEW_PICKER_ORDER.len()),
-            HelpSubMenu::Sort { cursor } => (cursor, HELP_SORTS.len()),
-            HelpSubMenu::Theme { cursor } => (cursor, HELP_THEMES.len()),
-            HelpSubMenu::Logging { cursor } => (cursor, if self.logging { 3 } else { 2 }),
-        };
-        if move_cursor(cursor, len, code) {
-            return Action::None;
-        }
-        match code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                *self.sub_menu = None;
-                Action::None
-            }
-            KeyCode::Enter => match *sub {
-                HelpSubMenu::View { cursor } => {
-                    Action::EnterViewWithToast(VIEW_PICKER_ORDER[cursor])
-                }
-                HelpSubMenu::Sort { cursor } => Action::SetSortWithToast(sort_mode_at_idx(cursor)),
-                HelpSubMenu::Theme { cursor } => Action::SetThemeWithToast(cursor),
-                HelpSubMenu::Logging { cursor } if cursor == 2 || self.logging => {
-                    *self.sub_menu = None;
-                    self.stay_open(Action::StopLogging)
-                }
-                HelpSubMenu::Logging { cursor: 1 } => Action::OpenFilenameInput(OutputFormat::Json),
-                HelpSubMenu::Logging { .. } => Action::OpenFilenameInput(OutputFormat::Csv),
-            },
-            _ => Action::None,
-        }
-    }
-
-    fn menu_key(&mut self, code: KeyCode) -> Action {
-        let items = self.items();
-        // For these, select the menu item and activate it, so that the key and
-        // the menu always behave the same.
-        let hotkey_item = match code {
-            KeyCode::Char('y') => Some(HelpItem::SetScale),
-            KeyCode::Char('x') => Some(HelpItem::SetSpan),
-            KeyCode::Char('c') => Some(HelpItem::ToggleExtraStats),
-            KeyCode::Char('a') => Some(HelpItem::AxisMenu),
-            _ => None,
-        };
-        if let Some(pos) = hotkey_item.and_then(|h| items.iter().position(|i| *i == h)) {
-            *self.cursor = pos;
-            return self.activate(items[pos]);
-        }
+        let items = help_menu_items(self.view);
+        let pos = menu_cursor_pos(&items, *self.cursor);
         match code {
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => Action::Close,
-            KeyCode::Up | KeyCode::Down => {
-                // Not `move_cursor`: 'k' toggles the column keys.
-                let from = *self.cursor;
-                move_cursor(self.cursor, items.len(), code);
-                while nav_skip(&items, *self.cursor) {
-                    let at = *self.cursor;
-                    move_cursor(self.cursor, items.len(), code);
-                    if *self.cursor == at {
-                        // Only separators that way: stay put.
-                        *self.cursor = from;
-                        break;
-                    }
-                }
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+                *self.cursor = items[step(&items, pos, code)];
                 Action::None
             }
-            KeyCode::Enter => match items.get(*self.cursor) {
-                Some(&item) => self.activate(item),
-                None => Action::None,
-            },
-            KeyCode::Char('e') => Action::OpenExplain { make_room: false },
-            KeyCode::Char('d') => Action::OpenSaveDefaults,
-            _ => {
-                let action = self.hotkey(code);
-                self.stay_open(action)
+            KeyCode::Left | KeyCode::Right => self.adjust(items[pos], code == KeyCode::Right),
+            KeyCode::Enter => self.activate(items[pos]),
+            KeyCode::Char(c) => {
+                let row = items
+                    .iter()
+                    .copied()
+                    .find(|i| i.hotkey() == Some(c) && *i != HelpItem::Quit);
+                if let Some(item) = row {
+                    *self.cursor = item;
+                    self.activate(item)
+                } else if self.n_targets > 0 {
+                    digit_view(code).map_or(Action::None, Action::MenuEnterView)
+                } else {
+                    Action::None
+                }
             }
-        }
-    }
-
-    /// Keys that restart the countdown to help closing.  (Even those that do
-    /// nothing, or replace help.)
-    fn hotkey(&mut self, code: KeyCode) -> Action {
-        let has_targets = self.n_targets > 0;
-        match code {
-            KeyCode::Char('v') if has_targets => self.open_view_menu(),
-            KeyCode::Char('s') => self.open_sort_menu(),
-            KeyCode::Char('t') => self.open_theme_menu(),
-            KeyCode::Char(' ') => Action::ToggleFreezeWithToast { make_room: false },
-            KeyCode::Char('i') if self.has_headers => Action::ToggleHeaders,
-            KeyCode::Char('k') if view_uses_col_keys(self.view) => {
-                Action::ToggleColKeys { resize: false }
-            }
-            KeyCode::Char('w') => Action::OpenWindowPicker,
-            KeyCode::Char('r') => Action::RefreshDns,
-            KeyCode::Char('l') => Action::ToggleLogging,
-            _ if has_targets => digit_view(code).map_or(Action::None, Action::EnterView),
             _ => Action::None,
         }
     }
 
-    /// Enter on a menu item.
-    fn activate(&mut self, item: HelpItem) -> Action {
+    /// Enter on a row (or its hotkey).
+    fn activate(&self, item: HelpItem) -> Action {
         match item {
-            HelpItem::ToggleHelp | HelpItem::CloseHelp => Action::Close,
-            HelpItem::Separator { .. } => Action::None,
-            HelpItem::Quit => Action::Quit,
-
-            HelpItem::ViewMenu => self.open_view_menu(),
-            HelpItem::SortMenu => self.open_sort_menu(),
-            HelpItem::ThemeMenu => self.open_theme_menu(),
-            HelpItem::LoggingMenu if self.logging => self.stay_open(Action::StopLogging),
-            HelpItem::LoggingMenu => self.open(HelpSubMenu::Logging { cursor: 0 }),
-
-            HelpItem::ToggleColKeys => self.stay_open(Action::ToggleColKeys { resize: false }),
-            HelpItem::ToggleHeaders => self.stay_open(Action::ToggleHeaders),
-            HelpItem::FreezeToggle => self.stay_open(Action::ToggleFreeze),
-            HelpItem::ReResolve => self.stay_open(Action::RefreshDns),
-
-            HelpItem::ToggleExtraStats => Action::OpenColumns,
-            HelpItem::Explain => Action::OpenExplain { make_room: true },
+            HelpItem::Separator => Action::None,
+            HelpItem::ViewMenu if self.n_targets == 0 => Action::None,
+            HelpItem::ViewMenu => Action::OpenViewPicker,
             HelpItem::AxisMenu => Action::OpenAxisPicker,
+            HelpItem::SortMenu if self.n_targets <= 1 => Action::None,
+            HelpItem::SortMenu => Action::OpenSortPicker,
+            HelpItem::ThemeMenu => Action::OpenThemePicker,
+            HelpItem::SetWindow => Action::OpenWindowPicker,
             HelpItem::SetScale => Action::OpenScalePicker,
             HelpItem::SetSpan => Action::OpenSpanPicker,
-            HelpItem::SetWindow => Action::OpenWindowPicker,
+            HelpItem::ToggleExtraStats => Action::OpenColumns,
+            HelpItem::ToggleColKeys => Action::ToggleColKeys { resize: false },
+            HelpItem::ToggleHeaders if self.has_headers => Action::ToggleHeaders,
+            HelpItem::ToggleHeaders => Action::None,
+            HelpItem::FreezeToggle => Action::ToggleFreeze,
+            HelpItem::LoggingMenu if self.logging => Action::StopLogging,
+            HelpItem::LoggingMenu => Action::OpenFilenameInput(OutputFormat::Csv),
+            HelpItem::ReResolve => Action::RefreshDns,
             HelpItem::SaveDefaults => Action::OpenSaveDefaults,
+            HelpItem::Explain => Action::OpenExplain { make_room: true },
+            HelpItem::Quit => Action::Quit,
         }
     }
 
-    fn open_view_menu(&mut self) -> Action {
-        self.open(HelpSubMenu::View {
-            cursor: view_idx(self.view),
-        })
-    }
-
-    /// Does nothing with only one target, as there's nothing to sort.
-    fn open_sort_menu(&mut self) -> Action {
-        if self.n_targets <= 1 {
-            return Action::None;
+    /// Left/Right on a row: the previous or next value, stopping at either
+    /// end, or flip a switch.
+    fn adjust(&self, item: HelpItem, forward: bool) -> Action {
+        let next = |at: usize, len: usize| -> Option<usize> {
+            let to = if forward {
+                (at + 1).min(len - 1)
+            } else {
+                at.saturating_sub(1)
+            };
+            (to != at).then_some(to)
+        };
+        match item {
+            HelpItem::ViewMenu if self.n_targets > 0 => {
+                let at = view_idx(self.view);
+                next(at, VIEW_PICKER_ORDER.len()).map_or(Action::None, |i| {
+                    Action::MenuEnterView(VIEW_PICKER_ORDER[i])
+                })
+            }
+            HelpItem::SortMenu if self.n_targets > 1 => next(sort_idx(self.sort), HELP_SORTS.len())
+                .map_or(Action::None, |i| Action::SetSort(sort_mode_at_idx(i))),
+            HelpItem::ThemeMenu => next(theme_idx(self.theme), HELP_THEMES.len())
+                .map_or(Action::None, Action::SetTheme),
+            HelpItem::SetScale => Action::MenuStepScale { up: forward },
+            HelpItem::SetSpan => Action::MenuStepSpan { longer: forward },
+            HelpItem::ToggleColKeys | HelpItem::ToggleHeaders | HelpItem::FreezeToggle => {
+                self.activate(item)
+            }
+            _ => Action::None,
         }
-        self.open(HelpSubMenu::Sort {
-            cursor: sort_idx(self.sort),
-        })
     }
+}
 
-    fn open_theme_menu(&mut self) -> Action {
-        self.open(HelpSubMenu::Theme {
-            cursor: theme_idx(self.theme),
-        })
+/// The row Up/Down/Home/End move to from `pos`, skipping dividers and
+/// stopping at either end.
+fn step(items: &[HelpItem], pos: usize, code: KeyCode) -> usize {
+    let last = items.len() - 1;
+    let (mut at, down) = match code {
+        KeyCode::Home => (0, true),
+        KeyCode::End => (last, false),
+        KeyCode::Up if pos > 0 => (pos - 1, false),
+        KeyCode::Down if pos < last => (pos + 1, true),
+        _ => return pos,
+    };
+    while nav_skip(items, at) {
+        match (down, at) {
+            (true, a) if a < last => at += 1,
+            (false, a) if a > 0 => at -= 1,
+            _ => return pos,
+        }
     }
-
-    fn open(&mut self, sub_menu: HelpSubMenu) -> Action {
-        *self.sub_menu = Some(sub_menu);
-        Action::None
-    }
-
-    /// Restart the countdown to help closing.
-    fn stay_open(&mut self, action: Action) -> Action {
-        *self.dismiss_at = Instant::now() + Duration::from_secs(HELP_DISMISS_SECS);
-        action
-    }
-
-    /// The menu's rows, which depend on the view.
-    fn items(&self) -> Vec<HelpItem> {
-        use ViewMode as V;
-        let view = self.view;
-        help_menu_items(
-            self.n_targets > 1,
-            view_uses_col_keys(view),
-            matches!(
-                view,
-                V::Graph | V::Worm | V::Radar | V::Ekg | V::Bars | V::Pong
-            ),
-            view_has_axis_menu(view),
-            view_uses_scale(view),
-            view_uses_span(view),
-        )
-    }
+    at
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Help's state, for a view with two targets unless changed.
-    struct Help {
-        dismiss_at: Instant,
-        cursor: usize,
-        sub_menu: Option<HelpSubMenu>,
+    /// The menu in the graph view with two targets, unless changed.
+    struct Menu {
+        cursor: HelpItem,
         view: ViewMode,
         n_targets: usize,
         logging: bool,
     }
 
-    impl Help {
+    impl Menu {
         fn new() -> Self {
             Self {
-                dismiss_at: Instant::now(),
-                cursor: 0,
-                sub_menu: None,
+                cursor: HelpItem::ViewMenu,
                 view: ViewMode::Graph,
                 n_targets: 2,
                 logging: false,
             }
         }
 
-        fn keys(&mut self) -> HelpKeys<'_> {
+        fn key(&mut self, code: KeyCode) -> Action {
             HelpKeys {
-                dismiss_at: &mut self.dismiss_at,
                 cursor: &mut self.cursor,
-                sub_menu: &mut self.sub_menu,
                 view: self.view,
                 n_targets: self.n_targets,
                 has_headers: true,
@@ -278,157 +183,156 @@ mod tests {
                 sort: &SortMode::Avg,
                 theme: "nord",
             }
+            .key(code)
         }
 
-        /// Returns the action, and whether the countdown restarted.
-        fn key(&mut self, code: KeyCode) -> (Action, bool) {
-            let before = self.dismiss_at;
-            let action = self.keys().key(code);
-            (action, self.dismiss_at != before)
-        }
-
-        fn char(&mut self, ch: char) -> (Action, bool) {
+        fn char(&mut self, ch: char) -> Action {
             self.key(KeyCode::Char(ch))
         }
+    }
 
-        fn select(&mut self, item: HelpItem) {
-            let items = self.keys().items();
-            self.cursor = items.iter().position(|i| *i == item).unwrap();
+    #[test]
+    fn moving_skips_dividers_and_stops_at_the_ends() {
+        let mut menu = Menu::new();
+        let items = help_menu_items(menu.view);
+        let mut visited = vec![menu.cursor];
+        loop {
+            menu.key(KeyCode::Down);
+            if menu.cursor == *visited.last().unwrap() {
+                break;
+            }
+            visited.push(menu.cursor);
         }
+        let n_dividers = items.iter().filter(|&&i| i == HelpItem::Separator).count();
+        assert_eq!(visited.len(), items.len() - n_dividers);
+        assert_eq!(menu.cursor, HelpItem::Quit, "stops at the bottom");
+        menu.key(KeyCode::Home);
+        assert_eq!(menu.cursor, HelpItem::ViewMenu);
+        menu.key(KeyCode::Up);
+        assert_eq!(menu.cursor, HelpItem::ViewMenu, "stops at the top");
+        menu.key(KeyCode::End);
+        assert_eq!(menu.cursor, HelpItem::Quit);
     }
 
     #[test]
-    fn single_view_help_has_no_column_keys() {
-        let mut help = Help::new();
-        help.view = ViewMode::Single;
-        help.n_targets = 1;
-        assert!(!help.keys().items().contains(&HelpItem::ToggleColKeys));
-        assert_eq!(help.char('k').0, Action::None);
-        help.view = ViewMode::List;
-        assert!(help.keys().items().contains(&HelpItem::ToggleColKeys));
-    }
-
-    #[test]
-    fn hotkeys_that_differ_from_normal_mode() {
-        for (ch, action, restarts) in [
-            ('e', Action::OpenExplain { make_room: false }, false),
-            ('k', Action::ToggleColKeys { resize: false }, true),
+    fn hotkeys_select_their_row_and_do_what_enter_does() {
+        for (ch, item, action) in [
+            ('v', HelpItem::ViewMenu, Action::OpenViewPicker),
+            ('s', HelpItem::SortMenu, Action::OpenSortPicker),
+            ('t', HelpItem::ThemeMenu, Action::OpenThemePicker),
+            ('y', HelpItem::SetScale, Action::OpenScalePicker),
             (
-                ' ',
-                Action::ToggleFreezeWithToast { make_room: false },
-                true,
+                'k',
+                HelpItem::ToggleColKeys,
+                Action::ToggleColKeys { resize: false },
             ),
-        ] {
-            assert_eq!(Help::new().char(ch), (action, restarts), "{ch:?}");
-        }
-    }
-
-    #[test]
-    fn menu_items_that_differ_from_their_hotkeys() {
-        for (item, action, restarts) in [
+            (' ', HelpItem::FreezeToggle, Action::ToggleFreeze),
             (
+                'l',
+                HelpItem::LoggingMenu,
+                Action::OpenFilenameInput(OutputFormat::Csv),
+            ),
+            (
+                'e',
                 HelpItem::Explain,
                 Action::OpenExplain { make_room: true },
-                false,
             ),
-            (HelpItem::FreezeToggle, Action::ToggleFreeze, true),
         ] {
-            let mut help = Help::new();
-            help.select(item);
-            assert_eq!(help.key(KeyCode::Enter), (action, restarts));
+            let mut menu = Menu::new();
+            assert_eq!(menu.char(ch), action, "{ch:?}");
+            assert_eq!(menu.cursor, item, "{ch:?}");
+            let mut menu = Menu::new();
+            menu.cursor = item;
+            assert_eq!(menu.key(KeyCode::Enter), action, "Enter on {item:?}");
         }
     }
 
     #[test]
-    fn logging_menu_and_hotkey() {
-        let mut help = Help::new();
-        assert_eq!(help.char('l'), (Action::ToggleLogging, true));
-        help.select(HelpItem::LoggingMenu);
-        assert_eq!(help.key(KeyCode::Enter), (Action::None, false));
-        let csv = Action::OpenFilenameInput(OutputFormat::Csv);
-        assert_eq!(help.key(KeyCode::Enter).0, csv);
-        help.key(KeyCode::Down);
-        let json = Action::OpenFilenameInput(OutputFormat::Json);
-        assert_eq!(help.key(KeyCode::Enter).0, json);
-
-        help.logging = true;
-        assert_eq!(help.key(KeyCode::Enter), (Action::StopLogging, true));
-        assert!(help.sub_menu.is_none());
-        assert_eq!(help.key(KeyCode::Enter), (Action::StopLogging, true));
+    fn q_and_esc_close_the_menu_rather_than_quitting() {
+        for code in [KeyCode::Esc, KeyCode::Char('q'), KeyCode::Char('h')] {
+            assert_eq!(Menu::new().key(code), Action::Close, "{code:?}");
+        }
+        let mut menu = Menu::new();
+        menu.cursor = HelpItem::Quit;
+        assert_eq!(menu.key(KeyCode::Enter), Action::Quit);
     }
 
     #[test]
-    fn picker_hotkeys_open_sub_menus_at_the_current_choice() {
-        let mut help = Help::new();
-        assert_eq!(help.char('s'), (Action::None, true));
-        let row = sort_idx(&SortMode::Avg);
-        assert!(help.sub_menu == Some(HelpSubMenu::Sort { cursor: row }));
+    fn left_and_right_change_values_in_place() {
+        let mut menu = Menu::new();
+        let at = view_idx(ViewMode::Graph);
+        let next = Action::MenuEnterView(VIEW_PICKER_ORDER[at + 1]);
+        assert_eq!(menu.key(KeyCode::Right), next);
+        menu.cursor = HelpItem::SortMenu;
+        let prev = sort_mode_at_idx(sort_idx(&SortMode::Avg) - 1);
+        assert_eq!(menu.key(KeyCode::Left), Action::SetSort(prev));
+        menu.cursor = HelpItem::ThemeMenu;
         assert_eq!(
-            help.key(KeyCode::Enter).0,
-            Action::SetSortWithToast(SortMode::Avg)
+            menu.key(KeyCode::Left),
+            Action::SetTheme(theme_idx("nord") - 1)
         );
-        // Esc goes back to the menu, without closing help.
-        assert_eq!(help.key(KeyCode::Esc).0, Action::None);
-        assert!(help.sub_menu.is_none());
-        assert_eq!(help.key(KeyCode::Esc).0, Action::Close);
+        menu.cursor = HelpItem::SetScale;
+        assert_eq!(menu.key(KeyCode::Right), Action::MenuStepScale { up: true });
+        menu.cursor = HelpItem::FreezeToggle;
+        assert_eq!(menu.key(KeyCode::Left), Action::ToggleFreeze);
+        // Nothing to change in place.
+        menu.cursor = HelpItem::SetWindow;
+        assert_eq!(menu.key(KeyCode::Right), Action::None);
+    }
 
-        help.char('t');
-        assert_eq!(help.key(KeyCode::Enter).0, Action::SetThemeWithToast(1));
-        help.sub_menu = None;
-        help.char('v');
-        assert_eq!(help.key(KeyCode::Enter).0, Action::EnterViewWithToast(1));
+    #[test]
+    fn values_stop_at_their_ends() {
+        let mut menu = Menu::new();
+        menu.view = ViewMode::List; // the first
+        assert_eq!(menu.key(KeyCode::Left), Action::None);
     }
 
     #[test]
     fn sorting_needs_more_than_one_target() {
-        let mut help = Help::new();
-        help.n_targets = 1;
-        assert_eq!(help.char('s'), (Action::None, true));
-        help.select(HelpItem::SortMenu);
-        assert_eq!(help.key(KeyCode::Enter), (Action::None, false));
-        assert!(help.sub_menu.is_none());
+        let mut menu = Menu::new();
+        menu.n_targets = 1;
+        menu.cursor = HelpItem::SortMenu;
+        assert_eq!(menu.key(KeyCode::Enter), Action::None);
+        assert_eq!(menu.key(KeyCode::Right), Action::None);
+        assert_eq!(menu.char('s'), Action::None);
     }
 
     #[test]
-    fn item_hotkeys_only_work_when_the_item_is_there() {
-        let mut help = Help::new();
-        assert_eq!(help.char('x'), (Action::OpenSpanPicker, false));
-        assert!(help.keys().items()[help.cursor] == HelpItem::SetSpan);
-        help.view = ViewMode::List;
-        // It isn't there, but this still restarts the countdown.
-        assert_eq!(help.char('x'), (Action::None, true));
-        assert_eq!(help.char('a'), (Action::None, true));
-        help.view = ViewMode::Scatter;
-        assert_eq!(help.char('a'), (Action::OpenAxisPicker, false));
+    fn logging_stops_when_on() {
+        let mut menu = Menu::new();
+        menu.logging = true;
+        assert_eq!(menu.char('l'), Action::StopLogging);
     }
 
     #[test]
-    fn unknown_keys_restart_the_countdown_but_moving_does_not() {
-        let mut help = Help::new();
-        // Shift-T arrives as Null.
-        assert_eq!(help.key(KeyCode::Null), (Action::None, true));
-        for code in [KeyCode::Down, KeyCode::Up] {
-            assert_eq!(help.key(code), (Action::None, false), "{code:?}");
-        }
+    fn rows_only_in_some_views_and_their_hotkeys() {
+        let mut menu = Menu::new();
+        assert_eq!(menu.char('x'), Action::OpenSpanPicker);
+        menu.view = ViewMode::List;
+        assert_eq!(menu.char('x'), Action::None);
+        assert_eq!(menu.char('a'), Action::None);
+        menu.view = ViewMode::Scatter;
+        assert_eq!(menu.char('a'), Action::OpenAxisPicker);
+        menu.view = ViewMode::Single;
+        menu.n_targets = 1;
+        assert_eq!(menu.char('k'), Action::None);
     }
 
     #[test]
-    fn moving_visits_every_item_but_skips_separators() {
-        let mut help = Help::new();
-        let items = help.keys().items();
-        let mut visited = vec![help.cursor];
-        loop {
-            help.key(KeyCode::Down);
-            if help.cursor == *visited.last().unwrap() {
-                break;
-            }
-            assert!(!nav_skip(&items, help.cursor));
-            visited.push(help.cursor);
-        }
-        assert_eq!(visited.len(), items.len() - 4);
-        assert_eq!(help.cursor, items.len() - 1, "stops at the bottom");
-        help.cursor = 0;
-        help.key(KeyCode::Up);
-        assert_eq!(help.cursor, 0, "stops at the top");
+    fn digits_enter_views_without_closing() {
+        assert_eq!(
+            Menu::new().char('1'),
+            Action::MenuEnterView(VIEW_PICKER_ORDER[1])
+        );
+    }
+
+    #[test]
+    fn a_cursor_on_a_row_this_view_lacks_starts_at_the_top() {
+        let mut menu = Menu::new();
+        menu.cursor = HelpItem::SetSpan;
+        menu.view = ViewMode::List;
+        menu.key(KeyCode::Down);
+        let items = help_menu_items(ViewMode::List);
+        assert_eq!(menu.cursor, items[1]);
     }
 }

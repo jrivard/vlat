@@ -58,7 +58,7 @@ pub use bubble::{draw_bubble, BubbleState};
 pub use cards::{draw_cards, CardsState};
 pub use dialogs::{
     explain_max_scroll, help_dialog_ideal_height, help_menu_items, AxisField, DialogMode, HelpItem,
-    HelpSubMenu, HELP_SORTS, HELP_THEMES, HELP_VIEWS, VIEW_DISPLAY_ORDER, VIEW_PICKER_ORDER,
+    HELP_SORTS, HELP_THEMES, HELP_VIEWS, VIEW_DISPLAY_ORDER, VIEW_PICKER_ORDER,
 };
 pub use ekg::{draw_ekg, EkgState};
 pub use layout::{

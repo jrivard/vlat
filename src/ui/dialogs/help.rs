@@ -13,7 +13,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The help dialog: its main menu and sub-menus.
+//! The main menu ('h'): settings with their current values, switches and
+//! actions, each with the key that does it from the normal view.
 
 use super::*;
 use crate::cli::ViewMode;
@@ -25,559 +26,448 @@ use ratatui::{
     Frame,
 };
 
-/// Styles and glyphs shared by the help dialog's main menu and sub-menus.
-#[derive(Clone, Copy)]
-struct HelpStyles {
-    pub(super) key: Style,
-    pub(super) label: Style,
-    pub(super) sel: Style,
-    pub(super) sel_bg: Style,
-    pub(super) hint: Style,
-    /// Matches the column dialog's "on" check color exactly.
-    pub(super) check_on: Style,
-    /// Row prefix when unselected / selected.
-    pub(super) pref_n: &'static str,
-    pub(super) pref_s: &'static str,
-    /// "Opens a sub-dialog" chevron.
-    sub_m: &'static str,
-    pub(super) mark_on: &'static str,
-}
+/// The widest the menu gets, however wide the terminal.
+const MENU_MAX_W: u16 = 72;
 
-impl HelpStyles {
-    pub(super) fn new(ascii: bool, theme: &Theme) -> Self {
-        HelpStyles {
-            key: Style::default()
-                .fg(theme.dlg_help_key)
-                .add_modifier(Modifier::BOLD),
-            label: Style::default().fg(theme.c(theme.dlg_help_label)),
-            sel: Style::default()
-                .fg(Color::Black)
-                .add_modifier(Modifier::BOLD),
-            sel_bg: Style::default().bg(theme.dlg_help_title),
-            hint: Style::default()
-                .fg(theme.c(theme.dlg_help_label))
-                .add_modifier(Modifier::DIM),
-            check_on: Style::default()
-                .fg(theme.rtt_good)
-                .add_modifier(Modifier::BOLD),
-            pref_n: "  ",
-            pref_s: if ascii { "> " } else { "\u{25b8} " },
-            sub_m: if ascii { ">" } else { "\u{203a}" },
-            mark_on: if ascii { "x" } else { "\u{2713}" },
-        }
-    }
+/// Room the value column always has, so the menu doesn't change width as
+/// Left/Right step through values of different lengths.
+const MENU_VALUE_MIN_W: usize = 12;
 
-    /// One main-menu row. Every row shares one fixed column layout - key(10,
-    /// right-aligned) | gap | checkbox(3) | gap | chevron(1) | gap |
-    /// description - matching the sort/column dialogs' fixed mark/symbol
-    /// columns, so rows line up whether or not they carry a checkbox, a
-    /// chevron, both, or neither.
-    ///
-    /// `checkbox`: Some(on) draws a colored [x]/[ ] mark; None reserves the
-    /// same width blank. `chevron`: draws the "opens a sub-dialog" indicator
-    /// in its own fixed slot. `forced_dim` keeps hint/dim styling even while
-    /// selected - used for the single-target sort row, which should still
-    /// read as unavailable under the cursor.
-    pub(super) fn row(&self, is_sel: bool, row: HelpRow) -> Line<'static> {
-        let HelpRow {
-            key: k,
-            checkbox,
-            chevron,
-            desc,
-            forced_dim,
-        } = row;
-        let pref = if is_sel { self.pref_s } else { self.pref_n };
-        let box_str = match checkbox {
-            Some(true) => format!("[{}]", self.mark_on),
-            Some(false) => "[ ]".to_string(),
-            None => "   ".to_string(),
-        };
-        let chev_str = if chevron { self.sub_m } else { " " };
-        let ind = format!("{} {} ", box_str, chev_str);
-
-        let (key_sty, ind_sty, desc_sty) = if forced_dim {
-            (self.hint, self.hint, self.hint)
-        } else if is_sel {
-            (self.sel, self.sel, self.sel)
-        } else {
-            let ind_sty = match checkbox {
-                Some(true) => self.check_on,
-                Some(false) | None => self.hint,
-            };
-            (self.key, ind_sty, self.label)
-        };
-
-        let mut spans = vec![
-            Span::styled(format!("{}{:>10}", pref, k), key_sty),
-            Span::raw("  "),
-            Span::styled(ind, ind_sty),
-            Span::styled(desc, desc_sty),
-        ];
-        if is_sel {
-            spans.push(Span::raw("  "));
-        }
-        Line::from(spans)
-    }
-}
-
-/// What one main-menu row of the help dialog shows (see `HelpStyles::row`).
-struct HelpRow {
-    pub(super) key: &'static str,
-    pub(super) checkbox: Option<bool>,
-    chevron: bool,
-    pub(super) desc: String,
-    forced_dim: bool,
-}
-
-impl HelpRow {
-    pub(super) fn new(
-        key: &'static str,
-        checkbox: Option<bool>,
-        chevron: bool,
-        desc: impl Into<String>,
-    ) -> Self {
-        HelpRow {
-            key,
-            checkbox,
-            chevron,
-            desc: desc.into(),
-            forced_dim: false,
-        }
-    }
-}
-
-/// The live settings the help dialog's main menu reports on its rows.
-struct HelpMenuState<'a> {
-    pub(super) current_view: ViewMode,
-    sort_name: &'a str,
-    pub(super) theme_name: &'a str,
-    has_sort: bool,
-    pub(super) frozen: bool,
-    pub(super) show_col_keys: bool,
-    pub(super) show_headers: bool,
-    extra_cols_on: bool,
-    is_logging: bool,
-    window_secs: u64,
-    pub(super) max_range: Option<f64>,
-    span_secs: Option<u64>,
-}
-
-/// What the help dialog shows: its own state, then the live settings its
-/// main menu reports.
+/// What the main menu shows: where its cursor is, and the live settings its
+/// rows report.
 pub struct HelpDialog<'a> {
     pub logo: &'a LogoAnim,
-    pub cursor: usize,
-    pub sub_menu: Option<&'a HelpSubMenu>,
-    pub secs_left: u64,
-    pub current_view: ViewMode,
-    /// "n/a" when there's nothing to sort (one target).
-    pub sort_name: &'a str,
+    pub cursor: HelpItem,
+    pub view: ViewMode,
+    /// None when there's nothing to sort (one target).
+    pub sort_name: Option<&'a str>,
     pub frozen: bool,
     pub window_secs: u64,
     pub is_logging: bool,
     pub show_col_keys: bool,
     pub show_headers: bool,
-    pub extra_cols_on: bool,
-    pub target_count: usize,
     pub max_range: Option<f64>,
     pub span_secs: Option<u64>,
 }
 
-pub fn draw_help_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, help: &HelpDialog) {
-    let &HelpDialog {
-        cursor,
-        sub_menu,
-        current_view,
-        sort_name,
-        frozen,
-        window_secs,
-        is_logging,
-        show_col_keys,
-        show_headers,
-        extra_cols_on,
-        max_range,
-        span_secs,
-        ..
-    } = help;
-    let st = HelpStyles::new(ascii, theme);
-    if let Some(sub) = sub_menu {
-        draw_help_submenu(f, area, sub, help, ascii, theme, st);
-        return;
-    }
-
-    let has_sort = sort_name != "n/a";
-    let has_headers = view_has_header_rows(current_view);
-    let show_axis_menu = view_has_axis_menu(current_view);
-    let items = help_menu_items(
-        has_sort,
-        view_uses_col_keys(current_view),
-        has_headers,
-        show_axis_menu,
-        view_uses_scale(current_view),
-        view_uses_span(current_view),
-    );
-    let cursor = cursor.min(items.len().saturating_sub(1));
-    let menu = HelpMenuState {
-        current_view,
-        sort_name,
-        theme_name: theme.name,
-        has_sort,
-        frozen,
-        show_col_keys,
-        show_headers,
-        extra_cols_on,
-        is_logging,
-        window_secs,
-        max_range,
-        span_secs,
-    };
-    let body = help_menu_body(&items, cursor, &menu, ascii, theme, st);
-    render_help_menu(f, area, body, help, ascii, theme, st.hint);
+/// A menu row's value column.
+enum MenuValue {
+    None,
+    Text(String),
+    Switch(bool),
 }
 
-/// The logo and version line above a help dialog, when there's room for them
-/// (and never under --ascii).
-fn render_help_logo(
+/// What one menu row shows.
+struct MenuRow {
+    label: &'static str,
+    value: MenuValue,
+    /// Left/Right change the value in place.
+    adjustable: bool,
+    /// Opens a dialog of its own: its label ends in an ellipsis.
+    opens: bool,
+    /// Greyed out, with the value saying why.
+    disabled: bool,
+}
+
+impl MenuRow {
+    fn new(label: &'static str, value: MenuValue, adjustable: bool, opens: bool) -> Self {
+        Self {
+            label,
+            value,
+            adjustable,
+            opens,
+            disabled: false,
+        }
+    }
+
+    fn label_text(&self, st: &MenuStyles) -> String {
+        let ellipsis = if self.opens { st.ellipsis } else { "" };
+        format!("{}{ellipsis}", self.label)
+    }
+
+    fn value_text(&self) -> String {
+        match &self.value {
+            MenuValue::None => String::new(),
+            MenuValue::Text(t) => t.clone(),
+            MenuValue::Switch(true) => "on".into(),
+            MenuValue::Switch(false) => "off".into(),
+        }
+    }
+}
+
+/// What `item` shows, given the settings in `help`.
+fn menu_row(item: HelpItem, help: &HelpDialog, theme: &Theme) -> MenuRow {
+    use MenuValue::{Switch, Text};
+    let text = |s: &str| Text(s.to_string());
+    match item {
+        HelpItem::ViewMenu => MenuRow::new("View", text(help.view.cli_name()), true, true),
+        HelpItem::AxisMenu => {
+            let label = match help.view {
+                ViewMode::Worm => "Worm metric",
+                ViewMode::Radar => "Radar metric",
+                _ => "Scatter axes",
+            };
+            MenuRow::new(label, MenuValue::None, false, true)
+        }
+        HelpItem::SortMenu => match help.sort_name {
+            Some(name) => MenuRow::new("Sort", text(name), true, true),
+            None => MenuRow {
+                disabled: true,
+                ..MenuRow::new("Sort", text("one target"), false, false)
+            },
+        },
+        HelpItem::ThemeMenu => MenuRow::new("Theme", text(theme.name), true, true),
+        HelpItem::SetWindow => {
+            let window = crate::cli::format_window_hms(help.window_secs);
+            MenuRow::new("Stats window", Text(window), false, true)
+        }
+        HelpItem::SetScale => {
+            let scale = scale_setting_str(help.max_range);
+            MenuRow::new("Chart scale", Text(scale), true, true)
+        }
+        HelpItem::SetSpan => {
+            let span = span_setting_str(help.span_secs);
+            MenuRow::new("Time axis", Text(span), true, true)
+        }
+        HelpItem::ToggleExtraStats => MenuRow::new("Columns", MenuValue::None, false, true),
+        HelpItem::ToggleColKeys => {
+            MenuRow::new("Column keys", Switch(help.show_col_keys), true, false)
+        }
+        HelpItem::ToggleHeaders => {
+            MenuRow::new("Target stats", Switch(help.show_headers), true, false)
+        }
+        HelpItem::FreezeToggle => MenuRow::new("Freeze", Switch(help.frozen), true, false),
+        // Turning it on asks for a file name; off just stops.
+        HelpItem::LoggingMenu => MenuRow::new(
+            "Log to file",
+            Switch(help.is_logging),
+            false,
+            !help.is_logging,
+        ),
+        HelpItem::ReResolve => MenuRow::new("Re-resolve DNS", MenuValue::None, false, false),
+        HelpItem::SaveDefaults => MenuRow::new("Save as defaults", MenuValue::None, false, true),
+        HelpItem::Explain => MenuRow::new("Explain the display", MenuValue::None, false, true),
+        HelpItem::Quit => MenuRow::new("Quit", MenuValue::None, false, false),
+        HelpItem::Separator => unreachable!(),
+    }
+}
+
+/// The text the key column shows for `item`.
+fn key_label(item: HelpItem) -> String {
+    match item.hotkey() {
+        Some(' ') => "Space".into(),
+        Some(c) => c.to_string(),
+        None => String::new(),
+    }
+}
+
+/// Styles and glyphs of the menu.
+struct MenuStyles {
+    label: Style,
+    value: Style,
+    on: Style,
+    dim: Style,
+    rule: Style,
+    sel: Style,
+    sel_dim: Style,
+    sel_bg: Style,
+    /// After the label of a row that opens a dialog.
+    ellipsis: &'static str,
+    /// Around a value Left/Right change, on the selected row.
+    arrows: (&'static str, &'static str),
+    rule_char: &'static str,
+}
+
+impl MenuStyles {
+    fn new(ascii: bool, theme: &Theme) -> Self {
+        let label_fg = theme.c(theme.dlg_help_label);
+        let sel = Style::default()
+            .fg(Color::Black)
+            .add_modifier(Modifier::BOLD);
+        Self {
+            label: Style::default().fg(label_fg),
+            value: Style::default().fg(theme.dlg_help_key),
+            on: Style::default()
+                .fg(theme.rtt_good)
+                .add_modifier(Modifier::BOLD),
+            dim: Style::default().fg(label_fg).add_modifier(Modifier::DIM),
+            rule: Style::default().fg(theme.c(theme.col_key_rule)),
+            sel,
+            sel_dim: Style::default()
+                .fg(Color::Black)
+                .add_modifier(Modifier::DIM),
+            sel_bg: Style::default().bg(theme.dlg_help_title),
+            ellipsis: if ascii { "..." } else { "\u{2026}" },
+            arrows: if ascii {
+                ("< ", " >")
+            } else {
+                ("\u{2039} ", " \u{203a}")
+            },
+            rule_char: if ascii { "-" } else { "\u{2500}" },
+        }
+    }
+}
+
+/// Column widths shared by every row.
+struct MenuCols {
+    label: usize,
+    value: usize,
+    key: usize,
+}
+
+impl MenuCols {
+    /// Inside the borders: margin, label, gap, value with room for its
+    /// arrows, gap, key (if any), margin.
+    fn inner_w(&self) -> usize {
+        let key = if self.key > 0 { 1 + self.key } else { 0 };
+        1 + self.label + 2 + (self.value + 4) + key + 1
+    }
+}
+
+fn menu_row_line(
+    item: HelpItem,
+    row: &MenuRow,
+    is_sel: bool,
+    cols: &MenuCols,
+    st: &MenuStyles,
+) -> Line<'static> {
+    let value = row.value_text();
+    let (l, r) = if is_sel && row.adjustable && !row.disabled {
+        st.arrows
+    } else {
+        ("  ", "  ")
+    };
+    let value_cell = format!("{l}{value}{r}");
+    let value_pad = (cols.value + 4).saturating_sub(value_cell.chars().count());
+
+    let (label_sty, value_sty, mark_sty) = match (is_sel, row.disabled) {
+        (true, false) => (st.sel, st.sel, st.sel),
+        (true, true) => (st.sel_dim, st.sel_dim, st.sel_dim),
+        (false, true) => (st.dim, st.dim, st.dim),
+        (false, false) => {
+            let value_sty = match row.value {
+                MenuValue::Switch(true) => st.on,
+                MenuValue::Switch(false) => st.dim,
+                _ => st.value,
+            };
+            (st.label, value_sty, st.dim)
+        }
+    };
+    let key = if cols.key > 0 {
+        format!(" {:>w$} ", key_label(item), w = cols.key)
+    } else {
+        " ".into()
+    };
+    let label = row.label_text(st);
+    let label_pad = cols.label.saturating_sub(label.chars().count());
+    let line = Line::from(vec![
+        Span::styled(format!(" {label}{}  ", " ".repeat(label_pad)), label_sty),
+        Span::styled(value_cell, value_sty),
+        Span::styled(" ".repeat(value_pad), label_sty),
+        Span::styled(key, mark_sty),
+    ]);
+    if is_sel {
+        line.style(st.sel_bg)
+    } else {
+        line
+    }
+}
+
+pub fn draw_help_dialog(f: &mut Frame, area: Rect, ascii: bool, theme: &Theme, help: &HelpDialog) {
+    let st = MenuStyles::new(ascii, theme);
+    let items = help_menu_items(help.view);
+    let cursor = menu_cursor_pos(&items, help.cursor);
+    let rows: Vec<Option<MenuRow>> = items
+        .iter()
+        .map(|&item| (item != HelpItem::Separator).then(|| menu_row(item, help, theme)))
+        .collect();
+    let cols = MenuCols {
+        label: rows
+            .iter()
+            .flatten()
+            .map(|r| r.label_text(&st).chars().count())
+            .max()
+            .unwrap_or(0),
+        value: rows
+            .iter()
+            .flatten()
+            .map(|r| r.value_text().chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(MENU_VALUE_MIN_W),
+        key: items.iter().map(|&i| key_label(i).len()).max().unwrap_or(0),
+    };
+    let footer = if ascii {
+        " Up/Dn move  L/R change  Enter select  Esc close "
+    } else {
+        " \u{2191}\u{2193} move  \u{2190}\u{2192} change  \u{23ce} select  Esc close "
+    };
+    // Wide enough for the footer too, the value column taking up the slack.
+    // Narrower than that on a narrow screen, the value column gives up its
+    // spare room first; never wider than MENU_MAX_W.
+    let max_inner = (MENU_MAX_W as usize)
+        .min(area.width.saturating_sub(4) as usize)
+        .saturating_sub(2);
+    let want = cols.inner_w().max(footer.chars().count() + 2);
+    let longest_value = rows
+        .iter()
+        .flatten()
+        .map(|r| r.value_text().chars().count())
+        .max()
+        .unwrap_or(0);
+    let value = if want <= max_inner {
+        cols.value + (want - cols.inner_w())
+    } else {
+        cols.value
+            .saturating_sub(want - max_inner)
+            .max(longest_value)
+    };
+    let mut cols = MenuCols { value, ..cols };
+    if cols.inner_w() > max_inner {
+        // Still too narrow: no key column, rather than half of one.
+        cols.key = 0;
+    }
+    let inner_w = cols.inner_w();
+
+    let mut body: Vec<Line<'static>> = Vec::with_capacity(items.len());
+    let mut focus = Focus::line(0);
+    for (i, (&item, row)) in items.iter().zip(&rows).enumerate() {
+        let Some(row) = row else {
+            let rule = st.rule_char.repeat(inner_w.saturating_sub(2));
+            body.push(Line::from(Span::styled(format!(" {rule} "), st.rule)));
+            continue;
+        };
+        let is_sel = i == cursor;
+        if is_sel {
+            let after_sep = i > 0 && items[i - 1] == HelpItem::Separator;
+            focus = Focus::cursor(body.len(), after_sep, i == 0, i + 1 == items.len());
+        }
+        body.push(menu_row_line(item, row, is_sel, &cols, &st));
+    }
+
+    let width = (inner_w as u16 + 2).min(MENU_MAX_W);
+    let title = Line::from(Span::styled(
+        format!(" vlat v{} ", env!("CARGO_PKG_VERSION")),
+        dialog_title_style(theme),
+    ));
+    let footer = Line::from(Span::styled(footer, st.dim));
+    let menu_area = place_logo(f, area, body.len() as u16 + 2, ascii, help.logo, theme);
+    render_dialog_box_with_footer(f, menu_area, body, width, title, Some(footer), focus, theme);
+}
+
+/// Rows the logo takes above the menu: itself and a gap.
+pub const MENU_LOGO_ROWS: u16 = LogoAnim::HEIGHT + 1;
+
+/// Where the cursor is among `items`: on `cursor`, or the first row when
+/// this view doesn't have that one.
+pub fn menu_cursor_pos(items: &[HelpItem], cursor: HelpItem) -> usize {
+    items.iter().position(|&i| i == cursor).unwrap_or(0)
+}
+
+/// The animated logo above a `menu_h` row menu, the two centered together,
+/// when there's room for both (and never under --ascii).  Returns the area
+/// left for the menu.
+fn place_logo(
     f: &mut Frame,
     area: Rect,
-    dialog_area: Rect,
+    menu_h: u16,
     ascii: bool,
     logo: &LogoAnim,
     theme: &Theme,
-) {
-    if !ascii && dialog_area.y >= area.y + 4 {
-        let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
-        let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
-        let logo_area = Rect::new(
-            logo_x,
-            logo_y,
-            LogoAnim::WIDTH.min(area.width),
-            LogoAnim::HEIGHT,
-        );
-        logo.render(f, logo_area, theme);
-        render_version(f, area, logo_y + LogoAnim::HEIGHT, theme);
+) -> Rect {
+    if ascii || area.height < menu_h + MENU_LOGO_ROWS {
+        return area;
     }
+    let top = area.y + (area.height - menu_h - MENU_LOGO_ROWS) / 2;
+    let logo_w = LogoAnim::WIDTH.min(area.width);
+    let logo_area = Rect::new(
+        area.x + (area.width - logo_w) / 2,
+        top,
+        logo_w,
+        LogoAnim::HEIGHT,
+    );
+    // A blank margin around it, so it reads over a busy view.
+    let margin = Rect::new(
+        logo_area.x.saturating_sub(1).max(area.x),
+        logo_area.y,
+        (logo_w + 2).min(area.width),
+        LogoAnim::HEIGHT,
+    );
+    f.render_widget(ratatui::widgets::Clear, margin);
+    logo.render(f, logo_area, theme);
+    Rect::new(area.x, top + MENU_LOGO_ROWS, area.width, menu_h)
 }
 
-/// A help sub-menu: the view picker, or the generic list used for sort,
-/// theme and logging.
-fn draw_help_submenu(
-    f: &mut Frame,
-    area: Rect,
-    sub: &HelpSubMenu,
-    help: &HelpDialog,
-    ascii: bool,
-    theme: &Theme,
-    st: HelpStyles,
-) {
-    let &HelpDialog {
-        logo,
-        is_logging,
-        target_count,
-        ..
-    } = help;
-    let nav_str = if ascii {
-        "  Up/Down   Enter select   Esc back"
-    } else {
-        "  \u{2191}\u{2193}   Enter select   Esc back"
-    };
-    let mut body: Vec<Line> = vec![
-        Line::raw(""),
-        Line::from(Span::styled(nav_str.to_owned(), st.hint)),
-        Line::raw(""),
-    ];
-    let (title, width, focus) = if let HelpSubMenu::View { cursor: sc } = sub {
-        // View sub-menu: sectioned layout (compact / graph / compare)
-        let focus = push_help_view_rows(&mut body, *sc, target_count, ascii, theme, st);
-        (" keys \u{203a} view ", 62u16, focus)
-    } else {
-        let (title, items, sub_cursor) = help_submenu_items(sub, is_logging);
-        let focus = push_help_list_rows(&mut body, &items, sub_cursor, st);
-        (title, 60, focus)
-    };
-    body.push(Line::raw(""));
+#[cfg(all(test, feature = "native"))]
+mod menu_tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
 
-    let title = Line::from(Span::styled(title, dialog_title_style(theme)));
-    let dialog_area = render_dialog_box(f, area, body, width, title, focus, theme);
-    render_help_logo(f, area, dialog_area, ascii, logo, theme);
-}
-
-/// The view sub-menu's rows, grouped into sections.
-fn push_help_view_rows(
-    body: &mut Vec<Line<'static>>,
-    sc: usize,
-    target_count: usize,
-    ascii: bool,
-    theme: &Theme,
-    st: HelpStyles,
-) -> Focus {
-    let mut focus = Focus::line(0);
-    let sc = sc.min(VIEW_PICKER_ORDER.len().saturating_sub(1));
-    for &(sec_name, start, count) in VIEW_GROUPS {
-        body.push(dialog_section_sep(sec_name, ascii, theme));
-        for (display_idx, &help_idx) in VIEW_PICKER_ORDER.iter().enumerate().skip(start).take(count)
-        {
-            // help_idx 10 is the merged list/single slot - show whichever
-            // applies to the current target count (see VIEW_PICKER_ORDER).
-            let &(k, name, desc) = if help_idx == 10 && target_count != 1 {
-                &HELP_VIEWS[0]
-            } else {
-                &HELP_VIEWS[help_idx]
-            };
-            if display_idx == sc {
-                let last = display_idx + 1 == VIEW_PICKER_ORDER.len();
-                focus = Focus::cursor(body.len(), display_idx == start, display_idx == 0, last);
-                body.push(
-                    Line::from(vec![
-                        Span::styled(format!("{}{}  {:<5}", st.pref_s, k, name), st.sel),
-                        Span::styled(format!("  {}", desc), st.sel),
-                    ])
-                    .style(st.sel_bg),
-                );
-            } else {
-                body.push(Line::from(vec![
-                    Span::raw(st.pref_n),
-                    Span::styled(format!("{}  {:<5}", k, name), st.key),
-                    Span::styled(format!("  {}", desc), st.label),
-                ]));
-            }
-        }
+    fn draw(width: u16, cursor: HelpItem, sort_name: Option<&str>) -> Vec<String> {
+        let logo = LogoAnim::new();
+        let help = HelpDialog {
+            logo: &logo,
+            cursor,
+            view: ViewMode::Graph,
+            sort_name,
+            frozen: true,
+            window_secs: 120,
+            is_logging: false,
+            show_col_keys: true,
+            show_headers: false,
+            max_range: None,
+            span_secs: None,
+        };
+        let mut term = Terminal::new(TestBackend::new(width, 40)).unwrap();
+        term.draw(|f| draw_help_dialog(f, f.area(), false, &Theme::default(), &help))
+            .unwrap();
+        let buf = term.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
     }
-    focus
-}
 
-/// Title, (name, description) items and cursor of the sort, theme and
-/// logging sub-menus.
-fn help_submenu_items(
-    sub: &HelpSubMenu,
-    is_logging: bool,
-) -> (&'static str, Vec<(&'static str, &'static str)>, usize) {
-    match sub {
-        HelpSubMenu::Sort { cursor: sc } => (
-            " keys \u{203a} sort ",
-            HELP_SORTS.iter().map(|&(n, d)| (n, d)).collect(),
-            *sc,
-        ),
-        HelpSubMenu::Theme { cursor: sc } => (
-            " keys \u{203a} theme ",
-            HELP_THEMES.iter().map(|&n| (n, "")).collect(),
-            *sc,
-        ),
-        HelpSubMenu::Logging { cursor: sc } => {
-            let items: Vec<(&str, &str)> = if is_logging {
-                vec![
-                    ("CSV", "start CSV logging"),
-                    ("JSON", "start JSON logging"),
-                    ("stop", "stop current logging"),
-                ]
-            } else {
-                vec![("CSV", "start CSV logging"), ("JSON", "start JSON logging")]
-            };
-            (" keys \u{203a} logging ", items, *sc)
-        }
-        HelpSubMenu::View { .. } => unreachable!(),
+    fn row<'a>(lines: &'a [String], label: &str) -> &'a str {
+        lines
+            .iter()
+            .find(|l| l.contains(&format!("\u{2502} {label}")))
+            .unwrap_or_else(|| panic!("no {label} row"))
     }
-}
 
-/// The rows of a generic (sort, theme, logging) sub-menu.
-fn push_help_list_rows(
-    body: &mut Vec<Line<'static>>,
-    items: &[(&'static str, &'static str)],
-    cursor: usize,
-    st: HelpStyles,
-) -> Focus {
-    let mut focus = Focus::line(0);
-    let sc = cursor.min(items.len().saturating_sub(1));
-    for (i, (name, desc)) in items.iter().enumerate() {
-        if i == sc {
-            focus = Focus::cursor(body.len(), false, i == 0, i + 1 == items.len());
-            let mut spans: Vec<Span<'static>> =
-                vec![Span::styled(format!("{}{:<6}", st.pref_s, name), st.sel)];
-            if !desc.is_empty() {
-                spans.push(Span::styled(format!("  {}", desc), st.sel));
-            }
-            body.push(Line::from(spans).style(st.sel_bg));
-        } else {
-            let mut spans: Vec<Span<'static>> = vec![
-                Span::raw(st.pref_n),
-                Span::styled(format!("{:<6}", name), st.key),
-            ];
-            if !desc.is_empty() {
-                spans.push(Span::styled(format!("  {}", desc), st.label));
-            }
-            body.push(Line::from(spans));
-        }
+    #[test]
+    fn rows_show_label_value_and_key() {
+        let lines = draw(100, HelpItem::ThemeMenu, Some("avg"));
+        let view = row(&lines, "View\u{2026}");
+        assert!(view.contains(" graph ") && view.trim_end().ends_with("v \u{2502}"));
+        assert!(row(&lines, "Freeze").contains(" on "));
+        assert!(row(&lines, "Target stats").contains(" off "));
+        assert!(row(&lines, "Quit").contains(" q "));
+        // Only the selected row shows the Left/Right arrows.
+        assert!(row(&lines, "Theme\u{2026}").contains("\u{2039} "));
+        assert!(!view.contains('\u{2039}'));
+        assert!(lines.iter().any(|l| l.contains("Esc close")));
     }
-    focus
-}
 
-/// The main menu's rows, and the row index the cursor lands on so the dialog
-/// can scroll to keep it in view - `cursor` is an index into `items`, which
-/// counts separators, so this is tracked as rows are emitted.
-fn help_menu_body(
-    items: &[HelpItem],
-    cursor: usize,
-    menu: &HelpMenuState,
-    ascii: bool,
-    theme: &Theme,
-    st: HelpStyles,
-) -> HelpMenuBody {
-    let mut focus = Focus::line(0);
-    let mut body: Vec<Line<'static>> = Vec::new();
-    let mut first = true;
-    for (i, item) in items.iter().enumerate() {
-        if let HelpItem::Separator { label } = item {
-            body.push(help_separator_line(label, ascii, theme));
-            continue;
-        }
-        let is_sel = i == cursor;
-        if is_sel {
-            let after_sep = i > 0 && matches!(items[i - 1], HelpItem::Separator { .. });
-            focus = Focus::cursor(body.len(), after_sep, first, i + 1 == items.len());
-        }
-        first = false;
-        let line = st.row(is_sel, help_item_row(item, menu, ascii));
-        body.push(if is_sel { line.style(st.sel_bg) } else { line });
+    #[test]
+    fn titled_with_the_plain_version() {
+        let lines = draw(100, HelpItem::ViewMenu, Some("avg"));
+        let title = format!("\u{250c} vlat v{} \u{2500}", env!("CARGO_PKG_VERSION"));
+        assert!(lines.iter().any(|l| l.contains(&title)), "{lines:#?}");
     }
-    HelpMenuBody { lines: body, focus }
-}
 
-/// The help main menu's rows, and the row the cursor is on (if any is).
-struct HelpMenuBody {
-    pub(super) lines: Vec<Line<'static>>,
-    focus: Focus,
-}
-
-/// A separator row of the main menu: a section header, or a plain divider
-/// when `label` is empty.
-fn help_separator_line(label: &str, ascii: bool, theme: &Theme) -> Line<'static> {
-    if !label.is_empty() {
-        return dialog_section_sep(label, ascii, theme);
+    #[test]
+    fn sort_with_one_target_is_greyed_with_why() {
+        let lines = draw(100, HelpItem::ViewMenu, None);
+        let sort = row(&lines, "Sort");
+        assert!(sort.contains("one target") && !sort.contains('\u{2026}'));
     }
-    // Same rule color and full width as the named section separators, so it
-    // reads as part of the same visual family instead of a stray mark.
-    let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
-    let fill = if ascii {
-        "-".repeat(55)
-    } else {
-        "\u{2500}".repeat(55)
-    };
-    Line::from(Span::styled(format!("  {}", fill), rule_sty))
-}
 
-/// What a (non-separator) main-menu item shows.
-fn help_item_row(item: &HelpItem, menu: &HelpMenuState, ascii: bool) -> HelpRow {
-    // Longest value-row label ("set window") - the others pad out to it so
-    // every "(value)" starts in the same column.
-    const VALUE_LABEL_W: usize = 10;
-    let value_desc =
-        |lbl: &str, val: &str| -> String { format!("{:<w$} ({})", lbl, val, w = VALUE_LABEL_W) };
-    match item {
-        HelpItem::ToggleHelp => HelpRow::new("h", None, false, "toggle this help"),
-        HelpItem::Explain => HelpRow::new("e", None, true, "explain output legend"),
-        HelpItem::ToggleColKeys => {
-            HelpRow::new("k", Some(menu.show_col_keys), false, "column keys")
-        }
-        HelpItem::ToggleExtraStats => {
-            HelpRow::new("c", Some(menu.extra_cols_on), true, "show / hide columns")
-        }
-        HelpItem::AxisMenu => match menu.current_view {
-            ViewMode::Worm => HelpRow::new("a", None, true, "pick worm metric"),
-            ViewMode::Radar => HelpRow::new("a", None, true, "pick radar metric"),
-            _ => HelpRow::new("a", None, true, "pick scatter axes / log scale"),
-        },
-        HelpItem::ToggleHeaders => {
-            HelpRow::new("i", Some(menu.show_headers), false, "per-target statistics")
-        }
-        HelpItem::FreezeToggle => HelpRow::new("Space", Some(menu.frozen), false, "freeze display"),
-        HelpItem::ViewMenu => HelpRow::new(
-            "v",
-            None,
-            true,
-            value_desc("view", menu.current_view.cli_name()),
-        ),
-        // Sort not available (single target): show dim with N/A note
-        HelpItem::SortMenu if !menu.has_sort => HelpRow {
-            forced_dim: true,
-            ..HelpRow::new(
-                "s",
-                None,
-                false,
-                value_desc("sort", "N/A \u{2014} single target"),
-            )
-        },
-        HelpItem::SortMenu => HelpRow::new("s", None, true, value_desc("sort", menu.sort_name)),
-        HelpItem::ThemeMenu => HelpRow::new("t", None, true, value_desc("theme", menu.theme_name)),
-        HelpItem::SetWindow => {
-            let win_str = crate::cli::format_window_hms(menu.window_secs);
-            HelpRow::new("w", None, true, value_desc("set window", &win_str))
-        }
-        HelpItem::SetScale => {
-            // Arrow keys that adjust the axes directly.
-            let scale_arrows = match (view_steps_scale(menu.current_view), ascii) {
-                (false, _) => "",
-                (true, true) => "  or Up/Down",
-                (true, false) => "  or \u{2191}\u{2193}",
-            };
-            let val = scale_setting_str(menu.max_range);
-            HelpRow::new(
-                "y",
-                None,
-                true,
-                value_desc("chart scale", &val) + scale_arrows,
-            )
-        }
-        HelpItem::SetSpan => {
-            let span_arrows = if ascii {
-                "  or Left/Right"
-            } else {
-                "  or \u{2190}\u{2192}"
-            };
-            let val = span_setting_str(menu.span_secs);
-            HelpRow::new("x", None, true, value_desc("time axis", &val) + span_arrows)
-        }
-        HelpItem::SaveDefaults => {
-            HelpRow::new("d", None, true, "save current settings as defaults")
-        }
-        HelpItem::ReResolve => HelpRow::new("r", None, false, "re-resolve DNS now"),
-        HelpItem::LoggingMenu if menu.is_logging => {
-            HelpRow::new("l", None, false, "stop logging  (active)")
-        }
-        HelpItem::LoggingMenu => HelpRow::new("l", None, true, "start logging (CSV / JSON)"),
-        HelpItem::Quit => HelpRow::new("q", None, false, "quit"),
-        HelpItem::CloseHelp => HelpRow::new("Esc", None, false, "close / return to normal view"),
-        HelpItem::Separator { .. } => unreachable!(),
+    #[test]
+    fn width_fits_the_content_not_the_screen() {
+        let narrow = draw(100, HelpItem::ViewMenu, Some("avg"));
+        let wide = draw(240, HelpItem::ViewMenu, Some("avg"));
+        let w = |lines: &[String]| row(lines, "Quit").trim().chars().count();
+        assert_eq!(w(&narrow), w(&wide));
+        assert!(w(&wide) <= MENU_MAX_W as usize);
     }
-}
-
-/// The main help menu box: title with countdown and nav hints, logo above,
-/// body scrolled to keep `sel_row` in view, with a scrollbar when it doesn't fit.
-fn render_help_menu(
-    f: &mut Frame,
-    area: Rect,
-    body: HelpMenuBody,
-    help: &HelpDialog,
-    ascii: bool,
-    theme: &Theme,
-    hint: Style,
-) {
-    let HelpMenuBody { lines: body, focus } = body;
-    let &HelpDialog {
-        logo, secs_left, ..
-    } = help;
-    let nav_hint_str = if ascii {
-        "  Up/Down   Enter"
-    } else {
-        "  \u{2191}\u{2193}   Enter"
-    };
-    let title = Line::from(vec![
-        Span::styled(" keys ", dialog_title_style(theme)),
-        Span::styled(
-            format!(" {}s ", secs_left),
-            Style::default().fg(theme.c(theme.dlg_timer)),
-        ),
-        Span::styled(nav_hint_str.to_owned(), hint),
-    ]);
-    let dialog_area = render_dialog_box(f, area, body, 60, title, focus, theme);
-    render_help_logo(f, area, dialog_area, ascii, logo, theme);
 }

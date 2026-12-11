@@ -296,8 +296,17 @@ impl DnsRefresher {
     /// Start a lookup for every hostname that's due, or for all of them when
     /// `force`.  Targets that never re-resolve, or whose initial lookup is
     /// still running, are always left out.
-    pub fn refresh(&mut self, force: bool, targets: &[TargetConfig], states: &mut [TargetState]) {
-        for group in self.take_due(force, targets, states, Instant::now()) {
+    /// Look up the hostnames that are due (all of them with `force`).
+    /// Returns how many it's looking up.
+    pub fn refresh(
+        &mut self,
+        force: bool,
+        targets: &[TargetConfig],
+        states: &mut [TargetState],
+    ) -> usize {
+        let due = self.take_due(force, targets, states, Instant::now());
+        let n = due.len();
+        for group in due {
             let (prefer_v4, prefer_v6) = group.ip_prefs;
             fire_resolve(
                 group.slots,
@@ -308,6 +317,7 @@ impl DnsRefresher {
                 self.resolver.clone(),
             );
         }
+        n
     }
 
     /// The groups to look up now, with their slots marked as resolving.

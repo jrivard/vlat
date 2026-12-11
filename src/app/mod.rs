@@ -166,6 +166,11 @@ struct App {
     /// Until when the single view shows its Up/Down history hint.
     history_hint_until: Option<std::time::Instant>,
     dialog: DialogMode,
+    /// The main menu row last selected, where the menu opens next.
+    menu_cursor: crate::ui::HelpItem,
+    /// Something opened from the main menu is showing: the menu's logo, to
+    /// pick up where it was when the menu comes back once that closes.
+    menu_return: Option<crate::ui::LogoAnim>,
     sorting: SortController,
     /// The shared chart scale and its one-at-a-time animation schedule.
     scale: ScaleController,
@@ -314,6 +319,8 @@ impl App {
             fullscreen_target: None,
             fullscreen_all: args.fullscreen && target_count > 1,
             show_headers: true,
+            menu_cursor: crate::ui::HelpItem::ViewMenu,
+            menu_return: None,
             show_col_keys: args.keys,
             history_hint_until: (fullscreen_view == ViewMode::Single).then(|| {
                 std::time::Instant::now()

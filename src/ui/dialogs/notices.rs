@@ -247,6 +247,37 @@ pub fn draw_ascii_notice_dialog(
     draw_value_notice(f, area, theme, &notice, secs_left);
 }
 
+pub fn draw_dns_notice_dialog(
+    f: &mut Frame,
+    area: Rect,
+    ascii: bool,
+    theme: &Theme,
+    lookup: DnsLookup,
+    secs_left: u64,
+) {
+    let hosts;
+    let (value, note) = match lookup {
+        DnsLookup::Off => ("off", "(--no-dns-refresh)"),
+        DnsLookup::Hosts(0) => ("nothing to look up", ""),
+        DnsLookup::Hosts(n) => {
+            hosts = format!("{n} hostname{}", if n == 1 { "" } else { "s" });
+            (hosts.as_str(), "looking up now")
+        }
+    };
+    let notice = ValueNotice {
+        title: if ascii {
+            " r -- re-resolve DNS "
+        } else {
+            " r \u{2014} re-resolve DNS "
+        },
+        name: "dns",
+        value,
+        note,
+        key: None,
+    };
+    draw_value_notice(f, area, theme, &notice, secs_left);
+}
+
 pub fn draw_axis_notice_dialog(
     f: &mut Frame,
     area: Rect,

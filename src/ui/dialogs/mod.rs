@@ -48,29 +48,13 @@ use dial::*;
 mod window_picker;
 pub use window_picker::*;
 
-// ── Interactive help menu ─────────────────────────────────────────────────────
+// ── Main menu ─────────────────────────────────────────────────────────────────
 
-#[derive(PartialEq, Clone)]
-pub enum HelpSubMenu {
-    View { cursor: usize },
-    Sort { cursor: usize },
-    Theme { cursor: usize },
-    Logging { cursor: usize },
-}
-
-#[derive(Clone, Copy, PartialEq)]
+/// A row of the main menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HelpItem {
-    ToggleHelp,
-    Explain,
-    /// Section separator: a named section header, or a plain divider when
-    /// `label` is empty.
-    Separator {
-        label: &'static str,
-    },
-    ToggleColKeys,
-    ToggleExtraStats,
-    ToggleHeaders,
-    FreezeToggle,
+    /// A divider between groups of rows.
+    Separator,
     ViewMenu,
     AxisMenu,
     SortMenu,
@@ -78,16 +62,46 @@ pub enum HelpItem {
     SetWindow,
     SetScale,
     SetSpan,
-    SaveDefaults,
-    ReResolve,
+    ToggleExtraStats,
+    ToggleColKeys,
+    ToggleHeaders,
+    FreezeToggle,
     LoggingMenu,
+    ReResolve,
+    SaveDefaults,
+    Explain,
     Quit,
-    CloseHelp,
+}
+
+impl HelpItem {
+    /// The key that does this from the normal view, as the menu shows it.
+    /// In the menu, it selects the row and does what Enter would.
+    pub fn hotkey(self) -> Option<char> {
+        Some(match self {
+            HelpItem::Separator => return None,
+            HelpItem::ViewMenu => 'v',
+            HelpItem::AxisMenu => 'a',
+            HelpItem::SortMenu => 's',
+            HelpItem::ThemeMenu => 't',
+            HelpItem::SetWindow => 'w',
+            HelpItem::SetScale => 'y',
+            HelpItem::SetSpan => 'x',
+            HelpItem::ToggleExtraStats => 'c',
+            HelpItem::ToggleColKeys => 'k',
+            HelpItem::ToggleHeaders => 'i',
+            HelpItem::FreezeToggle => ' ',
+            HelpItem::LoggingMenu => 'l',
+            HelpItem::ReResolve => 'r',
+            HelpItem::SaveDefaults => 'd',
+            HelpItem::Explain => 'e',
+            HelpItem::Quit => 'q',
+        })
+    }
 }
 
 /// Returns true if the item at `idx` should be skipped during Up/Down navigation.
 pub fn nav_skip(items: &[HelpItem], idx: usize) -> bool {
-    matches!(items.get(idx), None | Some(HelpItem::Separator { .. }))
+    matches!(items.get(idx), None | Some(HelpItem::Separator))
 }
 
 /// Keys reflect display order (see VIEW_DISPLAY_ORDER below), not array index.
@@ -241,50 +255,37 @@ pub fn view_has_axis_menu(view: ViewMode) -> bool {
     matches!(view, ViewMode::Scatter | ViewMode::Worm | ViewMode::Radar)
 }
 
-pub fn help_menu_items(
-    sort_available: bool,
-    show_col_keys: bool,
-    has_headers: bool,
-    show_axis_menu: bool,
-    show_scale: bool,
-    show_span: bool,
-) -> Vec<HelpItem> {
-    let _ = sort_available; // sort always present; used by caller for dimmed rendering
-    let mut items = vec![
-        HelpItem::ToggleHelp,
-        HelpItem::Explain,
-        HelpItem::Separator { label: "toggles" },
-    ];
-    if show_col_keys {
-        items.push(HelpItem::ToggleColKeys);
+/// The main menu's rows in `view`: settings to choose, then switches, then
+/// actions, then quit.
+pub fn help_menu_items(view: ViewMode) -> Vec<HelpItem> {
+    use HelpItem as I;
+    let mut items = vec![I::ViewMenu];
+    if view_has_axis_menu(view) {
+        items.push(I::AxisMenu);
     }
-    items.push(HelpItem::ToggleExtraStats);
-    if has_headers {
-        items.push(HelpItem::ToggleHeaders);
+    items.extend([I::SortMenu, I::ThemeMenu, I::SetWindow]);
+    if view_uses_scale(view) {
+        items.push(I::SetScale);
     }
-    items.extend([
-        HelpItem::FreezeToggle,
-        HelpItem::Separator { label: "display" },
-        HelpItem::ViewMenu,
-    ]);
-    if show_axis_menu {
-        items.push(HelpItem::AxisMenu);
+    if view_uses_span(view) {
+        items.push(I::SetSpan);
     }
-    items.extend([HelpItem::SortMenu, HelpItem::ThemeMenu, HelpItem::SetWindow]);
-    if show_scale {
-        items.push(HelpItem::SetScale);
+    items.extend([I::ToggleExtraStats, I::Separator]);
+    if view_uses_col_keys(view) {
+        items.push(I::ToggleColKeys);
     }
-    if show_span {
-        items.push(HelpItem::SetSpan);
+    if view_has_header_rows(view) {
+        items.push(I::ToggleHeaders);
     }
     items.extend([
-        HelpItem::Separator { label: "utilities" },
-        HelpItem::SaveDefaults,
-        HelpItem::ReResolve,
-        HelpItem::LoggingMenu,
-        HelpItem::Separator { label: "" },
-        HelpItem::Quit,
-        HelpItem::CloseHelp,
+        I::FreezeToggle,
+        I::Separator,
+        I::LoggingMenu,
+        I::ReResolve,
+        I::SaveDefaults,
+        I::Explain,
+        I::Separator,
+        I::Quit,
     ]);
     items
 }
@@ -364,13 +365,11 @@ pub enum DialogMode {
         dismiss_at: crate::time::Instant,
         message: String,
     },
+    /// The main menu ('h'). `cursor` is an item rather than a row, so it
+    /// stays put when changing the view changes which rows there are.
     Help {
-        page: usize,
-        scroll: u16,
-        dismiss_at: crate::time::Instant,
         logo: LogoAnim,
-        cursor: usize,
-        sub_menu: Option<HelpSubMenu>,
+        cursor: HelpItem,
     },
     Explain {
         scroll: u16,
@@ -440,6 +439,11 @@ pub enum DialogMode {
         dismiss_at: crate::time::Instant,
         now_ascii: bool,
     },
+    /// Shown after 'r' asks for DNS to be looked up again.
+    DnsNotice {
+        dismiss_at: crate::time::Instant,
+        lookup: DnsLookup,
+    },
     /// Stats-window picker ('w'): lifetime, a preset off the dial, or a typed window.
     WindowPicker(WindowPicker),
     /// `identity` caches the effective on/off state of the 5 identity columns
@@ -452,18 +456,51 @@ pub enum DialogMode {
     SaveDefaults(SaveDefaultsDialog),
 }
 
-/// Returns the ideal height (content lines + 2 border rows) for the help dialog.
-/// Used by the inline-mode viewport expansion logic before rendering.
-pub fn help_dialog_ideal_height(current_view: ViewMode, _sort_name: &str) -> u16 {
-    // h, e, sep, k, x, Space, sep, v, s, t, w, sep, d, r, c/j, sep, q, Esc  =  18
-    let mut n: u16 = 18;
-    if view_has_header_rows(current_view) {
-        n += 1;
-    } // i
-    if current_view == ViewMode::Scatter {
-        n += 1;
-    } // a
-    n + 2 // border rows
+impl DialogMode {
+    /// A notice that closes by itself, and on any key (which then does what
+    /// it would have without it).
+    pub fn is_toast(&self) -> bool {
+        matches!(
+            self,
+            DialogMode::FreezeNotice { .. }
+                | DialogMode::SortNotice { .. }
+                | DialogMode::ThemeNotice { .. }
+                | DialogMode::AxisNotice { .. }
+                | DialogMode::ViewNotice { .. }
+                | DialogMode::AsciiNotice { .. }
+                | DialogMode::DnsNotice { .. }
+        )
+    }
+
+    /// When a toast closes by itself.
+    pub fn toast_dismiss_at(&self) -> Option<crate::time::Instant> {
+        match self {
+            DialogMode::FreezeNotice { dismiss_at, .. }
+            | DialogMode::SortNotice { dismiss_at, .. }
+            | DialogMode::ThemeNotice { dismiss_at, .. }
+            | DialogMode::AxisNotice { dismiss_at, .. }
+            | DialogMode::ViewNotice { dismiss_at, .. }
+            | DialogMode::AsciiNotice { dismiss_at, .. }
+            | DialogMode::DnsNotice { dismiss_at, .. } => Some(*dismiss_at),
+            _ => None,
+        }
+    }
+}
+
+/// What asking for DNS to be looked up again did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DnsLookup {
+    /// Turned off with --no-dns-refresh.
+    Off,
+    /// Looking up this many hostnames: none when there are only IP
+    /// addresses, or their lookups are already running.
+    Hosts(usize),
+}
+
+/// The main menu's height (rows + 2 border rows) in `view`, to make room
+/// for it inline.
+pub fn help_dialog_ideal_height(view: ViewMode) -> u16 {
+    help_menu_items(view).len() as u16 + 2
 }
 
 pub fn centered_rect(width: u16, height: u16, r: Rect) -> Rect {
@@ -550,6 +587,21 @@ fn render_dialog_box(
     focus: Focus,
     theme: &Theme,
 ) -> Rect {
+    render_dialog_box_with_footer(f, area, body, width, title, None, focus, theme)
+}
+
+/// `render_dialog_box`, with `footer` on the bottom border.
+#[allow(clippy::too_many_arguments)]
+fn render_dialog_box_with_footer(
+    f: &mut Frame,
+    area: Rect,
+    body: Vec<Line<'_>>,
+    width: u16,
+    title: Line<'_>,
+    footer: Option<Line<'_>>,
+    focus: Focus,
+    theme: &Theme,
+) -> Rect {
     use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
     let content_h = body.len() as u16;
     let ideal_h = content_h + 2;
@@ -569,15 +621,17 @@ fn render_dialog_box(
         *last
     });
 
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.dlg_help_title))
+        .title(title);
+    if let Some(footer) = footer {
+        block = block.title_bottom(footer);
+    }
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
+            .block(block)
             .scroll((scroll, 0))
             .alignment(Alignment::Left),
         dialog_area,

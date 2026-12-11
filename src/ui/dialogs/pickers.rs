@@ -172,6 +172,43 @@ impl SortPickerStyles {
     }
 }
 
+/// Room for the longest theme name in the theme picker, and a gap.
+const THEME_NAME_W: usize = 14;
+
+/// How many colors a theme's swatch shows.
+const SWATCH_COLORS: usize = 7;
+
+/// A sample of a theme's palette: the colors it gives targets, which differ
+/// most between themes, then its latency colors, low to high, leaving out
+/// repeats (most themes reuse those for targets too).
+fn swatch_colors(t: &Theme) -> Vec<(u8, u8, u8)> {
+    let mut colors: Vec<(u8, u8, u8)> = Vec::with_capacity(SWATCH_COLORS);
+    for rgb in t
+        .targets
+        .iter()
+        .chain(&[t.grad_low, t.grad_mid, t.grad_high])
+    {
+        if colors.len() < SWATCH_COLORS && !colors.contains(rgb) {
+            colors.push(*rgb);
+        }
+    }
+    colors
+}
+
+/// A theme's swatch: a bar per color, with a gap between.
+fn theme_swatches(t: &Theme, ascii: bool) -> Vec<Span<'static>> {
+    let mark = if ascii { "=" } else { "\u{25ac}" };
+    swatch_colors(t)
+        .into_iter()
+        .flat_map(|rgb| {
+            [
+                Span::styled(mark, Style::default().fg(t.c(rgb))),
+                Span::raw(" "),
+            ]
+        })
+        .collect()
+}
+
 pub fn draw_theme_picker_dialog(
     f: &mut Frame,
     area: Rect,
@@ -186,44 +223,34 @@ pub fn draw_theme_picker_dialog(
         .fg(Color::Black)
         .add_modifier(Modifier::BOLD);
     let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let hint = Style::default()
-        .fg(theme.c(theme.dlg_help_label))
-        .add_modifier(Modifier::DIM);
 
     let pref_n: &str = "  ";
     let pref_s: &str = if ascii { "> " } else { "\u{25b8} " };
 
-    let nav_str = if ascii {
-        "  Up/Down to preview   Enter to confirm   Esc to cancel"
-    } else {
-        "  \u{2191}\u{2193} to preview   Enter to confirm   Esc to cancel"
-    };
-
     let cursor = cursor.min(HELP_THEMES.len().saturating_sub(1));
 
     let mut focus = Focus::line(0);
-    let mut body: Vec<Line> = vec![
-        Line::raw(""),
-        Line::from(Span::styled(nav_str.to_owned(), hint)),
-        Line::raw(""),
-    ];
+    let mut body: Vec<Line> = vec![Line::raw("")];
 
     for (i, &name) in HELP_THEMES.iter().enumerate() {
         let is_sel = i == cursor;
+        let swatches = theme_swatches(&crate::cli::ThemeName::at_idx(i).to_theme(), ascii);
         if is_sel {
             focus = Focus::cursor(body.len(), false, i == 0, i + 1 == HELP_THEMES.len());
-            body.push(
-                Line::from(vec![
-                    Span::styled(format!("{}{}", pref_s, name), sel_fg),
-                    Span::raw("  "),
-                ])
-                .style(sel_bg),
-            );
+            let mut spans = vec![Span::styled(
+                format!("{pref_s}{name:<w$}", w = THEME_NAME_W),
+                sel_fg,
+            )];
+            spans.extend(swatches);
+            spans.push(Span::raw("  "));
+            body.push(Line::from(spans).style(sel_bg));
         } else {
-            body.push(Line::from(vec![
+            let mut spans = vec![
                 Span::raw(pref_n),
-                Span::styled(name.to_owned(), key),
-            ]));
+                Span::styled(format!("{name:<w$}", w = THEME_NAME_W), key),
+            ];
+            spans.extend(swatches);
+            body.push(Line::from(spans));
         }
     }
     body.push(Line::raw(""));
@@ -232,7 +259,7 @@ pub fn draw_theme_picker_dialog(
         " t \u{2014} select theme ",
         dialog_title_style(theme),
     ));
-    render_dialog_box(f, area, body, 44, title, focus, theme);
+    render_dialog_box(f, area, body, 36, title, focus, theme);
 }
 
 pub fn draw_view_picker_dialog(
@@ -554,6 +581,22 @@ mod scroll_tests {
     }
 
     #[test]
+    fn each_theme_row_shows_that_themes_palette() {
+        for (i, &name) in HELP_THEMES.iter().enumerate() {
+            let t = crate::cli::ThemeName::at_idx(i).to_theme();
+            assert_eq!(t.name, name, "swatch for row {i} from the wrong theme");
+            let colors = swatch_colors(&t);
+            assert_eq!(colors.len(), SWATCH_COLORS, "{name}");
+            assert_eq!(colors[0], t.targets[0], "{name}");
+            for (j, c) in colors.iter().enumerate() {
+                assert!(!colors[..j].contains(c), "{name}: {c:?} twice");
+            }
+            let cells = theme_swatches(&t, false);
+            assert_eq!(cells[0].style.fg, Some(t.c(t.targets[0])), "{name}");
+        }
+    }
+
+    #[test]
     fn moving_up_from_the_bottom_keeps_the_footer_until_it_must_go() {
         let draw = |cursor: usize| {
             let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
@@ -574,7 +617,7 @@ mod scroll_tests {
         assert_eq!(draw(last - 1)[1], bottom[1]);
         // Far enough up that it has to scroll.
         let top = draw(0);
-        assert!(top.iter().any(|l| l.contains("to preview")));
+        assert!(top.iter().any(|l| l.contains(HELP_THEMES[0])));
     }
 
     #[test]

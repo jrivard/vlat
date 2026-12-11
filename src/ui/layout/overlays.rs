@@ -99,7 +99,8 @@ pub fn render_dialogs(f: &mut Frame, area: Rect, dc: &DialogCtx) {
         | DialogMode::AxisNotice { .. }
         | DialogMode::ThemeNotice { .. }
         | DialogMode::ViewNotice { .. }
-        | DialogMode::AsciiNotice { .. } => render_notice(f, area, args, dialog),
+        | DialogMode::AsciiNotice { .. }
+        | DialogMode::DnsNotice { .. } => render_notice(f, area, args, dialog),
         DialogMode::Help { .. } => render_help(f, area, dc),
         DialogMode::Explain { scroll } => {
             draw_explain_dialog(f, area, *scroll, args.ascii, &args.theme);
@@ -208,6 +209,17 @@ fn render_notice(f: &mut Frame, area: Rect, args: &Args, dialog: &DialogMode) {
             let secs_left = secs_left(dismiss_at);
             draw_view_notice_dialog(f, area, args.ascii, &args.theme, *view, secs_left);
         }
+        DialogMode::DnsNotice { dismiss_at, lookup } => {
+            let secs_left = secs_left(dismiss_at);
+            crate::ui::dialogs::draw_dns_notice_dialog(
+                f,
+                area,
+                args.ascii,
+                &args.theme,
+                *lookup,
+                secs_left,
+            );
+        }
         _ => {}
     }
 }
@@ -232,37 +244,19 @@ fn render_help(f: &mut Frame, area: Rect, dc: &DialogCtx) {
         show_headers,
         ..
     } = dc;
-    let DialogMode::Help {
-        dismiss_at,
-        logo,
-        cursor,
-        sub_menu,
-        ..
-    } = dialog
-    else {
+    let DialogMode::Help { logo, cursor } = dialog else {
         return;
     };
-    let secs_left = secs_left(dismiss_at);
-    let sort_name = if target_count <= 1 {
-        "n/a"
-    } else {
-        sort_mode.as_str()
-    };
-    let extra_cols_on = !args.extra_stats.is_empty();
     let help = HelpDialog {
         logo,
         cursor: *cursor,
-        sub_menu: sub_menu.as_ref(),
-        secs_left,
-        current_view,
-        sort_name,
+        view: current_view,
+        sort_name: (target_count > 1).then(|| sort_mode.as_str()),
         frozen,
         window_secs: args.window,
         is_logging,
         show_col_keys,
         show_headers,
-        extra_cols_on,
-        target_count,
         max_range: args.max_range,
         span_secs: args.span,
     };

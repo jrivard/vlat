@@ -54,6 +54,8 @@ enum Action {
     PreviewView(usize),
     /// Enter a view and close the view picker.
     PickView(usize),
+    /// Enter a view with the main menu still open.
+    MenuEnterView(usize),
 
     SetSort(SortMode),
     SetSortWithToast(SortMode),
@@ -61,7 +63,8 @@ enum Action {
 
     // Themes, by position in HELP_THEMES.
     PreviewTheme(usize),
-    SetThemeWithToast(usize),
+    /// Set the theme, flashing its name, without a toast.
+    SetTheme(usize),
 
     SetScale(PickerOutcome<f64>),
     SetSpan(PickerOutcome<u64>),
@@ -70,6 +73,14 @@ enum Action {
         up: bool,
     },
     StepSpan {
+        longer: bool,
+    },
+    /// Step the scale or span from the main menu: no toast, as the menu
+    /// shows the new value.
+    MenuStepScale {
+        up: bool,
+    },
+    MenuStepSpan {
         longer: bool,
     },
     /// Show one more, or one fewer, row of single view's history.
@@ -151,15 +162,7 @@ impl App {
             return Ok(Flow::Quit);
         }
         // Any key clears a toast, and is then handled as if it wasn't there.
-        if matches!(
-            self.dialog,
-            DialogMode::FreezeNotice { .. }
-                | DialogMode::SortNotice { .. }
-                | DialogMode::ThemeNotice { .. }
-                | DialogMode::AxisNotice { .. }
-                | DialogMode::ViewNotice { .. }
-                | DialogMode::AsciiNotice { .. }
-        ) {
+        if self.dialog.is_toast() {
             self.dialog = DialogMode::None;
         }
         // Shift-T cycles the theme from anywhere but text entry, where it's
@@ -185,15 +188,8 @@ impl App {
             }
             DialogMode::None => self.normal_key(code),
             DialogMode::Warning { .. } | DialogMode::About { .. } => Action::Close,
-            DialogMode::Help {
-                dismiss_at,
+            DialogMode::Help { cursor, .. } => help::HelpKeys {
                 cursor,
-                sub_menu,
-                ..
-            } => help::HelpKeys {
-                dismiss_at,
-                cursor,
-                sub_menu,
                 view: self.fullscreen_view,
                 n_targets: self.states.len(),
                 has_headers: self.tui.in_alt_screen() || self.saver.is_some(),
@@ -238,7 +234,8 @@ impl App {
             | DialogMode::ThemeNotice { .. }
             | DialogMode::AxisNotice { .. }
             | DialogMode::ViewNotice { .. }
-            | DialogMode::AsciiNotice { .. } => Action::None,
+            | DialogMode::AsciiNotice { .. }
+            | DialogMode::DnsNotice { .. } => Action::None,
         }
     }
 }
@@ -304,6 +301,99 @@ mod tests {
 
     fn is_open(app: &App) -> bool {
         !matches!(app.dialog, DialogMode::None)
+    }
+
+    fn menu_cursor(app: &App) -> Option<crate::ui::HelpItem> {
+        match app.dialog {
+            DialogMode::Help { cursor, .. } => Some(cursor),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn what_the_menu_opens_returns_to_it_and_it_remembers_its_row() {
+        use crate::ui::HelpItem;
+        let mut app = App::for_test(&[], 2);
+        press(&mut app, KeyCode::Char('h'));
+        assert_eq!(menu_cursor(&app), Some(HelpItem::ViewMenu));
+        press(&mut app, KeyCode::Char('t'));
+        assert!(matches!(app.dialog, DialogMode::ThemePicker { .. }));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            menu_cursor(&app),
+            Some(HelpItem::ThemeMenu),
+            "back after Enter"
+        );
+        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(
+            menu_cursor(&app),
+            Some(HelpItem::SetWindow),
+            "back after Esc"
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(!is_open(&app));
+        // Opened from the normal view, a picker closes back to it.
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Esc);
+        assert!(!is_open(&app));
+        // The menu opens on the row it was left on.
+        press(&mut app, KeyCode::Char('h'));
+        assert_eq!(menu_cursor(&app), Some(HelpItem::SetWindow));
+    }
+
+    #[test]
+    fn re_resolving_says_so_and_closes_the_menu() {
+        use crate::ui::dialogs::DnsLookup;
+        let mut app = App::for_test(&[], 2);
+        press(&mut app, KeyCode::Char('r'));
+        assert!(matches!(
+            app.dialog,
+            DialogMode::DnsNotice {
+                lookup: DnsLookup::Hosts(_),
+                ..
+            }
+        ));
+        press(&mut app, KeyCode::Null);
+        // From the menu, by its key or Enter on its row (up from Quit past
+        // Explain and Save as defaults).
+        for keys in [
+            &[KeyCode::Char('r')][..],
+            &[
+                KeyCode::End,
+                KeyCode::Up,
+                KeyCode::Up,
+                KeyCode::Up,
+                KeyCode::Enter,
+            ],
+        ] {
+            press(&mut app, KeyCode::Char('h'));
+            for &k in keys {
+                press(&mut app, k);
+            }
+            assert!(
+                matches!(app.dialog, DialogMode::DnsNotice { .. }),
+                "{keys:?}"
+            );
+            // Any key clears it, and the menu doesn't come back.
+            press(&mut app, KeyCode::Null);
+            assert!(!is_open(&app), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn re_resolving_when_turned_off_says_that() {
+        use crate::ui::dialogs::DnsLookup;
+        let mut app = App::for_test(&["--no-dns-refresh"], 2);
+        press(&mut app, KeyCode::Char('r'));
+        assert!(matches!(
+            app.dialog,
+            DialogMode::DnsNotice {
+                lookup: DnsLookup::Off,
+                ..
+            }
+        ));
     }
 
     #[test]

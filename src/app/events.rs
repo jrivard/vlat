@@ -427,10 +427,6 @@ impl App {
             DialogMode::Warning { dismiss_at, .. } if now >= *dismiss_at => {
                 self.dialog = DialogMode::None;
             }
-            // Help closes once its logo has finished drawing out.
-            DialogMode::Help {
-                dismiss_at, logo, ..
-            } if now >= *dismiss_at => logo.start_draw_out(),
             _ => {}
         }
         sync_and_tick_scale_anim(&mut self.states);
@@ -462,13 +458,7 @@ impl App {
     pub fn on_fast_tick(&mut self, now: Instant) -> Flow {
         self.dismiss_expired_toast(now);
         match &mut self.dialog {
-            DialogMode::Help { logo, .. } => {
-                logo.tick();
-                if logo.is_done() {
-                    self.dialog = DialogMode::None;
-                }
-            }
-            DialogMode::About { logo, .. } => logo.tick(),
+            DialogMode::Help { logo, .. } | DialogMode::About { logo, .. } => logo.tick(),
             _ => {}
         }
         self.fullscreen_logo.tick();
@@ -502,16 +492,8 @@ impl App {
 
     /// Close a timed-out toast.  They time out even while frozen.
     fn dismiss_expired_toast(&mut self, now: Instant) {
-        if let DialogMode::FreezeNotice { dismiss_at, .. }
-        | DialogMode::SortNotice { dismiss_at, .. }
-        | DialogMode::ThemeNotice { dismiss_at, .. }
-        | DialogMode::AxisNotice { dismiss_at, .. }
-        | DialogMode::ViewNotice { dismiss_at, .. }
-        | DialogMode::AsciiNotice { dismiss_at, .. } = &self.dialog
-        {
-            if now >= *dismiss_at {
-                self.dialog = DialogMode::None;
-            }
+        if self.dialog.toast_dismiss_at().is_some_and(|at| now >= at) {
+            self.dialog = DialogMode::None;
         }
     }
 
@@ -918,19 +900,15 @@ mod tests {
     }
 
     #[test]
-    fn help_stays_open_while_its_logo_draws_out() {
+    fn the_menu_never_closes_by_itself() {
         let now = Instant::now();
         let mut app = App::for_test(&[], 1);
         app.dialog = DialogMode::Help {
-            page: 0,
-            scroll: 0,
-            dismiss_at: now,
             logo: LogoAnim::new(),
-            cursor: 0,
-            sub_menu: None,
+            cursor: crate::ui::HelpItem::ViewMenu,
         };
-        let _ = app.on_ui_tick(now);
-        let _ = app.on_fast_tick(now);
+        let _ = app.on_ui_tick(now + HOUR);
+        let _ = app.on_fast_tick(now + HOUR);
         assert!(is_open(&app));
     }
 

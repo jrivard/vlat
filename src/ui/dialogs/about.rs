@@ -225,68 +225,6 @@ pub fn draw_about_dialog(
     );
 }
 
-/// Draw "v<version> (<git describe>)" on row `y`, centered across `area` (the
-/// logo above it is centered the same way).  The string is wider than the logo,
-/// so it is centered on the screen rather than the logo, and clipped on very
-/// narrow terminals.
-pub(super) fn render_version(f: &mut Frame, area: Rect, y: u16, theme: &Theme) {
-    let ver = format!("v{}", crate::cli::VERSION);
-    let ver_w = (ver.chars().count() as u16).min(area.width);
-    let ver_x = area.x + (area.width - ver_w) / 2;
-    let ver_area = Rect::new(ver_x, y, ver_w, 1);
-    f.render_widget(Clear, ver_area);
-    f.render_widget(
-        Paragraph::new(Span::styled(
-            ver,
-            Style::default().fg(theme.c(theme.dlg_help_label)),
-        )),
-        ver_area,
-    );
-}
-
-#[cfg(test)]
-mod version_tests {
-    use super::*;
-    use ratatui::{backend::TestBackend, Terminal};
-
-    fn row_text(width: u16) -> String {
-        let mut term = Terminal::new(TestBackend::new(width, 3)).unwrap();
-        term.draw(|f| render_version(f, f.area(), 1, &Theme::default()))
-            .unwrap();
-        let buf = term.backend().buffer();
-        (0..width)
-            .map(|x| buf[(x, 1)].symbol().to_string())
-            .collect()
-    }
-
-    #[test]
-    fn version_shows_build_info_centered() {
-        let ver = format!("v{}", crate::cli::VERSION);
-        assert!(ver.contains(env!("GIT_DESCRIBE")));
-        let row = row_text(80);
-        let start = row
-            .find(&ver)
-            .unwrap_or_else(|| panic!("{ver:?} not in {row:?}"));
-        let end_pad = 80 - start - ver.len();
-        assert!(start.abs_diff(end_pad) <= 1, "not centered: {row:?}");
-    }
-
-    #[test]
-    fn version_clips_on_narrow_terminal() {
-        let row = row_text(10);
-        let ver = format!("v{}", crate::cli::VERSION);
-        assert_eq!(
-            row,
-            ver.chars().take(10).collect::<String>(),
-            "should be the clipped prefix"
-        );
-        // Zero-width must not panic.
-        let mut term = Terminal::new(TestBackend::new(1, 3)).unwrap();
-        term.draw(|f| render_version(f, Rect::new(0, 0, 0, 3), 1, &Theme::default()))
-            .unwrap();
-    }
-}
-
 #[cfg(test)]
 mod about_tests {
     use super::*;

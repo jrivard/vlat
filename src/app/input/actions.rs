@@ -34,7 +34,7 @@ use crate::cli::{
     sort_extra_stats, BaseStat, ExtraStat, OutputFormat, SortMode, ThemeName, EXTRA_STAT_ALL,
 };
 use crate::constants::{
-    ASCII_NOTICE_SECS, AXIS_NOTICE_SECS, DIALOG_ROWS, FREEZE_NOTICE_SECS, HELP_DISMISS_SECS,
+    ASCII_NOTICE_SECS, AXIS_NOTICE_SECS, DIALOG_ROWS, DNS_NOTICE_SECS, FREEZE_NOTICE_SECS,
     SORT_NOTICE_SECS, THEME_NOTICE_SECS, VIEW_NOTICE_SECS, WARNING_DISMISS_SECS,
 };
 use crate::output::{open_csv, open_json, OutputFile};
@@ -62,7 +62,41 @@ fn after(secs: u64) -> Instant {
 }
 
 impl App {
+    /// Do what `action` asks.  Whatever the main menu opens returns to the
+    /// menu once it closes, there to carry on.
     pub(super) fn apply(&mut self, action: Action) -> io::Result<Flow> {
+        let from_menu = match &self.dialog {
+            DialogMode::Help { logo, cursor } => {
+                self.menu_cursor = *cursor;
+                Some(logo.clone())
+            }
+            // Closed some other way (a timeout): nothing to return to.
+            DialogMode::None => {
+                self.menu_return = None;
+                None
+            }
+            _ => None,
+        };
+        let flow = self.apply_action(action)?;
+        match &self.dialog {
+            DialogMode::Help { .. } => {}
+            DialogMode::None => {
+                if let Some(logo) = self.menu_return.take() {
+                    self.reopen_help(logo)?;
+                }
+            }
+            // A toast replaces the menu, rather than coming back to it.
+            dialog if dialog.is_toast() => {}
+            _ => {
+                if from_menu.is_some() {
+                    self.menu_return = from_menu;
+                }
+            }
+        }
+        Ok(flow)
+    }
+
+    fn apply_action(&mut self, action: Action) -> io::Result<Flow> {
         match action {
             Action::None => {}
             Action::Close => self.dialog = DialogMode::None,
@@ -78,6 +112,11 @@ impl App {
                 self.preview_view(id)?;
                 self.dialog = DialogMode::None;
             }
+            Action::MenuEnterView(id) => {
+                self.enter_view_id(id)?;
+                // List and single are inline: make room for the menu again.
+                self.tui.ensure_dialog_space(self.menu_height())?;
+            }
 
             Action::SetSort(mode) => self.sorting.set_mode(mode, Instant::now()),
             Action::SetSortWithToast(mode) => self.set_sort_with_toast(mode),
@@ -87,17 +126,18 @@ impl App {
             }
 
             Action::PreviewTheme(idx) => self.set_theme(idx),
-            Action::SetThemeWithToast(idx) => {
+            Action::SetTheme(idx) => {
                 self.set_theme(idx);
                 self.args.theme_changed = Some(Instant::now());
-                self.show_theme_toast(idx);
             }
 
             Action::SetScale(outcome) => self.set_scale(outcome),
             Action::SetSpan(outcome) => self.set_span(outcome),
             Action::SetWindow(outcome) => self.set_window(outcome),
-            Action::StepScale { up } => self.step_scale(up),
-            Action::StepSpan { longer } => self.step_span(longer),
+            Action::StepScale { .. }
+            | Action::StepSpan { .. }
+            | Action::MenuStepScale { .. }
+            | Action::MenuStepSpan { .. } => self.step_axis(action),
             Action::StepHistory { more } => self.step_history(more)?,
 
             Action::SetIdentityColumn(idx, on) => self.set_identity_column(idx, on),
@@ -121,11 +161,7 @@ impl App {
                     now_frozen: self.frozen,
                 };
             }
-            Action::RefreshDns => {
-                if !self.args.no_dns_refresh {
-                    self.dns.refresh(true, &self.targets, &mut self.states);
-                }
-            }
+            Action::RefreshDns => self.refresh_dns(),
 
             Action::OpenAbout => self.open_about()?,
             Action::OpenAxisPicker => self.open_axis_picker()?,
@@ -226,6 +262,20 @@ impl App {
         };
     }
 
+    /// Look up every hostname again now, and say so.
+    fn refresh_dns(&mut self) {
+        let lookup = if self.args.no_dns_refresh {
+            dialogs::DnsLookup::Off
+        } else {
+            let n = self.dns.refresh(true, &self.targets, &mut self.states);
+            dialogs::DnsLookup::Hosts(n)
+        };
+        self.dialog = DialogMode::DnsNotice {
+            dismiss_at: after(DNS_NOTICE_SECS),
+            lookup,
+        };
+    }
+
     fn show_theme_toast(&mut self, idx: usize) {
         self.dialog = DialogMode::ThemeNotice {
             dismiss_at: after(THEME_NOTICE_SECS),
@@ -283,20 +333,39 @@ impl App {
         self.graph_max_entries = self.graph_max_entries.max(self.args.graph_history_cap());
     }
 
-    fn step_scale(&mut self, up: bool) {
+    /// Step the chart scale or time axis: from the normal view with a toast
+    /// saying what it is now, from the menu without (the menu shows it).
+    fn step_axis(&mut self, action: Action) {
+        let notice = match action {
+            Action::StepScale { up } => self.step_scale(up),
+            Action::StepSpan { longer } => self.step_span(longer),
+            Action::MenuStepScale { up } => {
+                self.step_scale(up);
+                return;
+            }
+            Action::MenuStepSpan { longer } => {
+                self.step_span(longer);
+                return;
+            }
+            _ => return,
+        };
+        self.show_axis_toast(notice);
+    }
+
+    fn step_scale(&mut self, up: bool) -> dialogs::AxisNotice {
         let drawn = self.current_scale(&self.states);
         let (changed, notice) = dialogs::step_scale(&mut self.args, drawn, up);
         if changed {
             self.scale.user_changed();
         }
-        self.show_axis_toast(notice);
+        notice
     }
 
-    fn step_span(&mut self, longer: bool) {
+    fn step_span(&mut self, longer: bool) -> dialogs::AxisNotice {
         let view = self.fullscreen_view;
         let notice = dialogs::step_span(&mut self.args, view, term_size().0, longer);
         self.grow_graph_history();
-        self.show_axis_toast(notice);
+        notice
     }
 
     fn show_axis_toast(&mut self, notice: dialogs::AxisNotice) {
@@ -484,22 +553,20 @@ impl App {
     }
 
     fn open_help(&mut self) -> io::Result<()> {
-        let sort = match self.sorting.mode() {
-            SortMode::None => "n/a",
-            _ => "name",
-        };
-        let ideal_h = help_dialog_ideal_height(self.fullscreen_view, sort);
-        self.open_dialog(
-            ideal_h.min(term_size().1),
-            DialogMode::Help {
-                page: 0,
-                scroll: 0,
-                dismiss_at: after(HELP_DISMISS_SECS),
-                logo: LogoAnim::new(),
-                cursor: 0,
-                sub_menu: None,
-            },
-        )
+        self.reopen_help(LogoAnim::new())
+    }
+
+    /// Open the main menu on the row last selected, with `logo` above it.
+    fn reopen_help(&mut self, logo: LogoAnim) -> io::Result<()> {
+        let cursor = self.menu_cursor;
+        self.open_dialog(self.menu_height(), DialogMode::Help { logo, cursor })
+    }
+
+    /// Rows the main menu wants: with the logo above it, when the terminal
+    /// has room for that.
+    fn menu_height(&self) -> u16 {
+        let height = help_dialog_ideal_height(self.fullscreen_view) + dialogs::MENU_LOGO_ROWS;
+        height.min(term_size().1)
     }
 
     fn open_save_defaults(&mut self) -> io::Result<()> {

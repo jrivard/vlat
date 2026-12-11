@@ -37,7 +37,6 @@ pub const MAX_TARGETS: usize = 256;
 pub const UI_TICK_MS: u64 = 1000;
 pub const FAST_TICK_MS: u64 = 200;
 pub const WARNING_DISMISS_SECS: u64 = 5;
-pub const HELP_DISMISS_SECS: u64 = 60;
 
 // Sessions
 pub const SESSION_MAX_UNNAMED: usize = 10; // unnamed sessions kept; named are exempt
@@ -183,6 +182,7 @@ pub const THEME_NOTICE_SECS: u64 = 5;
 pub const AXIS_NOTICE_SECS: u64 = 5;
 pub const VIEW_NOTICE_SECS: u64 = 5;
 pub const ASCII_NOTICE_SECS: u64 = 5;
+pub const DNS_NOTICE_SECS: u64 = 5;
 /// How long the single view's Up/Down history hint shows after entering it
 /// (Up/Down presses don't show it again).
 pub const HISTORY_HINT_SECS: u64 = 10;
