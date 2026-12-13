@@ -28,6 +28,11 @@ pub fn iso_timestamp() -> String {
     epoch_ms_to_iso(now_epoch_ms())
 }
 
+/// When `at` was, in unix-epoch milliseconds.
+pub fn epoch_ms_at(at: crate::time::Instant) -> u64 {
+    now_epoch_ms().saturating_sub(at.elapsed().as_millis() as u64)
+}
+
 pub fn now_epoch_ms() -> u64 {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -162,6 +167,8 @@ pub struct ProbeEvent<'a> {
     pub seq: usize,
     pub dup: bool,
     pub outcome: Result<f64, ()>,
+    /// When the result came in.
+    pub epoch_ms: u64,
 }
 
 pub enum OutputFile {
@@ -247,8 +254,9 @@ pub fn write_csv_row(w: &mut CsvWriter<File>, ev: &ProbeEvent) {
         seq,
         dup,
         outcome,
+        epoch_ms,
     } = ev;
-    let ts = iso_timestamp();
+    let ts = epoch_ms_to_iso(epoch_ms);
     let label = &state.label;
     let label_s = if let Some(pos) = label.find(" (") {
         &label[..pos]
@@ -349,8 +357,9 @@ pub fn write_json_row(w: &mut BufWriter<File>, ev: &ProbeEvent) {
         seq,
         dup,
         outcome,
+        epoch_ms,
     } = ev;
-    let ts = iso_timestamp();
+    let ts = epoch_ms_to_iso(epoch_ms);
     let label = &state.label;
     let label_raw = if let Some(pos) = label.find(" (") {
         &label[..pos]

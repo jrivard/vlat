@@ -29,6 +29,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::time::{self, Interval, MissedTickBehavior, Sleep};
 
 use super::startup::ProbeEvents;
+use super::updates::Update;
 use super::{scale, screensaver, term_size, App};
 use crate::cli::Args;
 use crate::constants::{FAST_TICK_MS, SESSION_SAVE_SECS, SUMMARY_JSON_DEFAULT_SECS, UI_TICK_MS};
@@ -144,7 +145,7 @@ impl Timers {
             resolve_check,
             ui,
             fast,
-            graph: time::interval(Duration::from_millis(args.graph_interval)),
+            graph: graph_timer(Duration::from_millis(args.graph_interval)),
             resize,
             stats: delayed_interval(60).await,
             session: delayed_interval(SESSION_SAVE_SECS).await,
@@ -161,6 +162,13 @@ impl Timers {
     pub async fn start_resolve_check() -> Interval {
         delayed_interval(1).await
     }
+}
+
+/// Ticks just ahead of the UI tick whenever the two would coincide, so that a
+/// frame always includes the newest graph sample.
+fn graph_timer(period: Duration) -> Interval {
+    let lead = (period / 2).min(Duration::from_millis(50));
+    time::interval_at(time::Instant::now() + period - lead, period)
 }
 
 /// An interval that first ticks after `secs`, not immediately.
@@ -202,9 +210,10 @@ impl App {
     /// every probe in flight has reported (bounded by --timeout).
     pub fn on_deadline(&mut self, started: &mut UnboundedReceiver<ProbeStarted>) -> Flow {
         self.deadline_passed = true;
+        self.apply_updates();
         // Record probes sent just before the deadline so they count as in flight.
         while let Ok(started) = started.try_recv() {
-            self.record_probe_started(&started);
+            let _ = self.on_probe_started(Some(started));
         }
         if self.in_flight_drained() {
             Flow::Quit
@@ -213,13 +222,16 @@ impl App {
         }
     }
 
-    /// A probe was sent: advance the timeline immediately.  `None` means the
-    /// channel closed.
+    /// A probe was sent: advance the timeline.  `None` means the channel
+    /// closed.
     pub fn on_probe_started(&mut self, started: Option<ProbeStarted>) -> Flow {
         let Some(started) = started else {
             return Flow::Quit;
         };
-        self.record_probe_started(&started);
+        if self.probes.slot_for(started.task_id).is_some() {
+            self.stats.probes_sent += 1;
+            self.submit(Update::Started(started));
+        }
         Flow::Idle
     }
 
@@ -229,10 +241,19 @@ impl App {
             return Flow::Quit;
         };
         // Ignore results from tasks whose target has been deleted.
-        let Some(slot) = self.probes.slot_for(result.task_id) else {
+        if self.probes.slot_for(result.task_id).is_none() {
             return Flow::Idle;
-        };
-        self.record_probe_result(slot, &result);
+        }
+        if result.outcome.is_ok() {
+            self.stats.packets_received += 1;
+        }
+        self.stats.bytes_sent += result.bytes_sent;
+        self.stats.bytes_received += result.bytes_received;
+        // Alerts don't wait for the display.
+        if self.is_slow(result.outcome) || (result.outcome.is_err() && self.args.alert) {
+            print!("\x07");
+        }
+        self.submit(Update::Result(result));
         if self.count_reached() || (self.deadline_passed && self.in_flight_drained()) {
             Flow::Quit
         } else {
@@ -240,38 +261,39 @@ impl App {
         }
     }
 
-    fn record_probe_started(&mut self, started: &ProbeStarted) {
+    /// Whether this is a reply at or over --warn-rtt.
+    fn is_slow(&self, outcome: Result<f64, ()>) -> bool {
+        matches!((outcome, self.args.warn_rtt), (Ok(rtt), Some(max)) if rtt >= max)
+    }
+
+    /// Record a probe sent at `at` (see `updates`).
+    pub fn record_probe_started(&mut self, at: Instant, started: &ProbeStarted) {
         if let Some(slot) = self.probes.slot_for(started.task_id) {
             let state = &mut self.states[slot];
             state.probe_interval_ms = self.targets[slot].interval; // pauses, grading span
             let timeout = self.targets[slot].timeout;
             state.probe_timeout_ms = timeout.min(crate::constants::MAX_PROBE_TIMEOUT_SECS) * 1000.0;
-            state.record_sent(started.seq);
-            self.stats.probes_sent += 1;
+            state.record_sent_at(at, started.seq);
         }
     }
 
-    fn record_probe_result(&mut self, slot: usize, result: &ProbeResult) {
+    /// Record a result that came in at `at` (see `updates`).
+    pub fn record_probe_result(&mut self, at: Instant, result: &ProbeResult) {
         let &ProbeResult {
             seq, outcome, dup, ..
         } = result;
-        if outcome.is_ok() {
-            self.stats.packets_received += 1;
-        }
-        self.stats.bytes_sent += result.bytes_sent;
-        self.stats.bytes_received += result.bytes_received;
-
+        let Some(slot) = self.probes.slot_for(result.task_id) else {
+            return;
+        };
+        let slow = self.is_slow(outcome);
         let (state, target) = (&mut self.states[slot], &self.targets[slot]);
         state.warn_rtt = self.args.warn_rtt; // for the `slow` status grade
         let first_reply = state.last_up.is_none();
-        state.record_result(seq, outcome, self.args.window, dup);
+        state.record_result_at(at, seq, outcome, self.args.window, dup);
         if first_reply && state.last_up.is_some() {
             // The single view's history rows appear with the first reply:
             // show the scale ruler with them, as Up/Down does.
             state.ruler_requested_at = Some(crate::time::Instant::now());
-        }
-        if outcome.is_err() && self.args.alert {
-            print!("\x07");
         }
         if let Some(file) = &mut self.output_file {
             file.write_row(&crate::output::ProbeEvent {
@@ -282,13 +304,11 @@ impl App {
                 seq,
                 dup,
                 outcome,
+                epoch_ms: crate::output::epoch_ms_at(at),
             });
         }
-        if let (Ok(rtt_ms), Some(threshold)) = (outcome, self.args.warn_rtt) {
-            if rtt_ms >= threshold {
-                print!("\x07");
-                state.threshold_flash = 6;
-            }
+        if slow {
+            state.threshold_flash = 6;
         }
     }
 
@@ -299,8 +319,11 @@ impl App {
         self.args.count.is_some_and(|n| {
             self.states
                 .iter()
+                .zip(self.waiting_results())
                 .zip(self.dns.never_resolved())
-                .all(|(s, &never_resolved)| never_resolved || s.total_sent >= n)
+                .all(|((s, waiting), &never_resolved)| {
+                    never_resolved || s.total_sent + waiting >= n
+                })
         })
     }
 
@@ -362,6 +385,8 @@ impl App {
             state.resolving = false;
             if let Some(ip) = result.new_ip {
                 if state.current_ip != Some(ip) {
+                    // These came from the old address.
+                    self.apply_updates();
                     self.change_ip(slot, ip, &result.new_label);
                 }
             } else if let Some(host) = &self.targets[slot].hostname {
@@ -407,15 +432,14 @@ impl App {
 
     /// Add a sample to each graph's history, independent of the probe rate.
     pub fn on_graph_tick(&mut self) -> Flow {
-        for s in self.states.iter_mut().filter(|s| !s.waiting) {
-            s.flush_to_graph(self.graph_max_entries);
-        }
+        self.submit(Update::GraphSample);
         Flow::Idle
     }
 
     /// The 1 Hz tick: countdowns, aging, sorting and the RTT bars.
     pub fn on_ui_tick(&mut self, now: Instant) -> Flow {
         self.tick_count += 1;
+        self.data_clock_on_ui_tick(now);
         // Advance the logo's waiting phase (1 Hz is enough resolution).
         self.fullscreen_logo.tick();
         self.dismiss_expired_toast(now);
@@ -454,8 +478,10 @@ impl App {
     }
 
     /// The ~200 ms tick, running only while `fast_mode_active`: animations,
-    /// dialog countdowns, and the fast frame cadence.
+    /// dialog countdowns, and the fast frame cadence.  New data only shows on
+    /// the ones that coincide with the data clock (see `updates`).
     pub fn on_fast_tick(&mut self, now: Instant) -> Flow {
+        self.data_clock_on_fast_tick(now);
         self.dismiss_expired_toast(now);
         match &mut self.dialog {
             DialogMode::Help { logo, .. } | DialogMode::About { logo, .. } => logo.tick(),
@@ -623,14 +649,17 @@ mod tests {
         let before = sent(&app);
 
         assert_eq!(app.on_probe_started(Some(started(1, 9))), Flow::Idle);
+        app.apply_updates();
         assert_eq!(app.states[1].pending_map.len(), 1);
         assert_eq!(app.on_probe_result(Some(result(1, 9, Ok(5.0)))), Flow::Idle);
+        app.apply_updates();
         assert!(app.states[1].pending_map.is_empty());
         assert_eq!(app.states[1].last_rtt, 5.0);
         assert_eq!(
             app.on_probe_result(Some(result(1, 10, Err(())))),
             Flow::Idle
         );
+        app.apply_updates();
         assert_eq!(app.states[1].drops, 1);
 
         assert_eq!(sent(&app), [before[0], before[1] + 2]);
@@ -978,6 +1007,7 @@ mod tests {
         app.states[1].waiting = true;
         let before: Vec<_> = app.states.iter().map(|s| s.graph_history.len()).collect();
         assert_eq!(app.on_graph_tick(), Flow::Idle);
+        app.apply_updates();
         assert_eq!(app.states[0].graph_history.len(), before[0] + 1);
         assert_eq!(app.states[1].graph_history.len(), before[1]);
     }

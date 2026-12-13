@@ -218,17 +218,36 @@ impl Tui {
     /// top-left corner (see `park_cursor`).
     ///
     /// After `show_inline`, the old view is erased here, together with the new
-    /// frame and inside a synchronized update, so terminals that support one
+    /// frame and inside its synchronized update, so terminals that support one
     /// show the switch as a single change, and the rest see the blank screen
     /// for no longer than one write.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> io::Result<CompletedFrame<'_>> {
         let in_alt_screen = self.in_alt_screen;
         let erase = std::mem::take(&mut self.erase_pending) && !in_alt_screen;
         let repaint = std::mem::take(&mut self.repaint_pending) && !erase;
+        // Terminals that support it show the frame as a single change; a
+        // frame can take several writes.
+        queue!(io::stdout(), BeginSynchronizedUpdate)?;
+        let drawn = self.draw_frame(render, erase, repaint);
+        // Even if the draw failed: a terminal left mid-update stops showing anything.
+        let _ = execute!(io::stdout(), EndSynchronizedUpdate);
+        let frame = drawn?;
+        if !in_alt_screen {
+            park_cursor(frame.buffer.area.y)?;
+        }
+        Ok(frame)
+    }
+
+    /// The part of `draw` inside the synchronized update.
+    fn draw_frame(
+        &mut self,
+        render: impl FnOnce(&mut Frame),
+        erase: bool,
+        repaint: bool,
+    ) -> io::Result<CompletedFrame<'_>> {
         if repaint {
             // Clearing also forgets what was drawn, so the draw below writes
             // every cell; the synchronized update hides the blank in between.
-            queue!(io::stdout(), BeginSynchronizedUpdate)?;
             self.terminal().clear()?;
         }
         if erase {
@@ -237,25 +256,14 @@ impl Tui {
             let top = self.viewport_top();
             queue!(
                 io::stdout(),
-                BeginSynchronizedUpdate,
                 cursor::MoveTo(0, top),
                 Clear(ClearType::FromCursorDown)
             )?;
         }
-        let drawn = self
-            .terminal
+        self.terminal
             .as_mut()
             .expect("terminal is open")
-            .draw(render);
-        if erase || repaint {
-            // Even if the draw failed: a terminal left mid-update stops showing anything.
-            let _ = execute!(io::stdout(), EndSynchronizedUpdate);
-        }
-        let frame = drawn?;
-        if !in_alt_screen {
-            park_cursor(frame.buffer.area.y)?;
-        }
-        Ok(frame)
+            .draw(render)
     }
 
     /// Make the next draw rewrite every cell, for a change (like ASCII mode)

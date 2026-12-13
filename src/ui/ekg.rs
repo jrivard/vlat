@@ -152,6 +152,10 @@ pub struct EkgState {
     /// Raw millisecond values - normalized to [0,1] at render time so rescale animates smoothly.
     pub traces: Vec<VecDeque<Option<f64>>>,
     pub n_targets: usize,
+    /// Per target: results not yet in its trace (see `release`).
+    queued: Vec<VecDeque<Option<f64>>>,
+    /// The most points a trace keeps.
+    max_points: usize,
     prev_sent: Vec<u64>,  // last total_sent seen per slot
     prev_drops: Vec<u64>, // last drops seen per slot
     backfilled: bool,
@@ -165,6 +169,8 @@ impl EkgState {
         EkgState {
             traces: (0..n_targets).map(|_| VecDeque::new()).collect(),
             n_targets,
+            queued: vec![VecDeque::new(); n_targets],
+            max_points: 1,
             prev_sent: vec![0u64; n_targets],
             prev_drops: vec![0u64; n_targets],
             backfilled: false,
@@ -234,10 +240,11 @@ impl EkgState {
         }
     }
 
-    /// Called each fast tick.  Pushes at most one new sample per target when
-    /// `total_sent` has advanced (i.e. a new probe result arrived).
+    /// Called after each probe result, and each fast tick.  Queues one new
+    /// sample per target when `total_sent` has advanced.
     /// Raw ms values are stored; normalization happens at render time so rescale animates.
     pub fn push(&mut self, states: &[TargetState], max_w: usize) {
+        self.max_points = max_w.max(1);
         if !self.backfilled {
             self.backfill(states, max_w);
             self.backfilled = true;
@@ -269,10 +276,23 @@ impl EkgState {
                 Some(state.last_rtt)
             };
 
-            self.traces[slot].push_back(raw_ms);
-            while self.traces[slot].len() > max_w.max(1) {
-                self.traces[slot].pop_front();
-            }
+            self.queued[slot].push_back(raw_ms);
+        }
+    }
+
+    /// Scroll the queued samples onto the traces, all but the newest `keep` of
+    /// each (but always at least one).
+    ///
+    /// Called once per tick of the data clock, with a `keep` of 1.  A target
+    /// whose replies come in close to the tick gets none on some ticks and two
+    /// on others; holding the second back for a tick keeps its trace moving
+    /// steadily with the rest.
+    pub fn release(&mut self, keep: usize) {
+        for (trace, queued) in self.traces.iter_mut().zip(&mut self.queued) {
+            let n = queued.len().min(queued.len().saturating_sub(keep).max(1));
+            trace.extend(queued.drain(..n));
+            let excess = trace.len().saturating_sub(self.max_points);
+            trace.drain(..excess);
         }
     }
 }

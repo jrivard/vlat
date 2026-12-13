@@ -177,6 +177,23 @@ impl Screensaver {
         self.shows_logo()
     }
 
+    /// Take in a result just recorded in `states`, for the views that show
+    /// each one.
+    pub fn probe_resolved(&mut self, states: &[TargetState]) {
+        match self {
+            Self::Ekg(ekg) => ekg.push(states, super::term_size().0 as usize * 2),
+            Self::Bars(bars) => bars.push(states),
+            _ => {}
+        }
+    }
+
+    /// Scroll the ekg traces (see `EkgState::release`).
+    pub fn release_points(&mut self, keep: usize) {
+        if let Self::Ekg(ekg) = self {
+            ekg.release(keep);
+        }
+    }
+
     /// Advance the view's animation by one fast tick.
     pub fn step(&mut self, c: &StepCtx) {
         let (w, h) = c.term;

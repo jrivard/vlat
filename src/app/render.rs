@@ -42,7 +42,7 @@ impl App {
     /// view.)
     pub fn render(&mut self) -> io::Result<CompletedFrame<'_>> {
         if !self.frozen {
-            let now = crate::time::Instant::now();
+            let now = self.data_time();
             for s in &mut self.states {
                 s.refresh_waiting(now);
             }

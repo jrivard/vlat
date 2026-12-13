@@ -44,6 +44,7 @@ mod startup;
 mod summary;
 mod targets;
 pub(crate) mod tui;
+mod updates;
 mod views;
 
 pub use error::RunError;
@@ -58,6 +59,7 @@ use sorting::SortController;
 use startup::{Slots, Startup};
 use targets::TargetConfig;
 use tui::{fit_history_rows, inline_height, single_height, term_size, Tui};
+use updates::UpdateQueue;
 
 fn mode_label_str(mode: &PingMode, port: u16, args: &Args) -> String {
     mode_label_str_vis(mode, port, args, args.column_vis.port)
@@ -145,6 +147,8 @@ struct App {
     graph_max_entries: usize,
 
     probes: ProbeManager,
+    /// Probe data on its way to `states`.
+    updates: UpdateQueue,
     dns: DnsRefresher,
     output_file: Option<OutputFile>,
 
@@ -311,6 +315,7 @@ impl App {
             deleted_mode_labels: Vec::new(),
             graph_max_entries: args.graph_history_cap(),
             probes,
+            updates: UpdateQueue::new(Instant::now()),
             dns,
             output_file,
             tui,

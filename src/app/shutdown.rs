@@ -73,6 +73,7 @@ impl App {
         // immediately.
         crate::signals::release();
 
+        self.apply_updates();
         // Save first, so the run can be restarted from the moment it ended.
         let session_saved = self.save_session();
         self.save_summary_json();

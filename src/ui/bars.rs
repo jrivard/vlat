@@ -100,7 +100,8 @@ impl BarsState {
         }
     }
 
-    fn push(&mut self, states: &[TargetState]) {
+    /// Take in each target's newest result, if it's new.
+    pub fn push(&mut self, states: &[TargetState]) {
         if !self.backfilled {
             self.backfill(states);
             self.backfilled = true;
