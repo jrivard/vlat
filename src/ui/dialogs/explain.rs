@@ -21,7 +21,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
+    widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
     Frame,
 };
 
@@ -996,7 +996,6 @@ pub fn draw_explain_dialog(f: &mut Frame, area: Rect, scroll: u16, ascii: bool, 
         .fg(Color::Black)
         .bg(theme.dlg_help_title)
         .add_modifier(Modifier::BOLD);
-    let border_style = Style::default().fg(theme.dlg_help_title);
 
     if visible_rows < EXPLAIN_MIN_ROWS {
         // Viewport too small - show a short notice instead
@@ -1013,10 +1012,7 @@ pub fn draw_explain_dialog(f: &mut Frame, area: Rect, scroll: u16, ascii: bool, 
         f.render_widget(Clear, small_area);
         f.render_widget(
             Paragraph::new(vec![msg]).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(border_style)
-                    .title(Line::from(Span::styled(" explain ", title_style))),
+                dialog_block(theme).title(Line::from(Span::styled(" explain ", title_style))),
             ),
             small_area,
         );
@@ -1047,12 +1043,7 @@ pub fn draw_explain_dialog(f: &mut Frame, area: Rect, scroll: u16, ascii: bool, 
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(border_style)
-                    .title(title),
-            )
+            .block(dialog_block(theme).title(title))
             .scroll((scroll, 0))
             .alignment(Alignment::Left),
         dialog_area,

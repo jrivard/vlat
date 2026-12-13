@@ -93,6 +93,9 @@ impl App {
                 if saver.draw(f, disp, &ctx) {
                     render_ambient_logo(f, disp.len(), ctx.show_headers, logo, args);
                 }
+                if args.ascii {
+                    crate::ui::theme::square_corners(f);
+                }
                 crate::ui::theme::finish_frame(f, &args.theme);
             });
         }
@@ -111,6 +114,9 @@ impl App {
                 draw_single_ui(f, disp, &ctx);
             } else {
                 draw_list_ui(f, disp, &ctx);
+            }
+            if args.ascii {
+                crate::ui::theme::square_corners(f);
             }
             crate::ui::theme::finish_frame(f, &args.theme);
         })

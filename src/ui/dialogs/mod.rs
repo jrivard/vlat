@@ -19,7 +19,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph},
     Frame,
 };
 
@@ -512,8 +512,20 @@ pub fn centered_rect(width: u16, height: u16, r: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+/// The box around a dialog: rounded, in a quiet shade of the label color so its
+/// title and selection stand out instead.
+pub(crate) fn dialog_block(theme: &Theme) -> Block<'static> {
+    let quiet = |c: u8| (u16::from(c) * 3 / 5) as u8;
+    let (r, g, b) = theme.dlg_help_label;
+    let color = theme.c((quiet(r), quiet(g), quiet(b)));
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(color))
+}
+
 /// Black-on-title-color tag at the start of a dialog's title.
-fn dialog_title_style(theme: &Theme) -> Style {
+pub(crate) fn dialog_title_style(theme: &Theme) -> Style {
     Style::default()
         .fg(Color::Black)
         .bg(theme.dlg_help_title)
@@ -528,20 +540,20 @@ fn dialog_title(text: &'static str, theme: &Theme) -> Line<'static> {
 /// The body lines a dialog keeps in view when it's too short for all of them:
 /// `top..=bottom`, `bottom` past the end meaning the last line.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Focus {
+pub(crate) struct Focus {
     top: usize,
     bottom: usize,
 }
 
 impl Focus {
-    fn line(i: usize) -> Self {
+    pub(crate) fn line(i: usize) -> Self {
         Self { top: i, bottom: i }
     }
 
     /// A cursor on line `row`, with what goes with it: everything above the
     /// first item (the hints), the section header just above an item that
     /// starts one, and everything below the last (a legend, the blank).
-    fn cursor(row: usize, header_above: bool, first: bool, last: bool) -> Self {
+    pub(crate) fn cursor(row: usize, header_above: bool, first: bool, last: bool) -> Self {
         let top = if first {
             0
         } else {
@@ -593,7 +605,7 @@ fn render_dialog_box(
 
 /// `render_dialog_box`, with `footer` on the bottom border.
 #[allow(clippy::too_many_arguments)]
-fn render_dialog_box_with_footer(
+pub(crate) fn render_dialog_box_with_footer(
     f: &mut Frame,
     area: Rect,
     body: Vec<Line<'_>>,
@@ -603,6 +615,34 @@ fn render_dialog_box_with_footer(
     focus: Focus,
     theme: &Theme,
 ) -> Rect {
+    let tag: String = title
+        .spans
+        .first()
+        .map(|s| s.content.to_string())
+        .unwrap_or_default();
+    DIALOG_SCROLL.with_borrow_mut(|(last_tag, scroll)| {
+        if *last_tag != tag {
+            *scroll = 0;
+            *last_tag = tag;
+        }
+        render_scrolled_box(f, area, body, width, title, footer, focus, scroll, theme)
+    })
+}
+
+/// `render_dialog_box_with_footer`, for a box that stays open under others:
+/// it keeps its own `scroll` between frames.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_scrolled_box(
+    f: &mut Frame,
+    area: Rect,
+    body: Vec<Line<'_>>,
+    width: u16,
+    title: Line<'_>,
+    footer: Option<Line<'_>>,
+    focus: Focus,
+    scroll: &mut u16,
+    theme: &Theme,
+) -> Rect {
     use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
     let content_h = body.len() as u16;
     let ideal_h = content_h + 2;
@@ -610,22 +650,10 @@ fn render_dialog_box_with_footer(
     let dialog_w = width.min(area.width.saturating_sub(4));
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
     let visible = dialog_h.saturating_sub(2);
-    let tag: String = title
-        .spans
-        .first()
-        .map(|s| s.content.to_string())
-        .unwrap_or_default();
-    let scroll = DIALOG_SCROLL.with_borrow_mut(|(last_tag, last)| {
-        let prev = if *last_tag == tag { *last } else { 0 };
-        *last = scroll_to_show(focus, prev, content_h, visible);
-        *last_tag = tag;
-        *last
-    });
+    *scroll = scroll_to_show(focus, *scroll, content_h, visible);
+    let scroll = *scroll;
 
-    let mut block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.dlg_help_title))
-        .title(title);
+    let mut block = dialog_block(theme).title(title);
     if let Some(footer) = footer {
         block = block.title_bottom(footer);
     }

@@ -30,7 +30,7 @@
 //!
 //! Raw probe history is deliberately not persisted: restarting starts probing
 //! fresh with the saved settings and targets.  The per-target summary
-//! aggregates exist only so the picker's "summary & exit" action can print the
+//! aggregates exist only so the welcome dialog's "summary" action can print the
 //! same end-of-session summary a quitting run would.
 
 use crate::hist::LogHistogram;
@@ -54,6 +54,10 @@ pub const SESSION_VERSION: u32 = 2;
 pub struct SessionFile {
     pub version: u32,
     pub name: Option<String>,
+    /// Not listed in the welcome dialog: an unnamed run of a preset, which the
+    /// dialog offers anyway.  Saved for `vlat --summary`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// ISO 8601 UTC, e.g. "2026-07-03T18:12:54.123Z".
     pub started_at: String,
     /// ISO 8601 UTC, e.g. "2026-07-03T18:12:54.123Z".
@@ -132,6 +136,8 @@ pub struct TargetData {
 pub struct SessionCtx {
     pub enabled: bool,
     pub name: Option<String>,
+    /// See `SessionFile::hidden`.
+    pub hidden: bool,
     pub path: PathBuf,
     pub started_at_ms: u64,
 }
@@ -154,9 +160,21 @@ impl SessionCtx {
         SessionCtx {
             enabled,
             name,
+            hidden: false,
             path,
             started_at_ms,
         }
+    }
+
+    /// Context for running a preset.  Unless it's named, it's hidden, and kept
+    /// in one file of its own, so it takes no slot in the rotation.
+    pub fn preset(enabled: bool, name: Option<String>) -> Self {
+        let mut ctx = Self::new(enabled, name);
+        if ctx.name.is_none() {
+            ctx.hidden = true;
+            ctx.path = sessions_dir().join("preset.json");
+        }
+        ctx
     }
 
     /// Context re-running a saved session. A restarted session keeps writing to
@@ -177,6 +195,7 @@ impl SessionCtx {
         SessionCtx {
             enabled,
             name,
+            hidden: false,
             path,
             started_at_ms: epoch_ms(),
         }
@@ -211,6 +230,7 @@ impl SessionCtx {
         let file = SessionFile {
             version: SESSION_VERSION,
             name: self.name.clone(),
+            hidden: self.hidden,
             started_at: epoch_ms_to_iso(self.started_at_ms),
             saved_at: iso_timestamp(),
             targets: args.targets.clone(),
@@ -242,7 +262,7 @@ impl SessionCtx {
             crate::logfile::write(&format!("session: save failed: {}", e));
             return false;
         }
-        if self.name.is_none() {
+        if self.name.is_none() && !self.hidden {
             dedupe_unnamed(&self.path, &file);
         }
         rotate_unnamed();
@@ -348,7 +368,7 @@ fn write_atomic(path: &Path, file: &SessionFile) -> Result<(), SessionError> {
 }
 
 /// True if two saved sessions amount to the same run: same targets and same
-/// settings.  Two sessions like this are redundant clutter in the picker -
+/// settings.  Two sessions like this are redundant clutter in the welcome dialog -
 /// keeping both teaches the user nothing a single entry doesn't.
 fn same_config(a: &SessionFile, b: &SessionFile) -> bool {
     a.targets == b.targets
@@ -738,29 +758,7 @@ pub fn apply_saved_columns(args: &mut Args, session: &SessionFile, user_set_colu
     };
 }
 
-// ── session picker (run when vlat starts with no targets) ───────────────────
-
-/// Compact age string: "3m ago", "5h ago", "2d ago".
-fn age_str(saved_at_ms: u64) -> String {
-    let secs = epoch_ms().saturating_sub(saved_at_ms) / 1000;
-    if secs < 60 {
-        format!("{}s ago", secs)
-    } else if secs < 3_600 {
-        format!("{}m ago", secs / 60)
-    } else if secs < 86_400 {
-        format!("{}h ago", secs / 3_600)
-    } else {
-        format!("{}d ago", secs / 86_400)
-    }
-}
-
-/// What the user picked a session for.
-pub enum PickerAction {
-    /// Re-run the session (saved settings + targets, fresh probe data).
-    Restart,
-    /// Print the end-of-session summary and exit.
-    Summary,
-}
+// ── equivalent commands ─────────────────────────────────────────────────────
 
 /// The full CLI invocation equivalent to this saved session.
 pub fn restart_command(s: &SessionFile) -> String {
@@ -773,7 +771,7 @@ pub fn effective_command(args: &Args, rt: &RuntimeSettings) -> String {
     command_line(&settings_tokens(args, rt), &args.targets)
 }
 
-fn command_line(groups: &[Vec<String>], targets: &[String]) -> String {
+pub fn command_line(groups: &[Vec<String>], targets: &[String]) -> String {
     let mut tokens: Vec<String> = vec!["vlat".to_string()];
     for group in groups {
         tokens.extend(group.iter().cloned());
@@ -796,25 +794,12 @@ pub fn shell_quote(t: &str) -> String {
     }
 }
 
-/// Copy `text` to the system clipboard via the OSC 52 escape sequence.
-/// Supported by most modern terminals (xterm, kitty, WezTerm, iTerm2,
-/// Windows Terminal, tmux with set-clipboard); silently ignored elsewhere.
-fn copy_to_clipboard(text: &str) -> io::Result<()> {
-    use std::io::Write;
-    let mut out = io::stdout();
-    write!(out, "{}", clipboard_osc52(text))?;
-    out.flush()
-}
-
-/// Build the OSC 52 escape sequence that sets the system clipboard to `text`.
-fn clipboard_osc52(text: &str) -> String {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    format!("\x1b]52;c;{}\x07", STANDARD.encode(text.as_bytes()))
-}
-
 /// Rename a saved session in place: rewrite it under the new name and remove
 /// the old file if the filename changed.  Updates `entry` on success.
-fn rename_session(entry: &mut (PathBuf, SessionFile), new_name: &str) -> Result<(), SessionError> {
+pub fn rename_session(
+    entry: &mut (PathBuf, SessionFile),
+    new_name: &str,
+) -> Result<(), SessionError> {
     let (path, sess) = entry;
     let new_path = named_session_path(new_name);
     if new_path != *path && new_path.exists() {
@@ -828,1038 +813,6 @@ fn rename_session(entry: &mut (PathBuf, SessionFile), new_name: &str) -> Result<
     }
     Ok(())
 }
-
-/// One row of the picker's session list: a section divider, a blank spacer,
-/// or a session at the given index into the picker's `sessions` vec.
-enum PickerRow {
-    Header(&'static str),
-    Blank,
-    Item(usize),
-}
-
-/// Lay `sessions` out for display: named sessions first (in their existing
-/// recency order), then unnamed ones, with a labeled divider - and a blank
-/// spacer line for extra visual breathing room - between the two groups.
-/// When every session is the same kind, there's nothing to separate, so it's
-/// returned as a single flat list with no headers.
-fn picker_rows(sessions: &[(PathBuf, SessionFile)]) -> Vec<PickerRow> {
-    let named: Vec<usize> = (0..sessions.len())
-        .filter(|&i| sessions[i].1.name.is_some())
-        .collect();
-    let unnamed: Vec<usize> = (0..sessions.len())
-        .filter(|&i| sessions[i].1.name.is_none())
-        .collect();
-    let mut rows = Vec::with_capacity(sessions.len() + 3);
-    if !named.is_empty() && !unnamed.is_empty() {
-        rows.push(PickerRow::Header("named sessions"));
-        rows.extend(named.into_iter().map(PickerRow::Item));
-        rows.push(PickerRow::Blank);
-        rows.push(PickerRow::Header("unnamed sessions"));
-        rows.extend(unnamed.into_iter().map(PickerRow::Item));
-    } else {
-        rows.extend((0..sessions.len()).map(PickerRow::Item));
-    }
-    rows
-}
-
-/// Interactive session picker on an inline ratatui viewport.
-/// Returns the chosen session and action, or None if the user quit (or
-/// nothing is left).
-///
-/// Enter/Space on a row opens a details dialog (CLI summary, condensed
-/// per-target stats, and a selectable restart/summary/copy/rename/delete/back
-/// menu - styled after the main app's help dialog). ↑↓/j/k move the menu
-/// selection and Enter activates it; the underlying hotkeys (`s`/`c`/`r`/`d`/
-/// `Esc`) still work directly too, both on the list and from inside the
-/// details dialog. `r`/`d` each open their own small confirm dialog rather
-/// than editing inline.
-pub fn run_picker(
-    theme_name: crate::cli::ThemeName,
-) -> io::Result<Option<(PathBuf, SessionFile, PickerAction)>> {
-    use crate::app::tui::Tui;
-    use crossterm::event::{self, Event, KeyEventKind};
-    use crossterm::terminal;
-
-    let sessions = list_sessions();
-    if sessions.is_empty() {
-        return Ok(None);
-    }
-
-    let rows = picker_rows(&sessions).len().min(PICKER_MAX_ROWS);
-    // header + scroll-up hint + rows + scroll-down hint + command line + border/title + footer
-    let viewport_h = (rows + 6) as u16;
-
-    let (term_w, _) = terminal::size()?;
-    let dialog_w: u16 = 74.min(term_w.saturating_sub(4)).max(20);
-
-    // Opens an inline viewport, which grows to fit dialogs, never shrinks
-    // back, and copes with resizes (see `Tui::finish_resize`).
-    let mut tui = Tui::start(false, viewport_h, 0)?;
-
-    // Default to the most recent named session, if one exists - `sessions` is
-    // already newest-first, so that's just the first named entry. Falls back
-    // to the most recent session overall (index 0) when there are no named
-    // sessions at all.
-    let selected: usize = sessions
-        .iter()
-        .position(|(_, s)| s.name.is_some())
-        .unwrap_or(0);
-    let mut st = PickerState {
-        // Live theme state - Shift+T cycles it while the picker is open, purely
-        // for how the picker itself renders (the eventual monitor run resolves
-        // its own theme independently from --theme, after restart).
-        theme: theme_name.to_theme(),
-        theme_name,
-        sessions,
-        selected,
-        scroll: 0,
-        detail: false,
-        detail_sel: 0,
-        rename: None,
-        confirm_delete: false,
-        help: false,
-        flash: None,
-    };
-    let mut chosen: Option<(PathBuf, SessionFile, PickerAction)> = None;
-
-    loop {
-        if st.sessions.is_empty() {
-            break;
-        }
-        let view = st.prepare(dialog_w);
-        tui.ensure_dialog_space((view.rows as u16) + 6)?;
-        // +2 extra to leave room for the outer list block's own border, since
-        // overlays are centered within its `inner` rect, not the full frame.
-        if st.help {
-            tui.ensure_dialog_space(HELP_DIALOG_H + 2)?;
-        } else if let Some(body) = &view.detail_body {
-            tui.ensure_dialog_space(body.len() as u16 + 2 + 2)?;
-        } else if st.rename.is_some() {
-            tui.ensure_dialog_space(RENAME_DIALOG_H + 2)?;
-        } else if st.confirm_delete {
-            tui.ensure_dialog_space(DELETE_DIALOG_H + 2)?;
-        }
-
-        // Nothing is drawn until a resize has settled.
-        let settling = tui.check_resize() && !tui.resize_settled();
-        if !settling {
-            tui.finish_resize()?;
-            tui.draw(|f| {
-                draw_picker(f, &st, &view);
-                crate::ui::theme::finish_frame(f, &st.theme);
-            })?;
-        }
-
-        // Poll so a transient status message expires without a keypress, and
-        // more often while a resize settles.
-        let wait = if settling { 50 } else { 250 };
-        if !event::poll(std::time::Duration::from_millis(wait))? {
-            continue;
-        }
-        match event::read()? {
-            Event::Resize(..) => tui.note_resize(),
-            Event::Key(k) if k.kind != KeyEventKind::Release => {
-                if let PickerKey::Exit(c) = handle_picker_key(&mut st, k, &view) {
-                    chosen = c.map(|c| *c);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // If the loop above broke because the last session was deleted from
-    // within the picker (the only way `sessions` ends up empty here, since
-    // an initially-empty list returns before the loop starts), say so -
-    // otherwise the picker just vanishes with no explanation.
-    let emptied_by_delete = st.sessions.is_empty();
-
-    // Clear the picker viewport so the app (or shell prompt) starts clean.
-    tui.clear()?;
-    tui.close();
-    terminal::disable_raw_mode()?;
-    if emptied_by_delete {
-        eprintln!("vlat: no saved sessions remain");
-    }
-    Ok(chosen)
-}
-
-const RENAME_DIALOG_H: u16 = 7;
-const DELETE_DIALOG_H: u16 = 7;
-const HELP_DIALOG_H: u16 = 13;
-const UNNAMED: &str = "(unnamed)";
-const PICKER_MAX_ROWS: usize = 10;
-const FLASH_SECS: u64 = 3;
-
-/// The session picker's state between frames.
-struct PickerState {
-    theme_name: crate::cli::ThemeName,
-    theme: crate::ui::Theme,
-    sessions: Vec<(PathBuf, SessionFile)>,
-    selected: usize,
-    scroll: usize,
-    /// Details dialog open for `selected` (CLI summary + stats + action menu).
-    detail: bool,
-    /// Index of the highlighted row in the details dialog's action menu.
-    detail_sel: usize,
-    /// Some(buffer) while the dedicated rename dialog is open.
-    rename: Option<String>,
-    /// True while the dedicated delete-confirm dialog is open.
-    confirm_delete: bool,
-    /// True while the '?' help overlay is open.
-    help: bool,
-    /// Transient status line: (message, is_error, shown_at).
-    flash: Option<(String, bool, std::time::Instant)>,
-}
-
-/// What one picker frame shows, worked out before drawing it.
-struct PickerView {
-    /// The display list (section headers occupy rows too).
-    prows: Vec<PickerRow>,
-    /// How many of `prows` fit.
-    rows: usize,
-    /// Where `selected` sits in `prows`.
-    sel_row: usize,
-    /// The details dialog's body, when it's open.
-    detail_body: Option<Vec<ratatui::text::Line<'static>>>,
-    dialog_w: u16,
-}
-
-/// After a key: keep going, or leave the picker with this choice.
-enum PickerKey {
-    Stay,
-    Exit(Option<Box<(PathBuf, SessionFile, PickerAction)>>),
-}
-
-impl PickerState {
-    /// Settles the selection, scroll and flash for this frame and lays it out.
-    fn prepare(&mut self, dialog_w: u16) -> PickerView {
-        self.selected = self.selected.min(self.sessions.len() - 1);
-        // `scroll`/`rows` index into the display list (`prows`), not directly
-        // into `sessions` - section headers occupy rows too. Recomputed every
-        // iteration since renaming a session can move it between the named
-        // and unnamed groups, changing whether headers are shown at all.
-        let prows = picker_rows(&self.sessions);
-        let rows = prows.len().min(PICKER_MAX_ROWS);
-        let selected = self.selected;
-        let sel_row = prows
-            .iter()
-            .position(|r| matches!(r, PickerRow::Item(i) if *i == selected))
-            .unwrap_or(0);
-        if sel_row < self.scroll {
-            self.scroll = sel_row;
-        }
-        if sel_row >= self.scroll + rows {
-            self.scroll = sel_row + 1 - rows;
-        }
-        if let Some((_, _, at)) = &self.flash {
-            if at.elapsed().as_secs() >= FLASH_SECS {
-                self.flash = None;
-            }
-        }
-
-        // Precompute the details dialog body so its height is known before
-        // drawing - the viewport must be grown (if needed) before drawing.
-        let detail_body = self.detail.then(|| {
-            build_detail_lines(
-                &self.sessions[selected].1,
-                dialog_w as usize,
-                self.flash.as_ref(),
-                self.detail_sel,
-                &self.theme,
-            )
-        });
-        PickerView {
-            prows,
-            rows,
-            sel_row,
-            detail_body,
-            dialog_w,
-        }
-    }
-}
-
-/// One picker frame: the session list in its titled block, the scroll hints,
-/// the command (or status) line, and whichever dialog is open over it.
-fn draw_picker(f: &mut ratatui::Frame, st: &PickerState, view: &PickerView) {
-    use ratatui::layout::Rect;
-    use ratatui::style::{Modifier, Style};
-    use ratatui::text::{Line, Span};
-    use ratatui::widgets::Paragraph;
-    let theme = &st.theme;
-    let sessions = &st.sessions;
-    let scroll = st.scroll;
-    let (prows, rows) = (&view.prows, view.rows);
-    let area = f.area();
-    let block = picker_block(theme);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let name_w = picker_name_w(sessions);
-
-    let dim = Style::default().fg(theme.c(theme.dlg_help_label));
-    let faint = dim.add_modifier(Modifier::DIM);
-
-    // Column header - the row format below otherwise has to be
-    // learned by inference.
-    let mut header_spans = vec![Span::raw("  ")];
-    if name_w > 0 {
-        header_spans.push(Span::styled(
-            format!("{:<w$}", "name", w = name_w + 2),
-            faint,
-        ));
-    }
-    header_spans.push(Span::styled(format!("{:<18}", "date"), faint));
-    header_spans.push(Span::styled(format!("{:<11}", "age"), faint));
-    header_spans.push(Span::styled("targets", faint));
-    f.render_widget(
-        Paragraph::new(Line::from(header_spans)),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
-    // Scroll hints - reserved lines above/below the visible window
-    // rather than squeezed onto the header/footer, so the list
-    // doesn't jump size as you scroll through more than `rows` saved
-    // sessions; blank when there's nothing more in that direction.
-    let more_above = scroll;
-    let more_below = prows.len().saturating_sub(scroll + rows);
-    let scroll_up_line = if more_above > 0 {
-        Line::from(Span::styled(
-            format!("  ↑ {} more above", more_above),
-            faint,
-        ))
-    } else {
-        Line::raw("")
-    };
-    let scroll_down_line = if more_below > 0 {
-        Line::from(Span::styled(
-            format!("  ↓ {} more below", more_below),
-            faint,
-        ))
-    } else {
-        Line::raw("")
-    };
-    f.render_widget(
-        Paragraph::new(scroll_up_line),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
-    );
-    let rows_y = inner.y + 2;
-    for (row, prow) in (scroll..(scroll + rows).min(prows.len())).enumerate() {
-        let line_area = Rect::new(inner.x, rows_y + row as u16, inner.width, 1);
-        let idx = match &prows[prow] {
-            PickerRow::Blank => continue,
-            PickerRow::Header(label) => {
-                // Named and unnamed get visually distinct headers (accent
-                // bold vs. dim), and the divider runs the full row width
-                // rather than a short "-- label --" tag, so the two
-                // groups read as clearly separate blocks, not just a
-                // labeled line among the rows.
-                let style = if *label == "named sessions" {
-                    Style::default()
-                        .fg(theme.dlg_help_title)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    dim
-                };
-                let prefix = format!("  \u{2500}\u{2500} {} ", label);
-                let fill = (inner.width as usize).saturating_sub(prefix.chars().count());
-                let text = format!("{}{}", prefix, "\u{2500}".repeat(fill));
-                f.render_widget(
-                    Paragraph::new(Line::from(Span::styled(text, style))),
-                    line_area,
-                );
-                continue;
-            }
-            PickerRow::Item(idx) => *idx,
-        };
-        let line = picker_item_line(st, idx, inner.width as usize, name_w);
-        f.render_widget(Paragraph::new(line), line_area);
-    }
-    f.render_widget(
-        Paragraph::new(scroll_down_line),
-        Rect::new(inner.x, rows_y + rows as u16, inner.width, 1),
-    );
-
-    // Bottom line: transient status, or the selected session's full CLI command.
-    let bottom = Rect::new(inner.x, rows_y + rows as u16 + 1, inner.width, 1);
-    let line = picker_command_line(st, inner.width as usize, dim);
-    f.render_widget(Paragraph::new(line), bottom);
-
-    draw_picker_overlay(f, inner, st, view);
-}
-
-/// The picker's outer block: its title, and the key hints along the bottom.
-fn picker_block(theme: &crate::ui::Theme) -> ratatui::widgets::Block<'static> {
-    use ratatui::style::{Modifier, Style};
-    use ratatui::text::{Line, Span};
-    use ratatui::widgets::{Block, Borders};
-    let key = |s: &str| Span::styled(s.to_string(), Style::default().fg(theme.dlg_help_key));
-    let lbl = |s: &str| {
-        Span::styled(
-            s.to_string(),
-            Style::default().fg(theme.c(theme.dlg_help_label)),
-        )
-    };
-    let footer = vec![
-        key(" ↑↓"),
-        lbl(" select  "),
-        key("Enter/Space"),
-        lbl(" details  "),
-        key("s"),
-        lbl(" summary  "),
-        key("c"),
-        lbl(" copy cmd  "),
-        key("r"),
-        lbl(" rename  "),
-        key("d"),
-        lbl(" delete  "),
-        key("?"),
-        lbl(" help  "),
-        key("q"),
-        lbl(" quit "),
-    ];
-    Block::default()
-        .borders(Borders::ALL)
-        .title(Span::styled(
-            " vlat - saved sessions ",
-            Style::default()
-                .fg(theme.dlg_help_title)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .title_bottom(Line::from(footer))
-}
-
-/// Width of the name column: the longest name (or "(unnamed)"), at most 20;
-/// 0 when no session has a name.
-fn picker_name_w(sessions: &[(PathBuf, SessionFile)]) -> usize {
-    let any_named = sessions.iter().any(|(_, s)| s.name.is_some());
-    if any_named {
-        sessions
-            .iter()
-            .map(|(_, s)| {
-                s.name
-                    .as_ref()
-                    .map(|n| n.chars().count())
-                    .unwrap_or(UNNAMED.chars().count())
-            })
-            .max()
-            .unwrap_or(0)
-            .min(20)
-    } else {
-        0
-    }
-}
-
-/// The line under the list: a transient status message, or the selected
-/// session's full CLI command, cut to `inner_w`.
-fn picker_command_line(
-    st: &PickerState,
-    inner_w: usize,
-    dim: ratatui::style::Style,
-) -> ratatui::text::Line<'static> {
-    use ratatui::style::{Color, Style};
-    use ratatui::text::{Line, Span};
-    if let Some((msg, is_err, _)) = &st.flash {
-        Span::styled(
-            format!(" {}", msg),
-            Style::default().fg(if *is_err { Color::Red } else { Color::Green }),
-        )
-        .into()
-    } else {
-        let cmd = restart_command(&st.sessions[st.selected].1);
-        let avail = inner_w.saturating_sub(3);
-        let cmd = if cmd.chars().count() > avail {
-            cmd.chars()
-                .take(avail.saturating_sub(1))
-                .collect::<String>()
-                + "…"
-        } else {
-            cmd
-        };
-        Line::from(vec![Span::styled(" $ ", dim), Span::styled(cmd, dim)])
-    }
-}
-
-/// The list row for session `idx`, `inner_w` wide, its name column `name_w`
-/// wide (0 = no name column); the selected row is a full-width bar.
-fn picker_item_line(
-    st: &PickerState,
-    idx: usize,
-    inner_w: usize,
-    name_w: usize,
-) -> ratatui::text::Line<'static> {
-    use ratatui::style::{Color, Modifier, Style};
-    use ratatui::text::{Line, Span};
-    let theme = &st.theme;
-    let sessions = &st.sessions;
-    let selected = st.selected;
-    // Selected-row bar: same black-on-accent convention as the
-    // theme/sort pickers elsewhere in the app.
-    let sel_fg = Style::default()
-        .fg(Color::Black)
-        .add_modifier(Modifier::BOLD);
-    let dim = Style::default().fg(theme.c(theme.dlg_help_label));
-    let (_, s) = &sessions[idx];
-    let is_sel = idx == selected;
-    let marker = if is_sel { "▸ " } else { "  " };
-    let saved_at_ms = s.saved_at_ms();
-    let date = crate::logfile::format_epoch_secs(saved_at_ms / 1000);
-    let date = date.trim_end_matches('Z');
-    let date = &date[..date.len().saturating_sub(3)]; // drop :SS
-    let mut spans = vec![Span::styled(
-        marker.to_string(),
-        if is_sel {
-            sel_fg
-        } else {
-            Style::default().fg(Color::Reset)
-        },
-    )];
-    if name_w > 0 {
-        let (name_disp, name_style) = match &s.name {
-            Some(n) => (
-                n.clone(),
-                if is_sel {
-                    sel_fg
-                } else {
-                    Style::default().fg(theme.dlg_help_title)
-                },
-            ),
-            None => (UNNAMED.to_string(), if is_sel { sel_fg } else { dim }),
-        };
-        spans.push(Span::styled(
-            format!("{:<w$}  ", name_disp, w = name_w),
-            name_style,
-        ));
-    }
-    spans.push(Span::styled(
-        format!("{}  ", date),
-        if is_sel { sel_fg } else { dim },
-    ));
-    spans.push(Span::styled(
-        format!("{:>9}  ", age_str(saved_at_ms)),
-        if is_sel { sel_fg } else { dim },
-    ));
-    let used: usize = spans.iter().map(|sp| sp.content.chars().count()).sum();
-    let avail = inner_w.saturating_sub(used);
-    let mut targets = s.targets.join("  ");
-    if targets.chars().count() > avail {
-        targets = targets
-            .chars()
-            .take(avail.saturating_sub(1))
-            .collect::<String>()
-            + "…";
-    }
-    let targets_w = targets.chars().count();
-    spans.push(Span::styled(
-        targets,
-        if is_sel {
-            sel_fg
-        } else {
-            Style::default().fg(Color::Gray)
-        },
-    ));
-
-    let line = if is_sel {
-        // Pad to the full row width so the bar's background covers
-        // the whole row, not just its text - a real selection bar.
-        let pad = inner_w.saturating_sub(used + targets_w);
-        spans.push(Span::raw(" ".repeat(pad)));
-        Line::from(spans).style(Style::default().bg(theme.dlg_help_title))
-    } else {
-        Line::from(spans)
-    };
-    line
-}
-
-/// The dialog open over the list, if any. Rename/delete take priority when
-/// stacked on top of an open details dialog (`detail` stays true underneath
-/// so it reappears once the rename/delete overlay closes).
-fn draw_picker_overlay(
-    f: &mut ratatui::Frame,
-    inner: ratatui::layout::Rect,
-    st: &PickerState,
-    view: &PickerView,
-) {
-    use crate::ui::dialogs::centered_rect;
-    use ratatui::layout::Alignment;
-    use ratatui::style::{Modifier, Style};
-    use ratatui::text::{Line, Span};
-    use ratatui::widgets::Paragraph;
-    let theme = &st.theme;
-    let sessions = &st.sessions;
-    let selected = st.selected;
-    let (help, rename, confirm_delete) = (st.help, &st.rename, st.confirm_delete);
-    let (detail_body, dialog_w) = (&view.detail_body, view.dialog_w);
-    let dim = Style::default().fg(theme.c(theme.dlg_help_label));
-    if help {
-        let dialog_area = centered_rect(54.min(dialog_w), HELP_DIALOG_H, inner);
-        let para = Paragraph::new(build_help_lines(theme));
-        picker_dialog(f, dialog_area, para, theme.dlg_help_title, " help ".into());
-    } else if let Some(buf) = &rename {
-        let hint = dim;
-        let body = vec![
-            Line::raw(""),
-            Line::from(Span::styled("  Enter save   Esc cancel", hint)),
-            Line::raw(""),
-            Line::from(vec![
-                Span::styled("  name: ", hint),
-                Span::styled(buf.clone(), Style::default().fg(theme.dlg_help_key)),
-                Span::styled("▏", hint),
-            ]),
-            Line::raw(""),
-        ];
-        let dialog_area = centered_rect(54.min(dialog_w), RENAME_DIALOG_H, inner);
-        let title = " rename session ".into();
-        picker_dialog(
-            f,
-            dialog_area,
-            Paragraph::new(body),
-            theme.dlg_help_title,
-            title,
-        );
-    } else if confirm_delete {
-        let (_, s) = &sessions[selected];
-        let label = s.name.clone().unwrap_or_else(|| s.targets.join("  "));
-        let hint = dim;
-        let body = vec![
-            Line::raw(""),
-            Line::from(vec![
-                Span::styled("  delete '", Style::default().fg(theme.dlg_warning)),
-                Span::styled(
-                    trunc_label(&label, 40),
-                    Style::default()
-                        .fg(theme.dlg_help_key)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled("'?", Style::default().fg(theme.dlg_warning)),
-            ]),
-            Line::raw(""),
-            Line::from(Span::styled("  y confirm   n/Esc cancel", hint)),
-            Line::raw(""),
-        ];
-        let dialog_area = centered_rect(54.min(dialog_w), DELETE_DIALOG_H, inner);
-        let title = " delete session ".into();
-        picker_dialog(
-            f,
-            dialog_area,
-            Paragraph::new(body),
-            theme.dlg_warning,
-            title,
-        );
-    } else if let Some(body) = &detail_body {
-        let title_txt = sessions[selected]
-            .1
-            .name
-            .clone()
-            .unwrap_or_else(|| sessions[selected].1.targets.join(", "));
-        let dialog_area = centered_rect(dialog_w, body.len() as u16 + 2, inner);
-        let para = Paragraph::new(body.clone()).alignment(Alignment::Left);
-        let title = format!(" {} ", trunc_label(&title_txt, 40));
-        picker_dialog(f, dialog_area, para, theme.dlg_help_title, title);
-    }
-}
-
-/// `para` in a box over whatever is under `area`, bordered in `color`, with
-/// `title` black on `color`.
-fn picker_dialog(
-    f: &mut ratatui::Frame,
-    area: ratatui::layout::Rect,
-    para: ratatui::widgets::Paragraph<'static>,
-    color: ratatui::style::Color,
-    title: String,
-) {
-    use ratatui::style::{Color, Modifier, Style};
-    use ratatui::text::Span;
-    use ratatui::widgets::{Block, Borders, Clear};
-    f.render_widget(Clear, area);
-    f.render_widget(
-        para.block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(color))
-                .title(Span::styled(
-                    title,
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(color)
-                        .add_modifier(Modifier::BOLD),
-                )),
-        ),
-        area,
-    );
-}
-
-/// Handles a key press in the picker.
-fn handle_picker_key(
-    st: &mut PickerState,
-    k: crossterm::event::KeyEvent,
-    view: &PickerView,
-) -> PickerKey {
-    use crate::cli::ThemeName;
-    use crossterm::event::KeyCode;
-
-    if st.rename.is_some() {
-        rename_key(st, k);
-        return PickerKey::Stay;
-    }
-    // Shift-T cycles the picker's own display theme, from any of
-    // its dialogs - the rename text box is the only exclusion,
-    // since 'T' must stay typeable there (handled above already).
-    if k.code == KeyCode::Char('T') {
-        st.theme_name = ThemeName::cycle_next(st.theme.name);
-        st.theme = st.theme_name.to_theme();
-        return PickerKey::Stay;
-    }
-    if st.help {
-        help_key(st, k);
-        return PickerKey::Stay;
-    }
-    if st.confirm_delete {
-        delete_key(st, k);
-        return PickerKey::Stay;
-    }
-    list_key(st, k, view)
-}
-
-/// A key while the rename dialog is open.
-fn rename_key(st: &mut PickerState, k: crossterm::event::KeyEvent) {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    use std::time::Instant;
-    let Some(buf) = &mut st.rename else {
-        return;
-    };
-    match k.code {
-        KeyCode::Enter => {
-            let new_name = buf.trim().to_string();
-            st.rename = None;
-            if !new_name.is_empty() {
-                st.flash = Some(
-                    match rename_session(&mut st.sessions[st.selected], &new_name) {
-                        Ok(()) => (format!("renamed to '{}'", new_name), false, Instant::now()),
-                        Err(e) => (e.to_string(), true, Instant::now()),
-                    },
-                );
-            }
-        }
-        KeyCode::Esc => st.rename = None,
-        KeyCode::Backspace => {
-            buf.pop();
-        }
-        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => st.rename = None,
-        KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => buf.push(c),
-        _ => {}
-    }
-}
-
-/// A key while the help overlay is open.
-fn help_key(st: &mut PickerState, k: crossterm::event::KeyEvent) {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    match k.code {
-        KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Esc => st.help = false,
-        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => st.help = false,
-        _ => {}
-    }
-}
-
-/// A key while the delete-confirm dialog is open.
-fn delete_key(st: &mut PickerState, k: crossterm::event::KeyEvent) {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    match k.code {
-        KeyCode::Char('y') | KeyCode::Char('Y') => {
-            let (path, _) = &st.sessions[st.selected];
-            let _ = std::fs::remove_file(path);
-            st.sessions.remove(st.selected);
-            st.confirm_delete = false;
-            st.detail = false;
-        }
-        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => st.confirm_delete = false,
-        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-            st.confirm_delete = false
-        }
-        _ => {}
-    }
-}
-
-/// A key on the session list, or in the details dialog over it.
-fn list_key(st: &mut PickerState, k: crossterm::event::KeyEvent, view: &PickerView) -> PickerKey {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    use std::time::Instant;
-    let (prows, sel_row) = (&view.prows, view.sel_row);
-    // Selecting a details-menu row and pressing Enter re-dispatches
-    // as that row's own hotkey, so both paths share one
-    // implementation. detail_sel 0 (restart) needs no remap - Enter
-    // already means restart.
-    let code = if st.detail && k.code == KeyCode::Enter {
-        match st.detail_sel {
-            1 => KeyCode::Char('s'),
-            2 => KeyCode::Char('c'),
-            3 => KeyCode::Char('r'),
-            4 => KeyCode::Char('d'),
-            5 => KeyCode::Esc,
-            _ => KeyCode::Enter,
-        }
-    } else {
-        k.code
-    };
-    match code {
-        KeyCode::Up | KeyCode::Char('k') if st.detail => {
-            st.detail_sel = st.detail_sel.saturating_sub(1);
-        }
-        KeyCode::Down | KeyCode::Char('j') if st.detail => {
-            if st.detail_sel + 1 < DETAIL_MENU.len() {
-                st.detail_sel += 1;
-            }
-        }
-        // Step to the previous/next session in display order,
-        // skipping over section headers (they're not selectable).
-        KeyCode::Up | KeyCode::Char('k') if !st.detail => {
-            if sel_row > 0 {
-                if let Some(PickerRow::Item(i)) = prows[..sel_row]
-                    .iter()
-                    .rev()
-                    .find(|r| matches!(r, PickerRow::Item(_)))
-                {
-                    st.selected = *i;
-                }
-            }
-        }
-        KeyCode::Down | KeyCode::Char('j') if !st.detail => {
-            if let Some(PickerRow::Item(i)) = prows[sel_row + 1..]
-                .iter()
-                .find(|r| matches!(r, PickerRow::Item(_)))
-            {
-                st.selected = *i;
-            }
-        }
-        KeyCode::Enter if st.detail => {
-            let (path, sess) = st.sessions[st.selected].clone();
-            return PickerKey::Exit(Some(Box::new((path, sess, PickerAction::Restart))));
-        }
-        KeyCode::Enter | KeyCode::Char(' ') if !st.detail => {
-            st.detail = true;
-            st.detail_sel = 0;
-        }
-        KeyCode::Char('s') => {
-            let (path, sess) = st.sessions[st.selected].clone();
-            return PickerKey::Exit(Some(Box::new((path, sess, PickerAction::Summary))));
-        }
-        KeyCode::Char('r') => {
-            st.rename = Some(st.sessions[st.selected].1.name.clone().unwrap_or_default());
-        }
-        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-            return PickerKey::Exit(None)
-        }
-        KeyCode::Char('c') => {
-            let ok = copy_to_clipboard(&restart_command(&st.sessions[st.selected].1)).is_ok();
-            st.flash = Some(if ok {
-                (
-                    "command copied to clipboard (OSC 52)".to_string(),
-                    false,
-                    Instant::now(),
-                )
-            } else {
-                ("clipboard copy failed".to_string(), true, Instant::now())
-            });
-        }
-        KeyCode::Char('d') | KeyCode::Delete => {
-            st.confirm_delete = true;
-        }
-        KeyCode::Char('?') => {
-            st.help = true;
-        }
-        KeyCode::Char('q') | KeyCode::Esc if st.detail => {
-            st.detail = false;
-        }
-        KeyCode::Char('q') | KeyCode::Esc => return PickerKey::Exit(None),
-        _ => {}
-    }
-    PickerKey::Stay
-}
-
-/// Truncate `s` to at most `w` chars, appending an ellipsis when cut.
-fn trunc_label(s: &str, w: usize) -> String {
-    if s.chars().count() <= w {
-        s.to_string()
-    } else {
-        s.chars().take(w.saturating_sub(1)).collect::<String>() + "…"
-    }
-}
-
-/// One condensed stats line for a saved target: avg RTT, loss %, avg jitter, samples sent.
-fn condensed_stat_line(d: &TargetData) -> String {
-    let replies = d.total_sent.saturating_sub(d.drops as u64);
-    let avg = if replies > 0 {
-        d.latency_sum / replies as f64
-    } else {
-        0.0
-    };
-    let loss = if d.total_sent > 0 {
-        d.drops as f64 / d.total_sent as f64 * 100.0
-    } else {
-        0.0
-    };
-    let jitter = if d.jitter_count > 0 {
-        d.jitter_sum / d.jitter_count as f64
-    } else {
-        0.0
-    };
-    format!(
-        "{:<16} avg {:>7.1}ms  loss {:>5.1}%  jitter {:>6.2}ms  n {}",
-        trunc_label(&d.label, 16),
-        avg,
-        loss,
-        jitter,
-        d.total_sent
-    )
-}
-
-/// Builds the full-key-reference body for the '?' help overlay.
-fn build_help_lines(theme: &crate::ui::Theme) -> Vec<ratatui::text::Line<'static>> {
-    use ratatui::style::{Modifier, Style};
-    use ratatui::text::{Line, Span};
-
-    let key = Style::default()
-        .fg(theme.dlg_help_key)
-        .add_modifier(Modifier::BOLD);
-    let label = Style::default().fg(theme.c(theme.dlg_help_label));
-
-    let entries: &[(&str, &str)] = &[
-        ("↑/↓, j/k", "move selection"),
-        ("Enter/Space", "open session details"),
-        ("s", "print summary & exit"),
-        ("c", "copy restart command to clipboard"),
-        ("r", "rename session"),
-        ("d, Delete", "delete session (confirmation required)"),
-        ("Shift+T", "cycle theme"),
-        ("q, Esc", "quit / close dialog"),
-        ("Ctrl+C", "quit immediately"),
-    ];
-    let mut body: Vec<Line<'static>> = vec![Line::raw("")];
-    for (k, desc) in entries {
-        body.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled(format!("{:<13}", k), key),
-            Span::styled(*desc, label),
-        ]));
-    }
-    body.push(Line::raw(""));
-    body
-}
-
-/// The details dialog's action menu: (hotkey label, description). Order
-/// fixes the on-screen row order and the arrow-key selection index used in
-/// `run_picker`.
-const DETAIL_MENU: &[(&str, &str)] = &[
-    ("Enter", "restart"),
-    ("s", "summary & exit"),
-    ("c", "copy cmd"),
-    ("r", "rename"),
-    ("d", "delete"),
-    ("Esc", "back"),
-];
-
-/// Builds the details dialog body: CLI summary, condensed per-target stats,
-/// and the selectable action menu (styled after the main app's help dialog).
-/// `sel` is the currently highlighted menu row.
-fn build_detail_lines(
-    sess: &SessionFile,
-    dialog_w: usize,
-    flash: Option<&(String, bool, std::time::Instant)>,
-    sel: usize,
-    theme: &crate::ui::Theme,
-) -> Vec<ratatui::text::Line<'static>> {
-    use ratatui::style::{Color, Modifier, Style};
-    use ratatui::text::{Line, Span};
-
-    const MAX_STAT_ROWS: usize = 8;
-
-    let key = Style::default()
-        .fg(theme.dlg_help_key)
-        .add_modifier(Modifier::BOLD);
-    let label = Style::default().fg(theme.c(theme.dlg_help_label));
-    let hint = Style::default()
-        .fg(theme.c(theme.dlg_help_label))
-        .add_modifier(Modifier::DIM);
-
-    // Section divider - same "── label ──" convention the sort/theme pickers
-    // use elsewhere in the app (see ui/dialogs.rs SORT_GROUPS), so the dense
-    // cli/stats/menu blocks read as distinct sections instead of one wall of
-    // text.
-    let sep = |label: &str| format!(" \u{2500}\u{2500} {} ", label);
-
-    let mut body: Vec<Line<'static>> = vec![Line::raw("")];
-
-    // CLI summary
-    body.push(Line::from(Span::styled(sep("cli"), hint)));
-    let cmd = restart_command(sess);
-    let wrap_w = dialog_w.saturating_sub(4).max(10);
-    let cmd_lines = crate::ui::labels::wrap_text(&cmd, wrap_w);
-    for line in &cmd_lines {
-        body.push(Line::from(Span::styled(format!("  {}", line), key)));
-    }
-    body.push(Line::raw(""));
-
-    // Stats summary
-    body.push(Line::from(Span::styled(sep("stats"), hint)));
-    if sess.target_data.is_empty() {
-        body.push(Line::from(Span::styled("  no recorded probe data", hint)));
-    } else {
-        for d in sess.target_data.iter().take(MAX_STAT_ROWS) {
-            body.push(Line::from(Span::styled(
-                format!("  {}", condensed_stat_line(d)),
-                label,
-            )));
-        }
-        if sess.target_data.len() > MAX_STAT_ROWS {
-            body.push(Line::from(Span::styled(
-                format!(
-                    "  ... +{} more (full table: 's')",
-                    sess.target_data.len() - MAX_STAT_ROWS
-                ),
-                hint,
-            )));
-        }
-    }
-    body.push(Line::raw(""));
-
-    // Menu - full-row selection bar padded to the dialog's content width, the
-    // same convention the theme/sort pickers use elsewhere in the app (see
-    // ui/dialogs.rs), extended so the bar covers the whole row like the main
-    // session list above rather than stopping at the text.
-    body.push(Line::from(Span::styled(sep("actions"), hint)));
-    let sel_fg = Style::default()
-        .fg(Color::Black)
-        .add_modifier(Modifier::BOLD);
-    let sel_bg = Style::default().bg(theme.dlg_help_title);
-    let content_w = dialog_w.saturating_sub(2); // account for the dialog's own border
-    for (i, (k, desc)) in DETAIL_MENU.iter().enumerate() {
-        if i == sel {
-            let text = format!("▸ {:<6}{}", k, desc);
-            let pad = content_w.saturating_sub(text.chars().count());
-            body.push(
-                Line::from(vec![Span::styled(text, sel_fg), Span::raw(" ".repeat(pad))])
-                    .style(sel_bg),
-            );
-        } else {
-            body.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(format!("{:<6}", k), key),
-                Span::styled(*desc, label),
-            ]));
-        }
-    }
-
-    if let Some((msg, is_err, _)) = flash {
-        body.push(Line::raw(""));
-        body.push(Line::from(Span::styled(
-            format!(" {}", msg),
-            Style::default().fg(if *is_err { Color::Red } else { Color::Green }),
-        )));
-    }
-
-    body
-}
-
-// ── column-name mapping ──────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1988,6 +941,15 @@ mod tests {
             "the surviving file should be the most recent save"
         );
 
+        // A preset run with the same config leaves it alone, and is hidden
+        // unless it was given a name.
+        SessionCtx::preset(true, None).save(&args, &rt, &[], &[]);
+        SessionCtx::preset(true, None).save(&args, &rt, &[], &[]);
+        SessionCtx::preset(true, Some("mine".into())).save(&args, &rt, &[], &[]);
+        let hidden = |h: bool| list_sessions().iter().filter(|e| e.1.hidden == h).count();
+        assert_eq!((hidden(true), hidden(false)), (1, 2));
+        assert!(ctx2.path.exists());
+
         unsafe {
             std::env::remove_var("VLAT_SESSION_DIR");
         }
@@ -2003,6 +965,7 @@ mod tests {
         let sess = SessionFile {
             version: SESSION_VERSION,
             name: None,
+            hidden: false,
             started_at: epoch_ms_to_iso(1_000),
             saved_at: epoch_ms_to_iso(2_000),
             targets: vec!["old-host.example".to_string()],
@@ -2072,6 +1035,7 @@ mod tests {
         let file = SessionFile {
             version: SESSION_VERSION,
             name: Some("test".to_string()),
+            hidden: false,
             started_at: epoch_ms_to_iso(1_000),
             saved_at: epoch_ms_to_iso(2_000),
             targets: vec!["example.net:tcp:443".to_string()],
@@ -2123,6 +1087,7 @@ mod tests {
         let file = SessionFile {
             version: SESSION_VERSION,
             name: None,
+            hidden: false,
             started_at: epoch_ms_to_iso(0),
             saved_at: epoch_ms_to_iso(0),
             targets: vec![
@@ -2150,6 +1115,7 @@ mod tests {
         let ctx = |enabled: bool, name: Option<&str>| SessionCtx {
             enabled,
             name: name.map(String::from),
+            hidden: false,
             path: path(),
             started_at_ms: 0,
         };

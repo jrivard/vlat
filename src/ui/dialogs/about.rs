@@ -21,7 +21,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
     Frame,
 };
 
@@ -214,12 +214,7 @@ pub fn draw_about_dialog(
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
+            .block(dialog_block(theme).title(title))
             .alignment(Alignment::Left),
         dialog_area,
     );
@@ -317,7 +312,7 @@ mod about_tests {
             // The height used to grow the inline viewport matches what's drawn.
             let drawn = rows
                 .iter()
-                .filter(|r| r.contains('│') || r.contains('┌') || r.contains('└'))
+                .filter(|r| r.contains('│') || r.contains('╭') || r.contains('╰'))
                 .count() as u16;
             assert_eq!(
                 about_dialog_height("vlat 1.1.1.1", &files, w, false, &Theme::default()),

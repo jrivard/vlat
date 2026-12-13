@@ -105,14 +105,18 @@ SESSIONS:
   kept; named sessions are kept until deleted.
 
   Run vlat with no targets to pick a saved session from a menu
-  (Enter restart, s summary & exit, r rename, c copy command, d delete,
-  q quit). The menu shows the selected session's full CLI command;
-  c copies it to the clipboard (OSC 52). Or restart by name:
+  (Enter restart, Right details, s summary & exit, r rename, c copy
+  command, d delete, x clear all unnamed ones, q quit). It also has
+  presets of well-known hosts to try: public DNS, web sites, a city on
+  each of six continents (ICMP), the same sites over IPv4 and IPv6
+  (ICMP), and a mix of DNS, web, mail and time servers. They start in
+  the ekg view, and aren't added to the saved sessions unless named with
+  --session-name. Or restart by name:
 
     vlat --session-name home 192.168.1.1 example.net   # run + name the session
     vlat --restart home                                # restart it later
     vlat --restart home --theme nord                   # restart, override a setting
-    vlat --restart home 10.0.0.1                       # restart + add a target
+    vlat --restart home 10.0.0.1                       # restart with other targets
     vlat --no-session example.net                      # don't save this run
     vlat --summary                                     # last session's summary
     vlat --summary home                                # a named session's summary
@@ -742,7 +746,7 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_DES
 )]
 pub struct Args {
     // ── Positional ────────────────────────────────────────────────────────────
-    /// One or more hostnames or IPs to monitor (omit to pick a saved session)
+    /// One or more hostnames or IPs to monitor (omit to pick a saved session or a preset)
     pub targets: Vec<String>,
 
     // ── Core behavior ─────────────────────────────────────────────────────────
@@ -1066,7 +1070,7 @@ pub struct Args {
     #[arg(long = "session-name", value_name = "NAME")]
     pub session_name: Option<String>,
 
-    /// Restart a saved session by name (see SESSIONS; run vlat with no targets for a picker)
+    /// Restart a saved session by name (see SESSIONS; run vlat with no targets for a menu)
     #[arg(long = "restart", value_name = "NAME")]
     pub restart: Option<String>,
 

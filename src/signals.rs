@@ -18,7 +18,7 @@
 //! While the TUI's main loop is running it `claim`s signals: the first one is
 //! forwarded over a channel so the loop can quit through its normal exit path
 //! (session save, terminal restore, summary). Outside the loop - startup, the
-//! session picker, final cleanup - or on a second signal, the process restores
+//! welcome dialog, final cleanup - or on a second signal, the process restores
 //! the terminal as best it can and exits immediately with 128 + signal number.
 //!
 //! Interactive Ctrl-C never reaches here: the TUI runs in raw mode, where it

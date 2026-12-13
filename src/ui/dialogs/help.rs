@@ -162,24 +162,24 @@ fn key_label(item: HelpItem) -> String {
 }
 
 /// Styles and glyphs of the menu.
-struct MenuStyles {
-    label: Style,
-    value: Style,
-    on: Style,
-    dim: Style,
-    rule: Style,
-    sel: Style,
-    sel_dim: Style,
-    sel_bg: Style,
+pub(crate) struct MenuStyles {
+    pub(crate) label: Style,
+    pub(crate) value: Style,
+    pub(crate) on: Style,
+    pub(crate) dim: Style,
+    pub(crate) rule: Style,
+    pub(crate) sel: Style,
+    pub(crate) sel_dim: Style,
+    pub(crate) sel_bg: Style,
     /// After the label of a row that opens a dialog.
-    ellipsis: &'static str,
+    pub(crate) ellipsis: &'static str,
     /// Around a value Left/Right change, on the selected row.
-    arrows: (&'static str, &'static str),
-    rule_char: &'static str,
+    pub(crate) arrows: (&'static str, &'static str),
+    pub(crate) rule_char: &'static str,
 }
 
 impl MenuStyles {
-    fn new(ascii: bool, theme: &Theme) -> Self {
+    pub(crate) fn new(ascii: bool, theme: &Theme) -> Self {
         let label_fg = theme.c(theme.dlg_help_label);
         let sel = Style::default()
             .fg(Color::Black)
@@ -451,7 +451,7 @@ mod menu_tests {
     #[test]
     fn titled_with_the_plain_version() {
         let lines = draw(100, HelpItem::ViewMenu, Some("avg"));
-        let title = format!("\u{250c} vlat v{} \u{2500}", env!("CARGO_PKG_VERSION"));
+        let title = format!("\u{256d} vlat v{} \u{2500}", env!("CARGO_PKG_VERSION"));
         assert!(lines.iter().any(|l| l.contains(&title)), "{lines:#?}");
     }
 

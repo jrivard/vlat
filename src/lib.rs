@@ -42,3 +42,5 @@ pub mod resolver;
 pub mod session;
 #[cfg(feature = "native")]
 pub mod signals;
+#[cfg(feature = "native")]
+pub mod welcome;

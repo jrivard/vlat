@@ -13,7 +13,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use vlat::{app, cli, constants, logfile, session, signals};
+use vlat::{app, cli, constants, logfile, session, signals, welcome};
 
 use anyhow::{bail, Context};
 use cli::Args;
@@ -857,12 +857,25 @@ async fn main() -> ExitCode {
 /// Reads the command line, settles the session to restart (if any) and opens
 /// the debug log: everything before the run itself.
 fn prepare_run() -> Step<(Args, session::SessionCtx)> {
-    let ControlFlow::Continue((mut args, matches, cfg_path, color)) = parse_cli_args()? else {
+    let ControlFlow::Continue((mut args, matches, cfg_path, color)) = parse_cli_args(&[])? else {
         return Ok(ControlFlow::Break(ExitCode::SUCCESS));
     };
     check_flag_combinations(&mut args, &matches)?;
-    let (restart_choice, summary_only) = match choose_session(&args, color)? {
-        ControlFlow::Continue(choice) => choice,
+    let mut is_preset = false;
+    let (restart_choice, summary_only) = match choose_run(&args, color)? {
+        ControlFlow::Continue(RunChoice::AsGiven) => (None, false),
+        ControlFlow::Continue(RunChoice::Restart(path, sess)) => (Some((path, sess)), false),
+        ControlFlow::Continue(RunChoice::Summary(path, sess)) => (Some((path, sess)), true),
+        ControlFlow::Continue(RunChoice::Preset(preset)) => {
+            // As if its arguments had been typed, ahead of the user's own.
+            let ControlFlow::Continue((a, m, ..)) = parse_cli_args(&preset.argv())? else {
+                return Ok(ControlFlow::Break(ExitCode::SUCCESS));
+            };
+            args = a;
+            check_flag_combinations(&mut args, &m)?;
+            is_preset = true;
+            (None, false)
+        }
         ControlFlow::Break(code) => return Ok(ControlFlow::Break(code)),
     };
 
@@ -908,6 +921,9 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
                 sess.name.clone(),
             )
         }
+        None if is_preset => {
+            session::SessionCtx::preset(!args.no_session, args.session_name.clone())
+        }
         None => session::SessionCtx::new(!args.no_session, args.session_name.clone()),
     };
     if let Some(ref path) = args.debug_log {
@@ -925,14 +941,15 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     Ok(ControlFlow::Continue((args, session_ctx)))
 }
 
-/// Parses the command line, with the defaults file's arguments ahead of it
-/// (so CLI flags win), after handling `--completions`. Returns the arguments,
+/// Parses the command line, with the defaults file's arguments and then
+/// `preset`'s ahead of it (so CLI flags win), after handling `--completions`. Returns the arguments,
 /// clap's matches, the defaults file's path and whether stdout takes colour;
 /// or stops once `--completions` has printed its script.
-fn parse_cli_args() -> Step<(Args, clap::ArgMatches, Option<String>, bool)> {
+fn parse_cli_args(preset: &[String]) -> Step<(Args, clap::ArgMatches, Option<String>, bool)> {
     // Build effective argv: program name + defaults file args + CLI args.
     // This lets CLI flags override anything in the defaults file.
     let mut raw_args: Vec<String> = std::env::args().collect();
+    raw_args.splice(1..1, preset.iter().cloned());
     let cfg_path = default_config_path().map(|p| p.display().to_string());
     if let Some(ref cfg) = cfg_path {
         raw_args.insert(1, format!("@{cfg}"));
@@ -976,8 +993,8 @@ fn parse_cli_args() -> Step<(Args, clap::ArgMatches, Option<String>, bool)> {
 fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) -> anyhow::Result<()> {
     // ── demo mode ─────────────────────────────────────────────────────────────
     // --demo runs synthetic targets instead of real ones (see vlat::demo), so
-    // it has no real target list to restart later - keep it out of the session
-    // picker / restart machinery entirely rather than saving an unrestartable session.
+    // it has no real target list to restart later - keep it out of the welcome
+    // dialog / restart machinery entirely rather than saving an unrestartable session.
     // Exception: if the user explicitly names the session with --session-name,
     // they've asked for it to be kept, so let it save under that name.
     if args.demo {
@@ -1016,23 +1033,27 @@ fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) -> anyho
     Ok(())
 }
 
-/// The saved session to restart (or summarize), from `--summary`, `--restart`
-/// or - with no targets at all - the session picker; and whether only its
-/// summary is wanted.  Stops when there's nothing to run.
-fn choose_session(
-    args: &Args,
-    color: bool,
-) -> Step<(Option<(std::path::PathBuf, session::SessionFile)>, bool)> {
-    // ── session restart / picker ─────────────────────────────────────────────
+/// What to run.
+enum RunChoice {
+    /// The arguments as they are.
+    AsGiven,
+    Restart(std::path::PathBuf, session::SessionFile),
+    /// Only print the session's summary.
+    Summary(std::path::PathBuf, session::SessionFile),
+    Preset(&'static welcome::Preset),
+}
+
+/// What to run, from `--summary`, `--restart` or - with no targets at all -
+/// the welcome dialog.  Stops when there's nothing to run.
+fn choose_run(args: &Args, color: bool) -> Step<RunChoice> {
     // --restart <name> loads a saved session by name.  --summary [name] prints
     // a saved session's exit summary (the most recent one without a name), the
-    // same as the picker's "summary & exit".  No targets at all (CLI or
-    // defaults file) opens the session picker; if no sessions exist yet, fall
-    // back to the "no targets" help.
-    let mut restart_choice: Option<(std::path::PathBuf, session::SessionFile)> = None;
-    let mut summary_only = false;
-    if args.demo {
-        // Handled above; skip restart lookup and the "no targets" session picker.
+    // same as the welcome dialog's "summary".  No targets at all (CLI or
+    // defaults file) opens the welcome dialog, or prints the "no targets" help
+    // when there's no terminal to show it on.
+    let choice = if args.demo {
+        // Its own targets: nothing to restart or pick.
+        RunChoice::AsGiven
     } else if let Some(ref name) = args.summary {
         if args.restart.is_some() {
             bail!("--summary cannot be combined with --restart");
@@ -1049,10 +1070,7 @@ fn choose_session(
             session::find_by_name(name)
         };
         match found {
-            Some(found) => {
-                restart_choice = Some(found);
-                summary_only = true;
-            }
+            Some((path, sess)) => RunChoice::Summary(path, sess),
             None if name.is_empty() => {
                 bail!("no saved sessions yet - sessions are saved while vlat runs and at exit");
             }
@@ -1060,33 +1078,38 @@ fn choose_session(
         }
     } else if let Some(ref name) = args.restart {
         match session::find_by_name(name) {
-            Some(found) => restart_choice = Some(found),
+            Some((path, sess)) => RunChoice::Restart(path, sess),
             None => return Err(no_saved_session(name)),
         }
     } else if args.targets.is_empty() {
-        if session::list_sessions().is_empty() {
+        use std::io::IsTerminal;
+        if !std::io::stdout().is_terminal() {
             print_no_targets_help(color);
             return Ok(ControlFlow::Break(ExitCode::FAILURE));
         }
-        // Best-effort initial theme for the picker itself: honors --theme and
+        // Best-effort initial theme for the dialog itself: honors --theme and
         // --no-color the same way the real run eventually will (that full
-        // resolution happens later, after restart - see below). Random isn't
-        // re-rolled here since the real run rolls its own pick independently.
-        let picker_theme_name = if args.no_color {
+        // resolution happens later, in `finish_args`). Random isn't re-rolled
+        // here since the real run rolls its own pick independently.
+        let theme_name = if args.no_color {
             cli::ThemeName::Nocolor
         } else if args.theme_name == cli::ThemeName::Random {
             cli::ThemeName::Default
         } else {
             args.theme_name.clone()
         };
-        let picked = session::run_picker(picker_theme_name).context("session picker failed")?;
-        let Some((path, sess, action)) = picked else {
-            return Ok(ControlFlow::Break(ExitCode::SUCCESS));
-        };
-        summary_only = matches!(action, session::PickerAction::Summary);
-        restart_choice = Some((path, sess));
-    }
-    Ok(ControlFlow::Continue((restart_choice, summary_only)))
+        let ascii = args.ascii || !detect_unicode_terminal();
+        let picked = welcome::run_welcome(theme_name, ascii).context("welcome dialog failed")?;
+        match picked {
+            None => return Ok(ControlFlow::Break(ExitCode::SUCCESS)),
+            Some(welcome::WelcomeChoice::Restart(path, sess)) => RunChoice::Restart(path, sess),
+            Some(welcome::WelcomeChoice::Summary(path, sess)) => RunChoice::Summary(path, sess),
+            Some(welcome::WelcomeChoice::Preset(preset)) => RunChoice::Preset(preset),
+        }
+    } else {
+        RunChoice::AsGiven
+    };
+    Ok(ControlFlow::Continue(choice))
 }
 
 /// There's no saved session called `name`; the error lists the named ones.
@@ -1249,10 +1272,10 @@ fn print_no_targets_help(color: bool) {
     eprintln!("  {} 192.168.1.1 example.com", cyan("vlat"));
     eprintln!("  {} example.com:tcp:443", cyan("vlat"));
     eprintln!(
-        "\nOnce sessions have been saved, running '{}' with no targets shows",
+        "\nIn a terminal, running '{}' with no targets shows a menu of saved",
         cyan("vlat")
     );
-    eprintln!("a menu of recent sessions to restart.");
+    eprintln!("sessions to restart and well-known hosts to try.");
     eprintln!(
         "\nRun '{}' for the full target format and options.",
         bold("vlat --help")

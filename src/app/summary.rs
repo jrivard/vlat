@@ -209,7 +209,7 @@ fn fmt_thousands(n: u64) -> String {
     out.chars().rev().collect()
 }
 
-/// Print the end-of-session summary for a saved session file - the picker's
+/// Print the end-of-session summary for a saved session file - the welcome dialog's
 /// "summary & exit" action.  Rebuilds minimal TargetStates from the saved
 /// aggregates so the output matches what quitting the live run printed.
 pub fn print_saved_summary(sess: &crate::session::SessionFile, args: &Args) {
@@ -267,7 +267,7 @@ pub fn print_saved_summary(sess: &crate::session::SessionFile, args: &Args) {
         dim(&format!("  session {} - saved {}", name, sess.saved_at))
     );
     let elapsed_secs = sess.saved_at_ms().saturating_sub(sess.started_at_ms()) / 1000;
-    // A saved session's summary (`vlat --summary`, the picker's "summary &
+    // A saved session's summary (`vlat --summary`, the welcome dialog's "summary &
     // exit") is where the live exit summary sends people for what it had to
     // leave out, so it never leaves anything out: every column, full width.
     let widest = print_summary(

@@ -1117,6 +1117,21 @@ pub fn strip_colors(buf: &mut ratatui::buffer::Buffer) {
     }
 }
 
+/// Square off rounded box corners, for `--ascii`: fonts that lack them often
+/// have the plain ones.
+pub fn square_corners(f: &mut ratatui::Frame) {
+    for cell in f.buffer_mut().content.iter_mut() {
+        let square = match cell.symbol() {
+            "\u{256d}" => "\u{250c}",
+            "\u{256e}" => "\u{2510}",
+            "\u{2570}" => "\u{2514}",
+            "\u{256f}" => "\u{2518}",
+            _ => continue,
+        };
+        cell.set_symbol(square);
+    }
+}
+
 /// Finish a frame drawn with `theme`: strip its colors if it has none.
 pub fn finish_frame(f: &mut ratatui::Frame, theme: &Theme) {
     if theme.plain {

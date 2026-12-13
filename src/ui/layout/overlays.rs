@@ -429,7 +429,11 @@ pub fn draw_too_small(
     let msg_area = Rect::new(x, y, box_w.min(area.width), box_h.min(area.height));
 
     let para = Paragraph::new(lines)
-        .block(Block::bordered().border_style(Style::default().fg(Color::DarkGray)))
+        .block(
+            Block::bordered()
+                .border_type(ratatui::widgets::BorderType::Rounded)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        )
         .style(Style::default().bg(Color::Black));
     f.render_widget(para, msg_area);
 }

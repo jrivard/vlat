@@ -79,7 +79,8 @@ target/release/vlat example.org --mode udp
 vlat [OPTIONS] [TARGETS]...
 ```
 
-Omit targets to pick a saved session from a menu instead (see [Sessions](#sessions)).
+Omit targets to pick a saved session, or a preset of well-known hosts, from a menu
+instead (see [Sessions](#sessions)).
 
 ### Basic examples
 
@@ -199,8 +200,14 @@ vlat saves its session (settings + summary stats) to `$XDG_STATE_HOME/vlat/sessi
 (usually `~/.local/state/vlat/sessions`) every 60 seconds and at exit. The 10 most
 recent unnamed sessions are kept; named sessions are kept until deleted.
 
-Run `vlat` with no targets to pick a saved session from a menu, restart one by name,
-or print one's [exit summary](#exit-summary) without running anything:
+Run `vlat` with no targets for a menu of saved sessions: Enter restarts one, and `?`
+lists the other keys. **Clear history** (`x`) deletes all the unnamed ones, after
+asking. It also has presets to try, which start in the ekg view: public DNS (IPv4, IPv6
+and DNS over TLS), web sites, a city on each of six continents, the same sites over IPv4
+and IPv6, and a mix of DNS, web, mail and time servers. The continents and IPv4/IPv6
+ones use ICMP, which needs root or `cap_net_raw`. A preset you run isn't added to the
+saved sessions unless you name it with `--session-name`. You can also restart a session
+by name, or print one's [exit summary](#exit-summary) without running anything:
 
 ```sh
 vlat --session-name home 192.168.1.1 example.net   # run + name the session

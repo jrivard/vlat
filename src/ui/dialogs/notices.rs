@@ -22,7 +22,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Clear, Paragraph},
     Frame,
 };
 
@@ -133,8 +133,7 @@ pub fn draw_freeze_notice_dialog(
     f.render_widget(
         Paragraph::new(body)
             .block(
-                Block::default()
-                    .borders(Borders::ALL)
+                dialog_block(theme)
                     .border_style(Style::default().fg(theme.dlg_warning))
                     .title(title),
             )
@@ -197,12 +196,7 @@ pub fn draw_sort_notice_dialog(
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
+            .block(dialog_block(theme).title(title))
             .alignment(Alignment::Left),
         dialog_area,
     );
@@ -369,12 +363,7 @@ fn draw_value_notice(
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
+            .block(dialog_block(theme).title(title))
             .alignment(Alignment::Left),
         dialog_area,
     );
@@ -423,12 +412,7 @@ pub fn draw_view_notice_dialog(
     f.render_widget(Clear, dialog_area);
     f.render_widget(
         Paragraph::new(body)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(theme.dlg_help_title))
-                    .title(title),
-            )
+            .block(dialog_block(theme).title(title))
             .alignment(Alignment::Left),
         dialog_area,
     );
@@ -490,8 +474,7 @@ pub fn draw_warning_dialog(
     f.render_widget(
         Paragraph::new(body)
             .block(
-                Block::default()
-                    .borders(Borders::ALL)
+                dialog_block(theme)
                     .border_style(Style::default().fg(theme.dlg_warning))
                     .title(title),
             )
