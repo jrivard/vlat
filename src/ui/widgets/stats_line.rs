@@ -20,7 +20,7 @@ use crate::cli::{BaseStat, ExtraStat};
 use crate::state::TargetState;
 use crate::time::Instant;
 use crate::ui::{
-    fmt_count, fmt_cv, fmt_jitpct, fmt_loss_col, fmt_rtt, fmt_rtt_nodec, fmt_since,
+    fmt_count, fmt_cv, fmt_jitpct, fmt_loss_col, fmt_rtt_dec, fmt_rtt_nodec, fmt_since,
     probe_status_spans, ColWidths, Quality, QualityCell, RttColWidth, StatusSummary, Theme,
 };
 use ratatui::{
@@ -362,7 +362,7 @@ fn push_rtt_val(
     int_style: Style,
     frac_style: Style,
 ) {
-    let sv = fmt_rtt(val);
+    let sv = fmt_rtt_dec(val, col.decimals);
     if col.frac_w > 0 {
         if let Some(dot) = sv.find('.') {
             spans.push(Span::styled(

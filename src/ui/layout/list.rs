@@ -458,8 +458,8 @@ mod row_fit_tests {
 
     #[test]
     fn a_narrower_later_extra_fills_space_the_earlier_one_cannot() {
-        // At 79 cols quality (earlier, wider) doesn't fit but p95 does.
-        let lines = render_list(79, &[]);
+        // At 76 cols quality (earlier, wider) doesn't fit but p95 does.
+        let lines = render_list(76, &[]);
         assert!(
             !lines[0].contains("quality") && lines[0].contains("p95"),
             "{}",
@@ -488,9 +488,9 @@ mod row_fit_tests {
 
     #[test]
     fn trailing_extras_yield_to_the_sparkline() {
-        // At 100 cols the default set leaves room for a sparkline; adding `lost`
+        // At 96 cols the default set leaves room for a sparkline; adding `lost`
         // used to crowd it out entirely - now `lost` is dropped instead.
-        let lines = render_list(100, &["--columns", "default,lost"]);
+        let lines = render_list(96, &["--columns", "default,lost"]);
         assert!(
             lines[0].contains("recent"),
             "sparkline missing: {}",

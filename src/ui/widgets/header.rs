@@ -19,7 +19,7 @@ use super::*;
 use crate::cli::Args;
 use crate::state::{MtrTrend, TargetState};
 use crate::time::Instant;
-use crate::ui::{fmt_rtt, ColWidths, Theme};
+use crate::ui::{fmt_rtt_dec, ColWidths, Theme};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -409,8 +409,8 @@ fn current_rtt_value_spans(s: &TargetState, cw: &ColWidths, theme: &Theme) -> Ve
     }
     let lat_style = current_rtt_style(s, theme);
     let frac_style = lat_style.add_modifier(Modifier::DIM);
-    let sv = fmt_rtt(s.last_rtt);
     let col = &cw.rtt;
+    let sv = fmt_rtt_dec(s.last_rtt, col.decimals);
     if col.frac_w > 0 {
         if let Some(dot) = sv.find('.') {
             vec![

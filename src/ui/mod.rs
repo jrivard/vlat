@@ -89,6 +89,7 @@ use ratatui::{
     widgets::Paragraph,
     Frame,
 };
+use std::time::Duration;
 
 /// Per-frame context shared by every full-frame view: CLI args, per-target
 /// labels, column geometry, and UI chrome state.  Built once per frame in the
@@ -528,31 +529,95 @@ fn render_two_row_keys(
     widgets::render_col_key_rule(frame, hdr, hdr_area, rule_area, args.ascii, &args.theme);
 }
 
+/// Decimals shown in the RTT-scale stat columns, chosen once for the whole table
+/// so that a column never mixes precisions and one probe can't change them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StatPrecision {
+    /// rtt, avg, mtr, srtt and the percentiles.
+    pub rtt: usize,
+}
+
+impl StatPrecision {
+    /// Whole numbers, unless most targets are fast: 1 decimal when the typical
+    /// target is under 10 ms, 2 when it's under 1 ms. `prev` is the precision
+    /// on screen: decimals are only given up 50% above those limits, so a target
+    /// sitting at one doesn't switch them on and off.
+    ///
+    /// Judged by each target's median RTT, which a lone spike doesn't move.
+    pub fn choose(states: &[TargetState], stats_window: bool, prev: Option<Self>) -> Self {
+        let mut typical: Vec<f64> = states
+            .iter()
+            .filter(|s| !s.waiting)
+            .map(|s| {
+                if stats_window {
+                    s.win_median()
+                } else {
+                    s.life_median()
+                }
+            })
+            .filter(|&ms| ms > 0.0)
+            .collect();
+        if typical.is_empty() {
+            return prev.unwrap_or_default();
+        }
+        typical.sort_by(f64::total_cmp);
+        // The upper median, so that a tie between fast and slow isn't "most".
+        let ms = typical[typical.len() / 2];
+        let shown = prev.map_or(0, |p| p.rtt);
+        let limit = |decimals: usize, ms: f64| if shown >= decimals { ms * 1.5 } else { ms };
+        let rtt = if ms < limit(2, 1.0) {
+            2
+        } else if ms < limit(1, 10.0) {
+            1
+        } else {
+            0
+        };
+        StatPrecision { rtt }
+    }
+
+    /// Decimals for jitter and std, which are small enough to always need one.
+    pub fn spread(self) -> usize {
+        self.rtt.max(1)
+    }
+
+    /// Decimals for an extra RTT-scale column.
+    fn decimals(self, stat: &ExtraStat) -> usize {
+        match stat {
+            ExtraStat::Std => self.spread(),
+            _ => self.rtt,
+        }
+    }
+}
+
 /// Per-column width info for an RTT-scale stat, supporting optional decimal alignment.
 /// When `frac_w > 0` the column is rendered with the decimal point pinned at a fixed
 /// column (integer part right-aligned in `int_w`, fractional part left-aligned in
 /// `frac_w`).  When `frac_w == 0` the value is right-aligned compactly in `compact`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RttColWidth {
-    pub compact: usize, // max fmt_rtt().len() across all targets
-    pub int_w: usize,   // max integer-part character count
-    pub frac_w: usize,  // max fractional-part width (includes '.'); 0 = compact mode
+    pub decimals: usize, // precision of every value in the column
+    pub compact: usize,  // max fmt_rtt_dec().len() across all targets
+    pub int_w: usize,    // max integer-part character count
+    pub frac_w: usize,   // max fractional-part width (includes '.'); 0 = compact mode
 }
 
 impl RttColWidth {
-    /// An empty column `compact` wide, one integer digit, no fraction.
-    fn at_least(compact: usize) -> Self {
+    /// An empty column `compact` wide, one integer digit, no fraction, for
+    /// values shown with `decimals`.
+    fn at_least(compact: usize, decimals: usize) -> Self {
         RttColWidth {
+            decimals,
             compact,
             int_w: 1,
             frac_w: 0,
         }
     }
 
-    /// Widens the column to fit the formatted value `sv`.
-    fn fit(&mut self, sv: &str) {
+    /// Widens the column to fit the value `ms`.
+    fn fit(&mut self, ms: f64) {
+        let sv = fmt_rtt_dec(ms, self.decimals);
         self.compact = self.compact.max(sv.len());
-        let (i, f) = rtt_split(sv);
+        let (i, f) = rtt_split(&sv);
         self.int_w = self.int_w.max(i);
         self.frac_w = self.frac_w.max(f);
     }
@@ -569,6 +634,7 @@ impl RttColWidth {
 
 #[derive(Clone, PartialEq)]
 pub struct ColWidths {
+    pub precision: StatPrecision,
     pub name_w: usize, // max custom label width; 0 = no targets have custom labels (column hidden)
     pub label: usize,  // address/host column width
     pub rtt: RttColWidth,
@@ -1180,7 +1246,32 @@ pub fn compute_no_data(
     mask
 }
 
+/// `compute_col_widths_at` the precision `states` call for, whatever is on
+/// screen now.
 pub fn compute_col_widths(
+    states: &[TargetState],
+    stats_window: bool,
+    extras: &[ExtraStat],
+    hidden_base: &[BaseStat],
+    prefer_v6: bool,
+    vis: &crate::cli::ColumnVis,
+    interval_ms: u64,
+) -> ColWidths {
+    compute_col_widths_at(
+        StatPrecision::choose(states, stats_window, None),
+        states,
+        stats_window,
+        extras,
+        hidden_base,
+        prefer_v6,
+        vis,
+        interval_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_col_widths_at(
+    precision: StatPrecision,
     states: &[TargetState],
     stats_window: bool,
     extras: &[ExtraStat],
@@ -1195,14 +1286,14 @@ pub fn compute_col_widths(
     // Waiting targets have no stats yet, so they don't widen the stat columns.
     let live: Vec<&TargetState> = states.iter().filter(|s| !s.waiting).collect();
 
-    let (rtt, jitter, drp, dup, range_compact) = base_col_widths(&live, w);
+    let (rtt, jitter, drp, dup, range_compact) = base_col_widths(&live, w, precision);
 
     // An RTT-scale extra column: the widest of its values, when it's enabled.
     let rtt_extra = |stat: ExtraStat, value: &dyn Fn(&TargetState) -> Option<f64>| {
         want(&stat).then(|| {
-            let mut col = RttColWidth::at_least(3);
+            let mut col = RttColWidth::at_least(3, precision.decimals(&stat));
             for v in live.iter().filter_map(|s| value(s)) {
-                col.fit(&fmt_rtt(v));
+                col.fit(v);
             }
             col
         })
@@ -1223,6 +1314,7 @@ pub fn compute_col_widths(
     };
     let now = Instant::now();
     ColWidths {
+        precision,
         name_w,
         label,
         rtt,
@@ -1292,22 +1384,25 @@ pub fn compute_col_widths(
 fn base_col_widths(
     live: &[&TargetState],
     w: bool,
+    precision: StatPrecision,
 ) -> (RttColWidth, RttColWidth, usize, usize, usize) {
-    // rtt minimum of 4 ensures the "DROP" placeholder (4 chars) always fits.
-    let mut rtt = RttColWidth::at_least(4);
-    let mut jitter = RttColWidth::at_least(3);
+    let mut rtt = RttColWidth::at_least(3, precision.rtt); // fits the drop dashes
+                                                           // "99.9", so it holds still around 10, and the "jitter" key's overhang fits
+                                                           // in the gap after it.
+    let mut jitter = RttColWidth::at_least(4, precision.spread());
+    jitter.int_w = 2;
     let mut drp = 3usize; // minimum: "0/0"
     let mut dup = 1usize;
     let mut range_compact = 1usize; // min/max shown without decimals
     for s in live {
         // rtt column: current RTT and avg only (range uses range_compact)
-        rtt.fit(&fmt_rtt(s.last_rtt));
-        rtt.fit(&fmt_rtt(if w { s.win_avg() } else { s.avg_latency() }));
-        jitter.fit(&fmt_rtt(if w {
+        rtt.fit(s.last_rtt);
+        rtt.fit(if w { s.win_avg() } else { s.avg_latency() });
+        jitter.fit(if w {
             s.win_jitter_avg()
         } else {
             s.avg_jitter()
-        }));
+        });
         let (min_v, max_v) = if w {
             (s.win_min(), s.win_max())
         } else {
@@ -1440,23 +1535,37 @@ pub fn min_size(
     (min_w, min_h)
 }
 
-fn col_widths_max(a: &ColWidths, b: &ColWidths) -> ColWidths {
+/// `fresh`, with each column at least as wide as in `held`. What is shown, and in
+/// what order, is always `fresh`'s: a column just hidden gives up its space.
+fn col_widths_max(held: &ColWidths, fresh: &ColWidths) -> ColWidths {
     fn rmax(a: &RttColWidth, b: &RttColWidth) -> RttColWidth {
         RttColWidth {
+            decimals: b.decimals,
             compact: a.compact.max(b.compact),
             int_w: a.int_w.max(b.int_w),
             frac_w: a.frac_w.max(b.frac_w),
         }
     }
     fn ormax(a: &Option<RttColWidth>, b: &Option<RttColWidth>) -> Option<RttColWidth> {
-        match (a, b) {
-            (Some(x), Some(y)) => Some(rmax(x, y)),
-            (x, y) => x.as_ref().or(y.as_ref()).cloned(),
+        let b = b.as_ref()?;
+        Some(a.as_ref().map_or_else(|| b.clone(), |a| rmax(a, b)))
+    }
+    fn omax(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+        b.map(|b| b.max(a.unwrap_or(0)))
+    }
+    // The name and address columns are 0 wide when hidden.
+    fn shown_max(a: usize, b: usize) -> usize {
+        if b == 0 {
+            0
+        } else {
+            a.max(b)
         }
     }
+    let (a, b) = (held, fresh);
     ColWidths {
-        name_w: a.name_w.max(b.name_w),
-        label: a.label.max(b.label),
+        precision: b.precision,
+        name_w: shown_max(a.name_w, b.name_w),
+        label: shown_max(a.label, b.label),
         rtt: rmax(&a.rtt, &b.rtt),
         jitter: rmax(&a.jitter, &b.jitter),
         drp: a.drp.max(b.drp),
@@ -1469,96 +1578,75 @@ fn col_widths_max(a: &ColWidths, b: &ColWidths) -> ColWidths {
         p50: ormax(&a.p50, &b.p50),
         p95: ormax(&a.p95, &b.p95),
         p99: ormax(&a.p99, &b.p99),
-        cv: match (a.cv, b.cv) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
+        cv: omax(a.cv, b.cv),
         srtt: ormax(&a.srtt, &b.srtt),
-        seen: match (a.seen, b.seen) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
-        lost: match (a.lost, b.lost) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
-        status: match (a.status, b.status) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
-        quality: match (a.quality, b.quality) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
-        jitpct: match (a.jitpct, b.jitpct) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
-        loss: match (a.loss, b.loss) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
-        events: match (a.events, b.events) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
-        // Visibility/order reflect the user's current toggle state and shouldn't be
-        // held back by the width hysteresis below - only numeric widths get that.
+        seen: omax(a.seen, b.seen),
+        lost: omax(a.lost, b.lost),
+        status: omax(a.status, b.status),
+        quality: omax(a.quality, b.quality),
+        jitpct: omax(a.jitpct, b.jitpct),
+        loss: omax(a.loss, b.loss),
+        events: omax(a.events, b.events),
         stat_order: b.stat_order.clone(),
         hidden_base_stats: b.hidden_base_stats.clone(),
         space_dropped: Vec::new(),
     }
 }
 
-/// Wraps `compute_col_widths` with hysteresis: column widths grow immediately when
-/// the fresh value requires more space, but only shrink after `SHRINK_AFTER` consecutive
-/// frames that all fit within the current stable width.  This prevents the stats columns
-/// from jumping every time an RTT value crosses a decimal-precision boundary.
+/// How long a column keeps space it no longer needs (up to twice this).
+const SHRINK_AFTER: Duration = Duration::from_secs(10);
+
+/// Keeps the stat columns still from frame to frame. A column widens as soon as
+/// a value needs it, but only narrows, to the widest it has needed lately, after
+/// `SHRINK_AFTER` without using the space. A change of precision reformats every
+/// value, so it starts over.
+#[derive(Default)]
 pub struct ColWidthsStabilizer {
-    stable: Option<ColWidths>,
-    countdown: u32,
+    held: Option<HeldWidths>,
 }
 
-const SHRINK_AFTER: u32 = 10;
-
-impl Default for ColWidthsStabilizer {
-    fn default() -> Self {
-        Self::new()
-    }
+struct HeldWidths {
+    stable: ColWidths,
+    /// The widest each column has needed since `since`.
+    needed: ColWidths,
+    since: Instant,
 }
 
 impl ColWidthsStabilizer {
     pub fn new() -> Self {
-        Self {
-            stable: None,
-            countdown: 0,
-        }
+        Self::default()
     }
 
-    pub fn apply(&mut self, fresh: ColWidths) -> ColWidths {
-        let Some(ref stable) = self.stable else {
-            self.stable = Some(fresh.clone());
-            self.countdown = SHRINK_AFTER;
-            return fresh;
-        };
-        let maxed = col_widths_max(stable, &fresh);
-        if maxed != *stable {
-            // fresh needs more space somewhere - expand immediately and reset countdown
-            self.countdown = SHRINK_AFTER;
-            self.stable = Some(maxed.clone());
-            maxed
-        } else {
-            // fresh fits within current stable
-            if self.countdown > 0 {
-                self.countdown -= 1;
-                stable.clone()
-            } else {
-                // countdown expired - shrink to fresh and reset
-                self.countdown = SHRINK_AFTER;
-                self.stable = Some(fresh.clone());
-                fresh
+    /// The precision on screen.
+    pub fn precision(&self) -> Option<StatPrecision> {
+        self.held.as_ref().map(|h| h.stable.precision)
+    }
+
+    pub fn apply(&mut self, fresh: ColWidths, now: Instant) -> ColWidths {
+        let held = match self.held.take() {
+            Some(h) if h.stable.precision == fresh.precision => {
+                let needed = col_widths_max(&h.needed, &fresh);
+                if now.saturating_duration_since(h.since) >= SHRINK_AFTER {
+                    HeldWidths {
+                        stable: needed,
+                        needed: fresh,
+                        since: now,
+                    }
+                } else {
+                    HeldWidths {
+                        stable: col_widths_max(&h.stable, &fresh),
+                        needed,
+                        since: h.since,
+                    }
+                }
             }
-        }
+            _ => HeldWidths {
+                stable: fresh.clone(),
+                needed: fresh,
+                since: now,
+            },
+        };
+        self.held.insert(held).stable.clone()
     }
 }
 
@@ -1583,6 +1671,18 @@ pub fn fmt_rtt(ms: f64) -> String {
         format!("{:.1}", ms)
     } else {
         format!("{:.0}", ms)
+    }
+}
+
+/// An RTT at the precision its column shows (see `StatPrecision`). Among whole
+/// numbers, one that would round to "0" is "<1".
+pub fn fmt_rtt_dec(ms: f64, decimals: usize) -> String {
+    if ms <= 0.0 || ms == f64::MAX || ms == f64::MIN {
+        "~".into()
+    } else if decimals == 0 && ms < 0.5 {
+        "<1".into()
+    } else {
+        format!("{ms:.decimals$}")
     }
 }
 
@@ -1829,6 +1929,102 @@ mod tests {
     #[test]
     fn rtt_large_no_decimal() {
         assert_eq!(fmt_rtt(1000.0), "1000");
+    }
+
+    // --- stat precision and column widths ---
+
+    fn target(rtts: &[f64]) -> TargetState {
+        let mut s = TargetState::new("192.0.2.1".to_string());
+        for (seq, &ms) in rtts.iter().enumerate() {
+            s.record_sent(seq);
+            s.record_result(seq, Ok(ms), 0, false);
+        }
+        s
+    }
+
+    fn decimals(rtts: &[f64], prev: Option<usize>) -> usize {
+        let states: Vec<_> = rtts.iter().map(|&ms| target(&[ms; 5])).collect();
+        StatPrecision::choose(&states, false, prev.map(|rtt| StatPrecision { rtt })).rtt
+    }
+
+    #[test]
+    fn rtt_at_column_precision() {
+        assert_eq!(fmt_rtt_dec(0.0, 0), "~");
+        assert_eq!(fmt_rtt_dec(0.4, 0), "<1");
+        assert_eq!(fmt_rtt_dec(0.7, 0), "1");
+        assert_eq!(fmt_rtt_dec(99.9, 0), "100");
+        assert_eq!(fmt_rtt_dec(155.0, 1), "155.0");
+        assert_eq!(fmt_rtt_dec(0.034, 2), "0.03");
+    }
+
+    #[test]
+    fn decimals_only_when_most_targets_are_fast() {
+        assert_eq!(decimals(&[], None), 0);
+        assert_eq!(decimals(&[78.5, 43.5, 40.8, 155.0], None), 0);
+        assert_eq!(decimals(&[0.4, 78.5, 43.5], None), 0);
+        assert_eq!(decimals(&[0.4, 40.0], None), 0);
+        assert_eq!(decimals(&[4.0, 5.0, 155.0], None), 1);
+        assert_eq!(decimals(&[0.1, 0.4, 155.0], None), 2);
+    }
+
+    #[test]
+    fn decimals_stick_near_the_limits() {
+        assert_eq!(decimals(&[12.0], None), 0);
+        assert_eq!(decimals(&[12.0], Some(0)), 0);
+        assert_eq!(decimals(&[12.0], Some(1)), 1);
+        assert_eq!(decimals(&[16.0], Some(1)), 0);
+        assert_eq!(decimals(&[1.2], Some(1)), 1);
+        assert_eq!(decimals(&[1.2], Some(2)), 2);
+        assert_eq!(decimals(&[2.0], Some(2)), 1);
+        assert_eq!(decimals(&[], Some(2)), 2);
+    }
+
+    #[test]
+    fn one_spike_does_not_change_the_decimals() {
+        let s = [target(&[5.0, 5.0, 5.0, 5.0, 900.0])];
+        assert_eq!(StatPrecision::choose(&s, false, None).rtt, 1);
+    }
+
+    fn widths(rtt: f64, extras: &[ExtraStat], precision: StatPrecision) -> ColWidths {
+        let vis = crate::cli::ColumnVis::default();
+        let states = [target(&[rtt])];
+        compute_col_widths_at(precision, &states, false, extras, &[], false, &vis, 1_000)
+    }
+
+    #[test]
+    fn columns_narrow_only_after_the_space_goes_unused() {
+        let mut st = ColWidthsStabilizer::new();
+        let t0 = Instant::now();
+        let mut at = |secs: u64, rtt: f64| {
+            let fresh = widths(rtt, &[], StatPrecision::default());
+            st.apply(fresh, t0 + Duration::from_secs(secs)).rtt.compact
+        };
+        assert_eq!(at(0, 20.0), 3);
+        assert_eq!(at(1, 12345.0), 5); // widens at once
+        for secs in 2..=10 {
+            assert_eq!(at(secs, 20.0), 5); // last needed within this period
+        }
+        for secs in 11..20 {
+            assert_eq!(at(secs, 20.0), 5);
+        }
+        assert_eq!(at(20, 20.0), 3);
+        // In use every other second: never narrows.
+        for secs in 21..80 {
+            let rtt = if secs % 2 == 1 { 12345.0 } else { 20.0 };
+            assert_eq!(at(secs, rtt), 5);
+        }
+    }
+
+    #[test]
+    fn hiding_a_column_or_changing_precision_takes_effect_at_once() {
+        let mut st = ColWidthsStabilizer::new();
+        let now = Instant::now();
+        let fine = StatPrecision { rtt: 2 };
+        st.apply(widths(12.0, &[ExtraStat::P95], fine), now);
+        assert_eq!(st.precision(), Some(fine));
+        assert!(st.apply(widths(12.0, &[], fine), now).p95.is_none());
+        let whole = st.apply(widths(12.0, &[], StatPrecision::default()), now);
+        assert_eq!((whole.rtt.active_w(), whole.rtt.frac_w), (3, 0));
     }
 
     // --- lerp_rgb ---

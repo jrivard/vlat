@@ -28,8 +28,9 @@ use super::{scale, screensaver, App};
 use crate::state::TargetState;
 use crate::ui::dialogs::view_auto_scale_only;
 use crate::ui::{
-    compute_col_widths, compute_scale, draw_fullscreen_multi_ui, draw_fullscreen_ui, draw_list_ui,
-    draw_single_ui, events_cell, render_ambient_logo, DialogMode, ViewCtx,
+    compute_col_widths_at, compute_scale, draw_fullscreen_multi_ui, draw_fullscreen_ui,
+    draw_list_ui, draw_single_ui, events_cell, render_ambient_logo, DialogMode, StatPrecision,
+    ViewCtx,
 };
 
 impl App {
@@ -54,7 +55,13 @@ impl App {
             &self.states
         };
         let args = &self.args;
-        let col_widths = self.col_widths_stabilizer.apply(compute_col_widths(
+        let precision = StatPrecision::choose(
+            disp,
+            args.is_window(),
+            self.col_widths_stabilizer.precision(),
+        );
+        let fresh = compute_col_widths_at(
+            precision,
             disp,
             args.is_window(),
             &args.extra_stats,
@@ -62,7 +69,8 @@ impl App {
             args.ipv6,
             &args.column_vis,
             args.interval,
-        ));
+        );
+        let col_widths = self.col_widths_stabilizer.apply(fresh, Instant::now());
         self.stats.ui_updates += 1;
         let ctx = ViewCtx {
             args,

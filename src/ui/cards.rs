@@ -23,9 +23,9 @@
 
 use super::ViewCtx;
 use super::{
-    accent_color, fmt_cv, fmt_loss, fmt_rtt, fmt_rtt_nodec, fmt_since,
+    accent_color, fmt_cv, fmt_loss, fmt_rtt_dec, fmt_rtt_nodec, fmt_since,
     layout::{render_window_label, truncate_line},
-    probe_status_text, trim_range_bar, widgets,
+    probe_status_text, trim_range_bar, widgets, StatPrecision,
 };
 use crate::cli::{Args, BaseStat, ExtraStat, ViewMode};
 use crate::state::TargetState;
@@ -146,6 +146,7 @@ fn stat_cells(
     state: &TargetState,
     args: &Args,
     theme: &super::Theme,
+    precision: StatPrecision,
 ) -> Vec<(&'static str, String, Style)> {
     let win = args.is_window();
     let val = Style::default().fg(Color::Gray);
@@ -159,7 +160,7 @@ fn stat_cells(
         } else {
             state.avg_latency()
         };
-        v.push(("avg", fmt_rtt(avg), val));
+        v.push(("avg", fmt_rtt_dec(avg, precision.rtt), val));
     }
     if !hide(BaseStat::Range) {
         let (min, max) = if win {
@@ -179,7 +180,7 @@ fn stat_cells(
         } else {
             state.avg_jitter()
         };
-        v.push(("jit", fmt_rtt(jit), val));
+        v.push(("jit", fmt_rtt_dec(jit, precision.spread()), val));
     }
     if !hide(BaseStat::Drops) {
         let loss = if win {
@@ -199,7 +200,7 @@ fn stat_cells(
     v.extend(
         args.extra_stats
             .iter()
-            .filter_map(|stat| extra_stat_cell(stat, state, args, theme)),
+            .filter_map(|stat| extra_stat_cell(stat, state, args, theme, precision)),
     );
 
     v
@@ -213,13 +214,15 @@ fn extra_stat_cell(
     state: &TargetState,
     args: &Args,
     theme: &super::Theme,
+    precision: StatPrecision,
 ) -> Option<(&'static str, String, Style)> {
     let win = args.is_window();
     let ascii = args.ascii;
     let val = Style::default().fg(Color::Gray);
+    let decimals = precision.decimals(stat);
     // An RTT stat over the window, or the whole session.
     let rtt = |w: fn(&TargetState) -> f64, l: fn(&TargetState) -> f64| {
-        fmt_rtt(if win { w(state) } else { l(state) })
+        fmt_rtt_dec(if win { w(state) } else { l(state) }, decimals)
     };
     let cell = match stat {
         ExtraStat::Mtr => {
@@ -228,7 +231,11 @@ fn extra_stat_cell(
             } else {
                 state.life_mtr()
             };
-            ("mtr", m.map(fmt_rtt).unwrap_or_else(|| "~".into()), val)
+            (
+                "mtr",
+                m.map_or_else(|| "~".into(), |m| fmt_rtt_dec(m, precision.rtt)),
+                val,
+            )
         }
         ExtraStat::Std => (
             "std",
@@ -251,7 +258,7 @@ fn extra_stat_cell(
         ExtraStat::Srtt => (
             "srtt",
             if state.srtt > 0.0 {
-                fmt_rtt(state.srtt)
+                fmt_rtt_dec(state.srtt, precision.rtt)
             } else {
                 "~".into()
             },
@@ -316,6 +323,7 @@ fn render_panel(
     slot: usize,
     args: &Args,
     shared_scale: f64,
+    precision: StatPrecision,
 ) {
     if rect.width < 4 || rect.height < 3 {
         return;
@@ -363,7 +371,7 @@ fn render_panel(
     }
 
     // ── Current RTT + trend arrow (always shown) ──────────────────────────────
-    let line = panel_rtt_line(state, args, target_color);
+    let line = panel_rtt_line(state, args, target_color, precision);
     frame.render_widget(Paragraph::new(truncate_line(line, inner_w)), row_rect!());
 
     // ── Recent-history sparkline (gated on the `recent` column) ────────────────
@@ -396,7 +404,7 @@ fn render_panel(
         let stat_rows = (inner_h - row) as usize;
         let per_row = if inner_w >= 18 { 2 } else { 1 };
         let cell_w = inner_w / per_row;
-        let cells = stat_cells(state, args, &args.theme);
+        let cells = stat_cells(state, args, &args.theme, precision);
 
         for chunk in cells.chunks(per_row).take(stat_rows) {
             let mut spans: Vec<Span> = Vec::new();
@@ -424,7 +432,12 @@ fn render_panel(
 
 /// A panel's first row: the current RTT (or DROP / a placeholder) and the
 /// trend arrow.
-fn panel_rtt_line(state: &TargetState, args: &Args, target_color: Color) -> Line<'static> {
+fn panel_rtt_line(
+    state: &TargetState,
+    args: &Args,
+    target_color: Color,
+    precision: StatPrecision,
+) -> Line<'static> {
     let is_drop = state
         .history
         .iter()
@@ -444,12 +457,12 @@ fn panel_rtt_line(state: &TargetState, args: &Args, target_color: Color) -> Line
     } else if state.overdue {
         // The last value heard, not how it's doing now.
         (
-            fmt_rtt(state.last_rtt),
+            fmt_rtt_dec(state.last_rtt, precision.rtt),
             Style::default().fg(Color::DarkGray),
         )
     } else if state.last_rtt > 0.0 {
         (
-            fmt_rtt(state.last_rtt),
+            fmt_rtt_dec(state.last_rtt, precision.rtt),
             Style::default()
                 .fg(accent_color(state, args, target_color))
                 .add_modifier(Modifier::BOLD),
@@ -543,7 +556,15 @@ pub fn draw_cards(
             continue;
         }
         let rect = Rect::new(px, py, panel_w, panel_h);
-        render_panel(frame, rect, &states[slot], slot, args, shared_scale);
+        render_panel(
+            frame,
+            rect,
+            &states[slot],
+            slot,
+            args,
+            shared_scale,
+            col_widths.precision,
+        );
     }
 
     render_window_label(
