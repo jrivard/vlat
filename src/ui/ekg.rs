@@ -524,11 +524,13 @@ fn draw_ekg_bands(
             );
         }
 
-        // Target label: dim, top-left of the band - omitted for single-target sessions.
+        // Target label: top-left of the band, styled like the name in its stats row -
+        // omitted for single-target sessions.
         if n_targets > 1 {
             let label = &states[slot].label;
-            let label_fg = Color::Rgb((tr / 2).max(40), (tg / 2).max(40), (tb / 2).max(40));
-            let label_style = Style::default().fg(label_fg);
+            let label_style = Style::default()
+                .fg(Color::Rgb(tr, tg, tb))
+                .add_modifier(Modifier::BOLD);
             for (col, ch) in label.chars().enumerate() {
                 let cx = ekg_area.x + col as u16;
                 if cx >= ekg_area.x + ekg_area.width {
