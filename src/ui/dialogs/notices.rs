@@ -22,7 +22,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Clear, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
@@ -129,7 +129,7 @@ pub fn draw_freeze_notice_dialog(
     let dialog_w = 54u16.min(area.width.saturating_sub(4));
     let dialog_h = 3u16;
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
-    f.render_widget(Clear, dialog_area);
+    clear_behind(f, dialog_area);
     f.render_widget(
         Paragraph::new(body)
             .block(
@@ -193,7 +193,7 @@ pub fn draw_sort_notice_dialog(
     let dialog_w = 62u16.min(area.width.saturating_sub(4));
     let dialog_h = 5u16;
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
-    f.render_widget(Clear, dialog_area);
+    clear_behind(f, dialog_area);
     f.render_widget(
         Paragraph::new(body)
             .block(dialog_block(theme).title(title))
@@ -360,7 +360,7 @@ fn draw_value_notice(
     let dialog_w = 62u16.min(area.width.saturating_sub(4));
     let dialog_h = body.len() as u16 + 2;
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
-    f.render_widget(Clear, dialog_area);
+    clear_behind(f, dialog_area);
     f.render_widget(
         Paragraph::new(body)
             .block(dialog_block(theme).title(title))
@@ -409,7 +409,7 @@ pub fn draw_view_notice_dialog(
     let dialog_w = 62u16.min(area.width.saturating_sub(4));
     let dialog_h = 5u16;
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
-    f.render_widget(Clear, dialog_area);
+    clear_behind(f, dialog_area);
     f.render_widget(
         Paragraph::new(body)
             .block(dialog_block(theme).title(title))
@@ -470,7 +470,7 @@ pub fn draw_warning_dialog(
     let dialog_h = 3; // 1 body line + 2 border
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
 
-    f.render_widget(Clear, dialog_area);
+    clear_behind(f, dialog_area);
     f.render_widget(
         Paragraph::new(body)
             .block(

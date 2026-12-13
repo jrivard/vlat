@@ -253,9 +253,26 @@ impl Act {
 /// A dialog on top of everything else.
 enum Popup {
     Rename(String),
+    /// Asks before doing `ask`; `yes` while the cursor is on Confirm.
+    Confirm {
+        ask: Ask,
+        yes: bool,
+    },
+    Keys,
+}
+
+/// What a confirm dialog asks about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ask {
     Delete,
     ClearHistory,
-    Keys,
+}
+
+impl Popup {
+    /// Starts on Cancel: these can't be undone.
+    fn confirm(ask: Ask) -> Self {
+        Popup::Confirm { ask, yes: false }
+    }
 }
 
 struct Flash {
@@ -465,7 +482,7 @@ impl WelcomeState {
             KeyCode::End => self.cursor = items[items.len() - 1],
             KeyCode::Enter => return self.act(Act::Start),
             KeyCode::Char('x') if self.unnamed_count() > 0 => {
-                self.popup = Some(Popup::ClearHistory)
+                self.popup = Some(Popup::confirm(Ask::ClearHistory))
             }
             KeyCode::Right | KeyCode::Char(' ') if !Act::of(self.cursor).is_empty() => {
                 self.details = Some(0)
@@ -500,7 +517,7 @@ impl WelcomeState {
         }
         if self.cursor == Item::ClearHistory {
             if act == Act::Start {
-                self.popup = Some(Popup::ClearHistory);
+                self.popup = Some(Popup::confirm(Ask::ClearHistory));
             }
             return Outcome::Stay;
         }
@@ -526,7 +543,7 @@ impl WelcomeState {
             (Act::Rename, _, Some((_, s))) => {
                 self.popup = Some(Popup::Rename(s.name.unwrap_or_default()))
             }
-            (Act::Delete, ..) => self.popup = Some(Popup::Delete),
+            (Act::Delete, ..) => self.popup = Some(Popup::confirm(Ask::Delete)),
             (Act::Back, ..) => self.details = None,
             _ => {}
         }
@@ -548,12 +565,23 @@ impl WelcomeState {
                 }
                 self.popup = Some(Popup::Rename(buf));
             }
-            (Popup::Delete, KeyCode::Char('y' | 'Y')) => self.delete(),
-            (Popup::ClearHistory, KeyCode::Char('y' | 'Y')) => self.clear_history(),
-            (
-                Popup::Delete | Popup::ClearHistory,
-                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Esc,
-            ) => {}
+            (Popup::Confirm { .. }, KeyCode::Char('q') | KeyCode::Esc) => {}
+            (Popup::Confirm { ask, yes }, KeyCode::Enter | KeyCode::Char(' ')) => {
+                match (yes, ask) {
+                    (false, _) => {}
+                    (true, Ask::Delete) => self.delete(),
+                    (true, Ask::ClearHistory) => self.clear_history(),
+                }
+            }
+            (Popup::Confirm { ask, yes }, code) => {
+                let yes = match code {
+                    KeyCode::Up | KeyCode::Char('k') | KeyCode::Home => true,
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::End => false,
+                    KeyCode::Tab | KeyCode::BackTab => !yes,
+                    _ => yes,
+                };
+                self.popup = Some(Popup::Confirm { ask, yes });
+            }
             (Popup::Keys, KeyCode::Char('?' | 'q') | KeyCode::Enter | KeyCode::Esc) => {}
             (popup, _) => self.popup = Some(popup),
         }
@@ -1057,20 +1085,11 @@ impl WelcomeState {
         for (i, act) in Act::of(self.cursor).iter().enumerate() {
             let (label, opens, key) = act.label();
             let dots = if opens { st.ellipsis } else { "" };
-            let label = format!("{label}{dots}");
-            let pad = " ".repeat(w.saturating_sub(2 + label.chars().count() + key.len()));
             let is_sel = self.details == Some(i);
-            let (label_sty, key_sty) = if is_sel {
+            if is_sel {
                 sel_line = body.len();
-                (st.sel, st.sel)
-            } else {
-                (st.label, st.dim)
-            };
-            let line = Line::from(vec![
-                Span::styled(format!(" {label}{pad}"), label_sty),
-                Span::styled(format!("{key} "), key_sty),
-            ]);
-            body.push(if is_sel { line.style(st.sel_bg) } else { line });
+            }
+            body.push(action_line(&format!("{label}{dots}"), key, is_sel, w, &st));
         }
         (body, sel_line)
     }
@@ -1093,6 +1112,8 @@ impl WelcomeState {
     fn draw_popup(&self, f: &mut Frame, area: Rect, popup: &Popup) {
         let st = MenuStyles::new(self.ascii, &self.theme);
         let warn = Style::default().fg(self.theme.dlg_warning);
+        let inner_w = POPUP_W.min(area.width.saturating_sub(4)).saturating_sub(2) as usize;
+        let mut focus = Focus::line(0);
         let (title, footer, body) = match popup {
             Popup::Rename(buf) => {
                 // The end of a long name, where the typing is.
@@ -1106,18 +1127,32 @@ impl WelcomeState {
                 ])];
                 (" rename session ", " Enter save  Esc cancel ", body)
             }
-            Popup::Delete => {
-                let what = trunc(&self.title(), POPUP_W as usize - 14, self.ellipsis());
-                let body = vec![Line::from(Span::styled(format!(" Delete '{what}'?"), warn))];
-                (" delete session ", " y delete  n/Esc cancel ", body)
-            }
-            Popup::ClearHistory => {
-                let [what, kept] = self.clear_text();
-                let body = vec![
-                    Line::from(Span::styled(format!(" {what}"), warn)),
-                    Line::from(Span::styled(format!(" {kept}"), st.label)),
-                ];
-                (" clear history ", " y delete  n/Esc cancel ", body)
+            Popup::Confirm { ask, yes } => {
+                let (title, mut body) = match ask {
+                    Ask::Delete => {
+                        let what = trunc(&self.title(), POPUP_W as usize - 14, self.ellipsis());
+                        let what = Line::styled(format!(" Delete '{what}'?"), warn);
+                        (" delete session ", vec![what])
+                    }
+                    Ask::ClearHistory => {
+                        let [what, kept] = self.clear_text();
+                        let body = vec![
+                            Line::styled(format!(" {what}"), warn),
+                            Line::styled(format!(" {kept}"), st.label),
+                        ];
+                        (" clear history ", body)
+                    }
+                };
+                body.push(Line::raw(""));
+                focus = Focus::cursor(body.len() + usize::from(!yes), false, *yes, !yes);
+                body.push(action_line("Confirm", "", *yes, inner_w, &st));
+                body.push(action_line("Cancel", "Esc", !yes, inner_w, &st));
+                let footer = if self.ascii {
+                    " Up/Dn move  Enter select "
+                } else {
+                    " \u{2191}\u{2193} move  \u{23ce} select "
+                };
+                (title, footer, body)
             }
             Popup::Keys => {
                 let keys = [
@@ -1167,9 +1202,34 @@ impl WelcomeState {
             POPUP_W,
             title,
             Some(footer),
-            Focus::line(0),
+            focus,
             &self.theme,
         );
+    }
+}
+
+/// A row of a dialog's action menu, `w` wide: its label, and its key on the right.
+fn action_line(
+    label: &str,
+    key: &'static str,
+    is_sel: bool,
+    w: usize,
+    st: &MenuStyles,
+) -> Line<'static> {
+    let pad = " ".repeat(w.saturating_sub(2 + label.chars().count() + key.len()));
+    let (label_sty, key_sty) = if is_sel {
+        (st.sel, st.sel)
+    } else {
+        (st.label, st.dim)
+    };
+    let line = Line::from(vec![
+        Span::styled(format!(" {label}{pad}"), label_sty),
+        Span::styled(format!("{key} "), key_sty),
+    ]);
+    if is_sel {
+        line.style(st.sel_bg)
+    } else {
+        line
     }
 }
 
@@ -1420,13 +1480,20 @@ mod tests {
         st.cursor = Item::ClearHistory;
         press(&mut st, KeyCode::Enter);
         assert!(screen(&st, 80, 24).contains("Deletes the unnamed session."));
+        // It starts on Cancel, and letters don't answer it.
+        press(&mut st, KeyCode::Char('y'));
+        assert!(st.popup.is_some());
         press(&mut st, KeyCode::Enter);
+        assert!(st.popup.is_none());
+        press(&mut st, KeyCode::Char('x'));
+        press(&mut st, KeyCode::Up);
         press(&mut st, KeyCode::Esc);
         assert!(st.popup.is_none());
         assert_eq!(left(), [true, true, true]);
 
         press(&mut st, KeyCode::Char('x'));
-        press(&mut st, KeyCode::Char('y'));
+        press(&mut st, KeyCode::Up);
+        press(&mut st, KeyCode::Enter);
         assert_eq!(left(), [false, true, false], "only the named one stays");
         assert_eq!(st.cursor, Item::Session(0));
         assert!(
@@ -1460,11 +1527,23 @@ mod tests {
     fn deleting_keeps_the_place_and_ends_on_the_presets() {
         let mut st = state(some_sessions());
         press(&mut st, KeyCode::Char('d'));
-        press(&mut st, KeyCode::Char('y'));
+        press(&mut st, KeyCode::Up);
+        press(&mut st, KeyCode::Enter);
         assert_eq!(st.cursor, Item::Session(0));
         press(&mut st, KeyCode::Char('d'));
-        press(&mut st, KeyCode::Char('y'));
+        press(&mut st, KeyCode::Up);
+        press(&mut st, KeyCode::Enter);
         assert_eq!(st.cursor, Item::Preset(0));
+    }
+
+    #[test]
+    fn confirm_dialogs_show_both_choices_even_when_short() {
+        let mut st = state(some_sessions());
+        press(&mut st, KeyCode::Char('d'));
+        for (w, h) in [(80, 24), (40, 12)] {
+            let s = screen(&st, w, h);
+            assert!(s.contains("Confirm") && s.contains("Cancel"), "{s}");
+        }
     }
 
     #[test]
@@ -1520,8 +1599,8 @@ mod tests {
                 screen(&st, w, h);
                 for popup in [
                     Popup::Keys,
-                    Popup::Delete,
-                    Popup::ClearHistory,
+                    Popup::confirm(Ask::Delete),
+                    Popup::confirm(Ask::ClearHistory),
                     Popup::Rename("x".into()),
                 ] {
                     st.popup = Some(popup);

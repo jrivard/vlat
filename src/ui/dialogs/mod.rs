@@ -513,6 +513,18 @@ pub fn centered_rect(width: u16, height: u16, r: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+/// Blanks what's behind a dialog, and a row and column around it, so that it
+/// stands apart from a busy view.
+pub(crate) fn clear_behind(f: &mut Frame, dialog: Rect) {
+    let margin = Rect::new(
+        dialog.x.saturating_sub(1),
+        dialog.y.saturating_sub(1),
+        dialog.width + 1 + dialog.x.min(1),
+        dialog.height + 1 + dialog.y.min(1),
+    );
+    f.render_widget(Clear, margin.intersection(f.area()));
+}
+
 /// The box around a dialog: rounded, in a quiet shade of the label color so its
 /// title and selection stand out instead.
 pub(crate) fn dialog_block(theme: &Theme) -> Block<'static> {
@@ -658,7 +670,7 @@ pub(crate) fn render_scrolled_box(
     if let Some(footer) = footer {
         block = block.title_bottom(footer);
     }
-    f.render_widget(Clear, dialog_area);
+    clear_behind(f, dialog_area);
     f.render_widget(
         Paragraph::new(body)
             .block(block)
@@ -677,6 +689,47 @@ pub(crate) fn render_scrolled_box(
         );
     }
     dialog_area
+}
+
+#[cfg(test)]
+mod margin_tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    /// A 20x10 screen full of '#' after clearing behind `dialog`: the cleared
+    /// columns and rows.
+    fn cleared(dialog: Rect) -> (Vec<u16>, Vec<u16>) {
+        let mut term = Terminal::new(TestBackend::new(20, 10)).unwrap();
+        term.draw(|f| {
+            f.render_widget(
+                Paragraph::new(vec![Line::raw("#".repeat(20)); 10]),
+                f.area(),
+            );
+            clear_behind(f, dialog);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let blank = |x, y| buf[(x, y)].symbol() == " ";
+        (
+            (0..20).filter(|&x| (0..10).any(|y| blank(x, y))).collect(),
+            (0..10).filter(|&y| (0..20).any(|x| blank(x, y))).collect(),
+        )
+    }
+
+    #[test]
+    fn a_dialog_has_a_blank_row_and_column_around_it() {
+        let (cols, rows) = cleared(Rect::new(5, 3, 8, 4));
+        assert_eq!(cols, (4..14).collect::<Vec<_>>());
+        assert_eq!(rows, (2..8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_margin_stops_at_the_screen_edge() {
+        let (cols, rows) = cleared(Rect::new(0, 0, 20, 10));
+        assert_eq!((cols.len(), rows.len()), (20, 10));
+        let (cols, rows) = cleared(Rect::new(0, 0, 5, 3));
+        assert_eq!((cols.len(), rows.len()), (6, 4));
+    }
 }
 
 #[cfg(test)]

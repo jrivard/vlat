@@ -387,13 +387,7 @@ fn place_logo(
         LogoAnim::HEIGHT,
     );
     // A blank margin around it, so it reads over a busy view.
-    let margin = Rect::new(
-        logo_area.x.saturating_sub(1).max(area.x),
-        logo_area.y,
-        (logo_w + 2).min(area.width),
-        LogoAnim::HEIGHT,
-    );
-    f.render_widget(ratatui::widgets::Clear, margin);
+    clear_behind(f, logo_area);
     logo.render(f, logo_area, theme);
     Rect::new(area.x, top + MENU_LOGO_ROWS, area.width, menu_h)
 }

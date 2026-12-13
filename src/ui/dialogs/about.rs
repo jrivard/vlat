@@ -21,7 +21,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Clear, Paragraph},
+    widgets::Paragraph,
     Frame,
 };
 
@@ -192,16 +192,10 @@ pub fn draw_about_dialog(
     if !ascii && dialog_area.y >= area.y + 4 {
         let logo_x = area.x + area.width.saturating_sub(LogoAnim::WIDTH) / 2;
         let logo_y = dialog_area.y - LogoAnim::HEIGHT - 1;
-        logo.render(
-            f,
-            Rect::new(
-                logo_x,
-                logo_y,
-                LogoAnim::WIDTH.min(area.width),
-                LogoAnim::HEIGHT,
-            ),
-            theme,
-        );
+        let logo_w = LogoAnim::WIDTH.min(area.width);
+        let logo_area = Rect::new(logo_x, logo_y, logo_w, LogoAnim::HEIGHT);
+        clear_behind(f, logo_area);
+        logo.render(f, logo_area, theme);
     }
 
     let title = Line::from(Span::styled(
@@ -211,7 +205,7 @@ pub fn draw_about_dialog(
             .bg(theme.dlg_help_title)
             .add_modifier(Modifier::BOLD),
     ));
-    f.render_widget(Clear, dialog_area);
+    clear_behind(f, dialog_area);
     f.render_widget(
         Paragraph::new(body)
             .block(dialog_block(theme).title(title))

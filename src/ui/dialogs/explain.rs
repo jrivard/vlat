@@ -21,7 +21,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
+    widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
     Frame,
 };
 
@@ -1009,7 +1009,7 @@ pub fn draw_explain_dialog(f: &mut Frame, area: Rect, scroll: u16, ascii: bool, 
         let small_w = 52u16.min(area.width);
         let small_h = 3u16.min(area.height);
         let small_area = centered_rect(small_w, small_h, area);
-        f.render_widget(Clear, small_area);
+        clear_behind(f, small_area);
         f.render_widget(
             Paragraph::new(vec![msg]).block(
                 dialog_block(theme).title(Line::from(Span::styled(" explain ", title_style))),
@@ -1040,7 +1040,7 @@ pub fn draw_explain_dialog(f: &mut Frame, area: Rect, scroll: u16, ascii: bool, 
     };
 
     let dialog_area = centered_rect(dialog_w, dialog_h, area);
-    f.render_widget(Clear, dialog_area);
+    clear_behind(f, dialog_area);
     f.render_widget(
         Paragraph::new(lines)
             .block(dialog_block(theme).title(title))
