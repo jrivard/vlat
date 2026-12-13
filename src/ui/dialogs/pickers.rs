@@ -17,10 +17,11 @@
 
 use super::*;
 use crate::cli::ViewMode;
+use crate::ui::output_colors::{paper_swatch, shows_light};
 use crate::ui::{scatter::AxisMetric, Theme};
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     Frame,
 };
@@ -196,8 +197,8 @@ fn swatch_colors(t: &Theme) -> Vec<(u8, u8, u8)> {
 }
 
 /// A theme's swatch: a bar per color, with a gap between.  A theme with no
-/// colors says so instead.
-fn theme_swatches(t: &Theme, ascii: bool) -> Vec<Span<'static>> {
+/// colors says so instead.  `current` is the theme it's shown in.
+fn theme_swatches(t: &Theme, current: &Theme, ascii: bool) -> Vec<Span<'static>> {
     if t.plain {
         return vec![Span::raw("terminal colors")];
     }
@@ -205,10 +206,15 @@ fn theme_swatches(t: &Theme, ascii: bool) -> Vec<Span<'static>> {
     swatch_colors(t)
         .into_iter()
         .flat_map(|rgb| {
-            [
-                Span::styled(mark, Style::default().fg(t.c(rgb))),
-                Span::raw(" "),
-            ]
+            // The light theme's colors as it shows them, on its own background,
+            // unless the whole frame is about to be turned light anyway.
+            let (style, gap) = if t.light && !shows_light(current) {
+                let (fg, bg) = paper_swatch(rgb);
+                (Style::default().fg(fg).bg(bg), Style::default().bg(bg))
+            } else {
+                (Style::default().fg(t.c(rgb)), Style::default())
+            };
+            [Span::styled(mark, style), Span::styled(" ", gap)]
         })
         .collect()
 }
@@ -238,14 +244,19 @@ pub fn draw_theme_picker_dialog(
 
     for (i, &name) in HELP_THEMES.iter().enumerate() {
         let is_sel = i == cursor;
-        let swatches = theme_swatches(&crate::cli::ThemeName::at_idx(i).to_theme(), ascii);
+        let swatches = theme_swatches(&crate::cli::ThemeName::at_idx(i).to_theme(), theme, ascii);
         if is_sel {
             focus = Focus::cursor(body.len(), false, i == 0, i + 1 == HELP_THEMES.len());
             let mut spans = vec![Span::styled(
                 format!("{pref_s}{name:<w$}", w = THEME_NAME_W),
                 sel_fg,
             )];
-            spans.extend(swatches);
+            if shows_light(theme) {
+                // Its selection bar is as dark as the colors: keep them on paper.
+                spans.extend(swatches.into_iter().map(|s| s.bg(Color::Black)));
+            } else {
+                spans.extend(swatches);
+            }
             spans.push(Span::raw("  "));
             body.push(Line::from(spans).style(sel_bg));
         } else {
@@ -595,7 +606,7 @@ mod scroll_tests {
             for (j, c) in colors.iter().enumerate() {
                 assert!(!colors[..j].contains(c), "{name}: {c:?} twice");
             }
-            let cells = theme_swatches(&t, false);
+            let cells = theme_swatches(&t, &t, false);
             if t.plain {
                 assert_eq!(cells[0].content, "terminal colors");
                 continue;

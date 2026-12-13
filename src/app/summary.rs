@@ -22,6 +22,7 @@ use crossterm::terminal;
 
 use crate::cli::Args;
 use crate::state::TargetState;
+use crate::ui::output_colors::printed;
 
 /// Return the number of rows from the top of `buf` up to and including the last row
 /// that contains a non-blank cell.  On exit this lets us place the summary directly
@@ -176,8 +177,9 @@ fn push_sgr(
     }
 }
 
-/// A styled line as ANSI text (plain text when `nc`), for printing after the TUI is gone.
-fn line_to_ansi(line: &ratatui::text::Line, nc: bool) -> String {
+/// A styled line as ANSI text (plain text when `nc`), for printing after the TUI
+/// is gone. `light` is the theme's.
+fn line_to_ansi(line: &ratatui::text::Line, nc: bool, light: bool) -> String {
     let mut out = String::new();
     for span in &line.spans {
         let st = line.style.patch(span.style);
@@ -187,8 +189,8 @@ fn line_to_ansi(line: &ratatui::text::Line, nc: bool) -> String {
         }
         push_sgr(
             &mut out,
-            st.fg.unwrap_or(ratatui::style::Color::Reset),
-            st.bg.unwrap_or(ratatui::style::Color::Reset),
+            printed(st.fg.unwrap_or(ratatui::style::Color::Reset), light),
+            printed(st.bg.unwrap_or(ratatui::style::Color::Reset), false),
             st.add_modifier,
         );
         out.push_str(&span.content);
@@ -413,7 +415,10 @@ pub(super) fn print_summary(
     if states.len() == 1 && !any_deleted {
         return print_single_summary(&states[0], mode_labels, args, elapsed_secs, opts);
     }
-    let ansi = Ansi(args.colorless());
+    let ansi = Ansi {
+        off: args.colorless(),
+        light: args.theme.light,
+    };
 
     let all = summary_rows(live, deleted);
 
@@ -530,7 +535,10 @@ fn print_single_summary(
         term_w,
     ) {
         widest = widest.max(line.width());
-        println!("{}", line_to_ansi(&line, args.colorless()));
+        println!(
+            "{}",
+            line_to_ansi(&line, args.colorless(), args.theme.light)
+        );
     }
     widest
 }
@@ -563,13 +571,17 @@ fn summary_rows<'a>(live: SummaryTargets<'a>, deleted: SummaryTargets<'a>) -> Ve
 }
 
 /// ANSI styling for the summary; every method returns the text unstyled when
-/// colour is off (the flag).
+/// colour is `off`.
 #[derive(Clone, Copy)]
-struct Ansi(bool);
+struct Ansi {
+    off: bool,
+    /// The theme is for a light background.
+    light: bool,
+}
 
 impl Ansi {
     fn dim(self, s: &str) -> String {
-        if self.0 {
+        if self.off {
             s.to_string()
         } else {
             format!("\x1b[2m{}\x1b[0m", s)
@@ -577,7 +589,7 @@ impl Ansi {
     }
 
     fn bold(self, s: &str) -> String {
-        if self.0 {
+        if self.off {
             s.to_string()
         } else {
             format!("\x1b[1m{}\x1b[0m", s)
@@ -585,46 +597,35 @@ impl Ansi {
     }
 
     fn rgb(self, r: u8, g: u8, b: u8, s: &str) -> String {
-        if self.0 {
-            s.to_string()
-        } else {
-            format!("\x1b[38;2;{};{};{}m{}\x1b[0m", r, g, b, s)
-        }
+        self.color(ratatui::style::Color::Rgb(r, g, b), s)
     }
 
     /// A ratatui Color as an ANSI foreground escape.
     fn color(self, c: ratatui::style::Color, s: &str) -> String {
-        use ratatui::style::Color;
-        if self.0 {
-            return s.to_string();
-        }
-        match c {
-            Color::Rgb(r, g, b) => format!("\x1b[38;2;{};{};{}m{}\x1b[0m", r, g, b, s),
-            Color::Red => format!("\x1b[31m{}\x1b[0m", s),
-            Color::Yellow => format!("\x1b[33m{}\x1b[0m", s),
-            Color::Green => format!("\x1b[32m{}\x1b[0m", s),
-            Color::Cyan => format!("\x1b[36m{}\x1b[0m", s),
-            Color::White => format!("\x1b[97m{}\x1b[0m", s),
-            _ => format!("\x1b[37m{}\x1b[0m", s),
-        }
+        self.styled(c, ratatui::style::Modifier::empty(), s)
     }
 
     /// Same, but bold - matches the live stats view's name-column style
     /// (`Style::default().fg(color).add_modifier(Modifier::BOLD)`).
     fn bold_color(self, c: ratatui::style::Color, s: &str) -> String {
-        use ratatui::style::Color;
-        if self.0 {
+        self.styled(c, ratatui::style::Modifier::BOLD, s)
+    }
+
+    fn styled(
+        self,
+        c: ratatui::style::Color,
+        modifier: ratatui::style::Modifier,
+        s: &str,
+    ) -> String {
+        if self.off {
             return s.to_string();
         }
-        match c {
-            Color::Rgb(r, g, b) => format!("\x1b[1;38;2;{};{};{}m{}\x1b[0m", r, g, b, s),
-            Color::Red => format!("\x1b[1;31m{}\x1b[0m", s),
-            Color::Yellow => format!("\x1b[1;33m{}\x1b[0m", s),
-            Color::Green => format!("\x1b[1;32m{}\x1b[0m", s),
-            Color::Cyan => format!("\x1b[1;36m{}\x1b[0m", s),
-            Color::White => format!("\x1b[1;97m{}\x1b[0m", s),
-            _ => format!("\x1b[1;37m{}\x1b[0m", s),
-        }
+        let mut out = String::new();
+        let bg = ratatui::style::Color::Reset;
+        push_sgr(&mut out, printed(c, self.light), bg, modifier);
+        out.push_str(s);
+        out.push_str("\x1b[0m");
+        out
     }
 }
 
@@ -724,7 +725,7 @@ fn push_rtt_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, ansi
             .collect();
         // Color an avg-latency value using the theme gradient.
         let latency_color = |ms: f64, text: &str| -> String {
-            if ansi.0 || text == "—" {
+            if ansi.off || text == "—" {
                 return text.to_string();
             }
             ansi.color(args.theme.latency_threshold_color(ms), text)
@@ -1289,9 +1290,6 @@ impl SummaryTable<'_> {
     fn fmt_type(&self, proto: &str) -> String {
         let theme = &self.args.theme;
         let padded = format!("{:<width$}", proto, width = self.ident.type_w);
-        if self.ansi.0 {
-            return padded;
-        }
         let (r, g, b) = match proto {
             "icmp" => theme.mode_icmp,
             "udp" => theme.mode_udp,
@@ -1302,7 +1300,11 @@ impl SummaryTable<'_> {
             "tls" => theme.mode_tls,
             _ => theme.mode_other,
         };
-        format!("\x1b[2;38;2;{};{};{}m{}\x1b[0m", r, g, b, padded)
+        self.ansi.styled(
+            ratatui::style::Color::Rgb(r, g, b),
+            ratatui::style::Modifier::DIM,
+            &padded,
+        )
     }
 }
 
@@ -1580,12 +1582,12 @@ mod exit_summary_ansi_tests {
 
     #[test]
     fn no_color_is_plain_text() {
-        assert_eq!(line_to_ansi(&line(), true), "sent 9 ms");
+        assert_eq!(line_to_ansi(&line(), true, false), "sent 9 ms");
     }
 
     #[test]
     fn colors_and_modifiers_become_sgr_and_reset() {
-        let s = line_to_ansi(&line(), false);
+        let s = line_to_ansi(&line(), false, false);
         assert!(
             s.starts_with("sent "),
             "unstyled spans carry no escapes: {s:?}"

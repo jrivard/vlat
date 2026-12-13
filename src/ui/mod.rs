@@ -24,6 +24,7 @@ pub mod labels;
 pub mod layout;
 pub mod logo;
 pub mod no_data;
+pub mod output_colors;
 pub mod pong;
 pub mod radar;
 pub mod scatter;

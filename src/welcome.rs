@@ -654,7 +654,7 @@ fn event_loop(mut st: WelcomeState) -> io::Result<Option<WelcomeChoice>> {
             if st.ascii {
                 crate::ui::theme::square_corners(f);
             }
-            crate::ui::theme::finish_frame(f, &st.theme);
+            crate::ui::output_colors::finish_frame(f, &st.theme);
         })?;
 
         // Wakes for the logo, and for a status message to expire.

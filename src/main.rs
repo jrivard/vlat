@@ -42,6 +42,21 @@ fn color_after_help(raw: &str) -> String {
         .join("\n")
 }
 
+/// Whether the user asks every program for no color (https://no-color.org): the
+/// variable is set, and not empty.
+fn no_color_env() -> bool {
+    std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+}
+
+/// Whether the run starts without color: on `--no-color`, or on NO_COLOR unless
+/// a theme was given (on the command line, in the defaults file or by a
+/// restarted session).
+fn starts_colorless(args: &Args, matches: &clap::ArgMatches) -> bool {
+    let theme_given =
+        matches.value_source("theme_name") == Some(clap::parser::ValueSource::CommandLine);
+    args.no_color || (no_color_env() && !theme_given)
+}
+
 /// Styles for `--explain`: ANSI colours when stdout is a terminal and
 /// NO_COLOR is unset, plain text otherwise.
 #[derive(Clone, Copy)]
@@ -97,7 +112,7 @@ impl ExplainStyle {
 
 fn print_explain() {
     use std::io::IsTerminal;
-    let color = std::io::stdout().is_terminal() && std::env::var("NO_COLOR").is_err();
+    let color = std::io::stdout().is_terminal() && !no_color_env();
     let st = ExplainStyle { color };
 
     println!();
@@ -827,6 +842,13 @@ async fn main() -> ExitCode {
     #[cfg(target_os = "windows")]
     enable_vt_processing();
     signals::install();
+    // crossterm drops every color when NO_COLOR is set, even ones the user then
+    // asked for with `--theme` or the theme picker. The theme decides instead
+    // (see `starts_colorless`).
+    crossterm::style::force_color_output(true);
+    vlat::ui::output_colors::set_color_depth(vlat::ui::output_colors::ColorDepth::detect(|name| {
+        std::env::var(name).ok()
+    }));
 
     if std::env::args().any(|a| a == "-xk2") {
         println!("amb is my hero");
@@ -854,15 +876,28 @@ async fn main() -> ExitCode {
     process::exit(1)
 }
 
+/// Settles the background that colors are fitted to.  Before the welcome dialog,
+/// which is the first to draw and to read keys.
+fn set_background(args: &Args) {
+    use vlat::ui::output_colors::{set_background, Background};
+    set_background(match args.background {
+        cli::BackgroundArg::Auto => vlat::term_background::detect(),
+        cli::BackgroundArg::Light => Background::Light(None),
+        cli::BackgroundArg::Dark => Background::Dark(None),
+    });
+}
+
 /// Reads the command line, settles the session to restart (if any) and opens
 /// the debug log: everything before the run itself.
 fn prepare_run() -> Step<(Args, session::SessionCtx)> {
-    let ControlFlow::Continue((mut args, matches, cfg_path, color)) = parse_cli_args(&[])? else {
+    let ControlFlow::Continue((mut args, mut matches, cfg_path, color)) = parse_cli_args(&[])?
+    else {
         return Ok(ControlFlow::Break(ExitCode::SUCCESS));
     };
     check_flag_combinations(&mut args, &matches)?;
+    set_background(&args);
     let mut is_preset = false;
-    let (restart_choice, summary_only) = match choose_run(&args, color)? {
+    let (restart_choice, summary_only) = match choose_run(&args, &matches, color)? {
         ControlFlow::Continue(RunChoice::AsGiven) => (None, false),
         ControlFlow::Continue(RunChoice::Restart(path, sess)) => (Some((path, sess)), false),
         ControlFlow::Continue(RunChoice::Summary(path, sess)) => (Some((path, sess)), true),
@@ -873,6 +908,7 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
             };
             args = a;
             check_flag_combinations(&mut args, &m)?;
+            matches = m;
             is_preset = true;
             (None, false)
         }
@@ -883,8 +919,9 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     let mut restart_loaded: Option<(std::path::PathBuf, session::SessionFile)> = None;
     let mut user_set_columns = false;
     if let Some((path, sess)) = restart_choice {
-        let (a, cols, loaded) = reparse_for_restart(path, sess);
+        let (a, m, cols, loaded) = reparse_for_restart(path, sess);
         args = a;
+        matches = m;
         user_set_columns = cols;
         restart_loaded = Some(loaded);
     }
@@ -893,7 +930,8 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
         restart_loaded.as_ref().map(|(p, _)| p.as_path()),
         args.tls_cert.as_deref(),
     );
-    finish_args(&mut args)?;
+    let colorless = starts_colorless(&args, &matches);
+    finish_args(&mut args, colorless)?;
     // The single view shows its status text by default; an explicit --columns decides it.
     if user_set_columns {
         args.single_status = args.extra_stats.contains(&cli::ExtraStat::Status);
@@ -908,7 +946,7 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
                 // Plain text when piped or redirected (or NO_COLOR is set), so
                 // `vlat --summary > file` doesn't fill the file with escapes.
                 use std::io::IsTerminal;
-                if !std::io::stdout().is_terminal() || std::env::var_os("NO_COLOR").is_some() {
+                if !std::io::stdout().is_terminal() || no_color_env() {
                     args.no_color = true;
                 }
                 app::print_saved_summary(&sess, &args);
@@ -973,7 +1011,7 @@ fn parse_cli_args(preset: &[String]) -> Step<(Args, clap::ArgMatches, Option<Str
 
     // Colorize after_help section headers when the terminal supports color.
     let color = std::io::stdout().is_terminal()
-        && std::env::var("NO_COLOR").is_err()
+        && !no_color_env()
         && std::env::var("TERM").map_or(true, |t| t != "dumb");
     let mut cmd = Args::command();
     if color {
@@ -1045,7 +1083,7 @@ enum RunChoice {
 
 /// What to run, from `--summary`, `--restart` or - with no targets at all -
 /// the welcome dialog.  Stops when there's nothing to run.
-fn choose_run(args: &Args, color: bool) -> Step<RunChoice> {
+fn choose_run(args: &Args, matches: &clap::ArgMatches, color: bool) -> Step<RunChoice> {
     // --restart <name> loads a saved session by name.  --summary [name] prints
     // a saved session's exit summary (the most recent one without a name), the
     // same as the welcome dialog's "summary".  No targets at all (CLI or
@@ -1088,10 +1126,10 @@ fn choose_run(args: &Args, color: bool) -> Step<RunChoice> {
             return Ok(ControlFlow::Break(ExitCode::FAILURE));
         }
         // Best-effort initial theme for the dialog itself: honors --theme and
-        // --no-color the same way the real run eventually will (that full
+        // --no-color / NO_COLOR the same way the real run eventually will (that full
         // resolution happens later, in `finish_args`). Random isn't re-rolled
         // here since the real run rolls its own pick independently.
-        let theme_name = if args.no_color {
+        let theme_name = if starts_colorless(args, matches) {
             cli::ThemeName::Nocolor
         } else if args.theme_name == cli::ThemeName::Random {
             cli::ThemeName::Default
@@ -1131,7 +1169,12 @@ fn no_saved_session(name: &str) -> anyhow::Error {
 fn reparse_for_restart(
     path: std::path::PathBuf,
     sess: session::SessionFile,
-) -> (Args, bool, (std::path::PathBuf, session::SessionFile)) {
+) -> (
+    Args,
+    clap::ArgMatches,
+    bool,
+    (std::path::PathBuf, session::SessionFile),
+) {
     use clap::{CommandFactory, FromArgMatches};
     // Which args did the user set explicitly? Parsed WITHOUT the defaults
     // file so that saved session settings override defaults-file settings.
@@ -1171,20 +1214,19 @@ fn reparse_for_restart(
         .unwrap_or_else(|e| clap_exit(e, &final_argv, &final_origins));
     let args = Args::from_arg_matches(&m2)
         .unwrap_or_else(|e: clap::Error| clap_exit(e, &final_argv, &final_origins));
-    (args, user_set_columns, (path, sess))
+    (args, m2, user_set_columns, (path, sess))
 }
 
 /// Settles what the parsed flags imply: ASCII on a terminal without UTF-8,
-/// the theme (`--no-color`, worm's palette, a random pick), the internal view
+/// the theme (`colorless`, worm's palette, a random pick), the internal view
 /// flags and the resolved columns.
-fn finish_args(args: &mut Args) -> anyhow::Result<()> {
+fn finish_args(args: &mut Args, colorless: bool) -> anyhow::Result<()> {
     // Auto-detect: force ASCII mode if terminal doesn't appear to support UTF-8
     if !args.ascii && !detect_unicode_terminal() {
         args.ascii = true;
     }
-    // --no-color implies nocolor theme
     use cli::{ThemeName, ViewMode};
-    if args.no_color {
+    if colorless {
         args.theme_name = ThemeName::Nocolor;
     }
     // Translate --view into internal bool flags used throughout the runtime

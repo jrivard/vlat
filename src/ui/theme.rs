@@ -23,8 +23,12 @@ pub struct Theme {
     // ── Theme identity ────────────────────────────────────────────────────────
     pub name: &'static str,
     /// No color at all: each frame is drawn in the terminal's own colors (see
-    /// `strip_colors`).  The colors below only decide what stands out.
+    /// `output_colors`).  The colors below only decide what stands out.
     pub plain: bool,
+    /// Shown on a light background, even if the terminal's is dark (on a light
+    /// one, every theme is).  The colors below are still for a black one, as
+    /// everything is drawn; `output_colors` turns them around.
+    pub light: bool,
 
     // ── RTT / latency coloring (stats line) ───────────────────────────────────
     pub rtt_normal: Color,   // unremarkable RTT text
@@ -101,6 +105,7 @@ pub struct Theme {
 pub(crate) fn color_to_rgb(c: Color) -> (u8, u8, u8) {
     match c {
         Color::Rgb(r, g, b) => (r, g, b),
+        Color::Black => (0, 0, 0),
         Color::Red => (210, 60, 60),
         Color::Yellow => (180, 180, 0),
         Color::Green => (60, 180, 60),
@@ -215,14 +220,15 @@ impl Theme {
         Self {
             name: "colorful",
             plain: false,
-            rtt_normal: Color::White,
-            rtt_warn: Color::Red,
-            rtt_alert_bg: Color::Red,
-            rtt_flash_bg: Color::LightRed,
-            rtt_good: Color::Green,
-            rtt_great_bg: Color::Green,
+            light: false,
+            rtt_normal: Color::Rgb(230, 230, 230),
+            rtt_warn: Color::Rgb(235, 160, 30),
+            rtt_alert_bg: Color::Rgb(200, 120, 0),
+            rtt_flash_bg: Color::Rgb(230, 130, 30),
+            rtt_good: Color::Rgb(60, 200, 90),
+            rtt_great_bg: Color::Rgb(60, 200, 90),
 
-            drop_color: Color::Red,
+            drop_color: Color::Rgb(220, 60, 60),
             drop_bar_dim: (100, 30, 30),
             drop_marker: (220, 60, 60),
             drop_bg_ascii: (100, 40, 55),
@@ -264,25 +270,34 @@ impl Theme {
             mode_tls: (160, 200, 255),
             mode_other: (160, 160, 160),
 
-            hostname: Color::Cyan,
-            hostname_flash_fg: Color::Black,
-            hostname_flash_bg: Color::Yellow,
-            resolving: Color::Cyan,
-            ip_change: Color::Yellow,
-            log_badge: Color::Green,
+            hostname: Color::Rgb(80, 200, 220),
+            hostname_flash_fg: Color::Rgb(0, 0, 0),
+            hostname_flash_bg: Color::Rgb(230, 200, 60),
+            resolving: Color::Rgb(80, 200, 220),
+            ip_change: Color::Rgb(230, 200, 60),
+            log_badge: Color::Rgb(60, 200, 90),
 
             uptime: (80, 80, 80),
             col_key_rule: (46, 46, 46),
             xaxis_dim: (80, 80, 80),
             status_sep: (80, 80, 80),
-            xaxis_now: Color::White,
+            xaxis_now: Color::Rgb(230, 230, 230),
             small_term: (160, 160, 160),
 
-            dlg_warning: Color::Yellow,
+            dlg_warning: Color::Rgb(230, 200, 60),
             dlg_timer: (120, 120, 120),
-            dlg_help_title: Color::Cyan,
-            dlg_help_key: Color::White,
+            dlg_help_title: Color::Rgb(80, 200, 220),
+            dlg_help_key: Color::Rgb(230, 230, 230),
             dlg_help_label: (160, 160, 160),
+        }
+    }
+
+    /// The full-color theme on a light background.
+    pub fn light() -> Self {
+        Self {
+            name: "light",
+            light: true,
+            ..Self::colorful()
         }
     }
 
@@ -296,6 +311,7 @@ impl Theme {
         Self {
             name: "okabe",
             plain: false,
+            light: false,
             rtt_normal: Color::White,
             rtt_warn: Color::Rgb(230, 159, 0),     // orange
             rtt_alert_bg: Color::Rgb(180, 80, 0),  // dark orange bg
@@ -376,6 +392,7 @@ impl Theme {
         Self {
             name: "worm",
             plain: false,
+            light: false,
             rtt_normal: Color::White,
             rtt_warn: Color::Rgb(255, 85, 85),
             rtt_alert_bg: Color::Rgb(170, 0, 0),
@@ -458,6 +475,7 @@ impl Theme {
         Self {
             name: "nord",
             plain: false,
+            light: false,
             rtt_normal: Color::Rgb(216, 222, 233), // snow storm
             rtt_warn: Color::Rgb(235, 203, 139),   // aurora yellow
             rtt_alert_bg: Color::Rgb(208, 135, 112), // aurora orange
@@ -537,6 +555,7 @@ impl Theme {
         Self {
             name: "gruvbox",
             plain: false,
+            light: false,
             rtt_normal: Color::Rgb(235, 219, 178), // fg #EBDBB2
             rtt_warn: Color::Rgb(250, 189, 47),    // bright yellow
             rtt_alert_bg: Color::Rgb(215, 153, 33),
@@ -617,6 +636,7 @@ impl Theme {
         Self {
             name: "dracula",
             plain: false,
+            light: false,
             rtt_normal: Color::Rgb(248, 248, 242), // fg
             rtt_warn: Color::Rgb(255, 184, 108),   // orange
             rtt_alert_bg: Color::Rgb(180, 100, 50),
@@ -697,6 +717,7 @@ impl Theme {
         Self {
             name: "solarized",
             plain: false,
+            light: false,
             rtt_normal: Color::Rgb(131, 148, 150), // base0
             rtt_warn: Color::Rgb(181, 137, 0),     // yellow
             rtt_alert_bg: Color::Rgb(203, 75, 22), // orange
@@ -773,6 +794,7 @@ impl Theme {
         Self {
             name: "highcontrast",
             plain: false,
+            light: false,
             rtt_normal: Color::White,
             rtt_warn: Color::Rgb(255, 220, 0), // pure yellow
             rtt_alert_bg: Color::Rgb(220, 100, 0),
@@ -849,6 +871,7 @@ impl Theme {
         Self {
             name: "phosphor",
             plain: false,
+            light: false,
             rtt_normal: Color::Rgb(255, 176, 0), // amber glow
             rtt_warn: Color::Rgb(255, 140, 0),   // orange-amber
             rtt_alert_bg: Color::Rgb(180, 80, 0),
@@ -925,6 +948,7 @@ impl Theme {
         Self {
             name: "retro",
             plain: false,
+            light: false,
             rtt_normal: Color::Rgb(100, 210, 55), // phosphor green
             rtt_warn: Color::Rgb(210, 165, 0),    // amber
             rtt_alert_bg: Color::Rgb(140, 85, 0),
@@ -1001,6 +1025,7 @@ impl Theme {
         Self {
             name: "greyscale",
             plain: false,
+            light: false,
             rtt_normal: Color::White,
             rtt_warn: Color::White,
             rtt_alert_bg: Color::DarkGray,
@@ -1088,35 +1113,6 @@ impl Theme {
     }
 }
 
-/// Backgrounds at least this bright stand out as highlights under the
-/// nocolor theme; darker ones are shading, and go.
-const HIGHLIGHT_LUMA: u32 = 96;
-
-/// Whether `bg` marks a highlight rather than shading, under nocolor.
-fn is_highlight(bg: Color) -> bool {
-    match bg {
-        Color::Reset | Color::Black | Color::DarkGray | Color::Indexed(0) => false,
-        Color::Rgb(r, g, b) => {
-            (299 * r as u32 + 587 * g as u32 + 114 * b as u32) / 1000 >= HIGHLIGHT_LUMA
-        }
-        _ => true,
-    }
-}
-
-/// Take every color out of a drawn frame, for the nocolor theme: text in the
-/// terminal's own colors, highlights in reverse video instead.  Bold, dim and
-/// the like stay.
-pub fn strip_colors(buf: &mut ratatui::buffer::Buffer) {
-    for cell in buf.content.iter_mut() {
-        let highlight = is_highlight(cell.bg);
-        cell.fg = Color::Reset;
-        cell.bg = Color::Reset;
-        if highlight {
-            cell.modifier.insert(ratatui::style::Modifier::REVERSED);
-        }
-    }
-}
-
 /// Square off rounded box corners, for `--ascii`: fonts that lack them often
 /// have the plain ones.
 pub fn square_corners(f: &mut ratatui::Frame) {
@@ -1129,41 +1125,5 @@ pub fn square_corners(f: &mut ratatui::Frame) {
             _ => continue,
         };
         cell.set_symbol(square);
-    }
-}
-
-/// Finish a frame drawn with `theme`: strip its colors if it has none.
-pub fn finish_frame(f: &mut ratatui::Frame, theme: &Theme) {
-    if theme.plain {
-        strip_colors(f.buffer_mut());
-    }
-}
-
-#[cfg(test)]
-mod strip_tests {
-    use super::*;
-    use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
-
-    #[test]
-    fn nocolor_keeps_highlights_as_reverse_video_and_drops_shading() {
-        let t = Theme::nocolor();
-        assert!(t.plain && !Theme::greyscale().plain);
-        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
-        // Plain colored text, a selection bar, an alert, and dark shading.
-        buf[(0, 0)].set_fg(Color::Rgb(200, 0, 0));
-        buf[(1, 0)].set_fg(Color::Black).set_bg(t.dlg_help_title);
-        buf[(2, 0)].set_bg(t.rtt_alert_bg).set_style(Modifier::BOLD);
-        buf[(3, 0)].set_bg(t.c(t.drop_bg_unicode));
-        strip_colors(&mut buf);
-        for x in 0..4 {
-            let cell = &buf[(x, 0)];
-            assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset), "cell {x}");
-        }
-        let reversed = |x| buf[(x, 0)].modifier.contains(Modifier::REVERSED);
-        assert_eq!(
-            (0..4).map(reversed).collect::<Vec<_>>(),
-            [false, true, true, false]
-        );
-        assert!(buf[(2, 0)].modifier.contains(Modifier::BOLD), "keeps bold");
     }
 }

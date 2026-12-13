@@ -104,7 +104,7 @@ impl App {
                 if args.ascii {
                     crate::ui::theme::square_corners(f);
                 }
-                crate::ui::theme::finish_frame(f, &args.theme);
+                crate::ui::output_colors::finish_frame(f, &args.theme);
             });
         }
         let show_all = self.fullscreen_all || (args.fullscreen && disp.len() > 1);
@@ -126,7 +126,7 @@ impl App {
             if args.ascii {
                 crate::ui::theme::square_corners(f);
             }
-            crate::ui::theme::finish_frame(f, &args.theme);
+            crate::ui::output_colors::finish_frame(f, &args.theme);
         })
     }
 

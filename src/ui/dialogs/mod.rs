@@ -204,6 +204,7 @@ pub const HELP_THEMES: &[&str] = &[
     "solarized",
     "okabe",
     "highcontrast",
+    "light",
     "phosphor",
     "retro",
     "greyscale",

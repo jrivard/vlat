@@ -43,4 +43,6 @@ pub mod session;
 #[cfg(feature = "native")]
 pub mod signals;
 #[cfg(feature = "native")]
+pub mod term_background;
+#[cfg(feature = "native")]
 pub mod welcome;

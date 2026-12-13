@@ -214,12 +214,13 @@ AUTHOR:
 ";
 
 pub fn vlat_styles() -> clap::builder::styling::Styles {
-    use clap::builder::styling::{AnsiColor, Effects, Styles};
+    use clap::builder::styling::{AnsiColor, Effects, Style, Styles};
+    // Plain bold rather than white, which is lost on a light terminal.
     Styles::styled()
         .header(AnsiColor::Cyan.on_default() | Effects::BOLD)
         .usage(AnsiColor::Cyan.on_default() | Effects::BOLD)
-        .literal(AnsiColor::White.on_default() | Effects::BOLD)
-        .placeholder(AnsiColor::White.on_default() | Effects::BOLD)
+        .literal(Style::new().bold())
+        .placeholder(Style::new().bold())
 }
 
 /// Parse a duration string: plain number = seconds, or suffix with ms/s/m/h,
@@ -410,6 +411,8 @@ pub enum ThemeName {
     Okabe,
     /// Maximum saturation for high-contrast environments
     Highcontrast,
+    /// Full color on a light background, whatever the terminal's
+    Light,
     /// Amber phosphor CRT monitor - warm monochrome
     Phosphor,
     /// Retro green phosphor + amber CRT - classic 80s terminal
@@ -426,6 +429,14 @@ pub enum ThemeName {
     Random,
 }
 
+/// `--background`: what the terminal's own background is.
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
+pub enum BackgroundArg {
+    Auto,
+    Light,
+    Dark,
+}
+
 impl ThemeName {
     /// Build the corresponding `Theme` value.
     pub fn to_theme(&self) -> Theme {
@@ -437,6 +448,7 @@ impl ThemeName {
             ThemeName::Solarized => Theme::solarized(),
             ThemeName::Okabe => Theme::okabe(),
             ThemeName::Highcontrast => Theme::highcontrast(),
+            ThemeName::Light => Theme::light(),
             ThemeName::Phosphor => Theme::phosphor(),
             ThemeName::Retro => Theme::retro(),
             ThemeName::Greyscale => Theme::greyscale(),
@@ -458,9 +470,10 @@ impl ThemeName {
             4 => ThemeName::Solarized,
             5 => ThemeName::Okabe,
             6 => ThemeName::Highcontrast,
-            7 => ThemeName::Phosphor,
-            8 => ThemeName::Retro,
-            9 => ThemeName::Greyscale,
+            7 => ThemeName::Light,
+            8 => ThemeName::Phosphor,
+            9 => ThemeName::Retro,
+            10 => ThemeName::Greyscale,
             _ => ThemeName::Nocolor,
         }
     }
@@ -805,6 +818,16 @@ pub struct Args {
     )]
     pub theme_name: ThemeName,
 
+    /// Terminal background the colors are fitted to. auto asks the terminal, and
+    /// assumes dark if it doesn't say
+    #[arg(
+        long = "background",
+        value_enum,
+        default_value = "auto",
+        overrides_with = "background"
+    )]
+    pub background: BackgroundArg,
+
     /// Scatter view: metric for the X axis (also changeable in-app with 'a')
     #[arg(long = "scatter-x", value_enum, default_value = "avg")]
     pub scatter_x: ScatterAxis,
@@ -829,7 +852,8 @@ pub struct Args {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     pub keys: bool,
 
-    /// Disable colour output (equivalent to --theme nocolor)
+    /// Disable colour output (equivalent to --theme nocolor). Setting the NO_COLOR
+    /// environment variable does the same, unless a theme is chosen
     #[arg(long)]
     pub no_color: bool,
 
