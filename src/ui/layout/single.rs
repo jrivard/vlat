@@ -24,8 +24,8 @@ use crate::ui::ViewCtx;
 use crate::ui::{
     show_dups_any,
     widgets::{
-        build_events_lead_spans, build_header_line, build_stats_line, build_status_badge_spans,
-        build_target_sparkline_spans, SINGLE_RECENT_MAX_W, TARGET_SPARK_MIN,
+        build_header_line, build_stats_line, build_status_badge_spans,
+        build_target_sparkline_spans, quality_span, SINGLE_RECENT_MAX_W, TARGET_SPARK_MIN,
     },
 };
 use ratatui::{
@@ -99,10 +99,13 @@ fn compute_single_layout(
     // slot it doesn't render itself (the avg column reuses cw.rtt's width, so that
     // width has to be settled before the status line below can borrow it).
     let stats_budget = content_w2 + crate::ui::STATUS_BADGE_W + col_widths.rtt.active_w();
-    // Events are drawn on the header line (see `push_events_and_status`), so they
-    // take no room here.
+    // Quality (like the status text) is drawn on the header line (see `push_verdicts`) and events aren't
+    // shown in this view, so they take no room here.
     let stats_cw = crate::ui::ColWidths {
         events: None,
+        quality: None,
+        status: None,
+        p95: col_widths.p95.clone().filter(|_| args.single_p95),
         ..col_widths.clone()
     };
     let effective_cw = stats_cw.with_budget(stats_budget, show_drp, show_dup);
@@ -129,15 +132,16 @@ fn compute_single_layout(
     if show_dup {
         stat_items.push(StatItem::Dup);
     }
-    // Status and events are drawn on the header line, not as stat-row items.
-    // Quality, the one word among the numbers, goes last.
-    let (quality, numbers): (Vec<_>, Vec<_>) = effective_cw
+    // Status and quality are drawn on the header line, and events not at all.
+    let shown = args.single_extra_stats();
+    let not_stats = [ExtraStat::Status, ExtraStat::Events, ExtraStat::Quality];
+    for stat in effective_cw
         .stat_order
         .iter()
-        .filter(|s| !matches!(s, ExtraStat::Status | ExtraStat::Events))
-        .cloned()
-        .partition(|s| *s == ExtraStat::Quality);
-    stat_items.extend(numbers.into_iter().chain(quality).map(StatItem::Extra));
+        .filter(|s| shown.contains(s) && !not_stats.contains(s))
+    {
+        stat_items.push(StatItem::Extra(stat.clone()));
+    }
     let stat_pages = pack_stat_pages(stat_items, content_w2, |item| {
         single_stat_item_w(item, &effective_cw, gap)
     });
@@ -191,9 +195,8 @@ fn single_stat_item_w(item: &StatItem, cw: &crate::ui::ColWidths, gap: usize) ->
         StatItem::Extra(ExtraStat::Srtt) => (5, cw.srtt.as_ref().map_or(0, |c| c.active_w())),
         StatItem::Extra(ExtraStat::Seen) => (5, cw.seen.unwrap_or(0)), // "seen "
         StatItem::Extra(ExtraStat::Lost) => (5, cw.lost.unwrap_or(0)), // "lost "
-        StatItem::Extra(ExtraStat::Quality) => (8, cw.quality.map_or(0, |w| w + 1)), // "quality " + padded word
-        StatItem::Extra(ExtraStat::Jitpct) => (5, cw.jitpct.unwrap_or(0)),           // "jit% "
-        StatItem::Extra(ExtraStat::Loss) => (6, cw.loss.unwrap_or(0)),               // "loss% "
+        StatItem::Extra(ExtraStat::Jitpct) => (5, cw.jitpct.unwrap_or(0)), // "jit% "
+        StatItem::Extra(ExtraStat::Loss) => (6, cw.loss.unwrap_or(0)), // "loss% "
         StatItem::Extra(_) => (0, 0),
     };
     if label_w == 0 && val_w == 0 {
@@ -349,7 +352,7 @@ fn render_single_waiting(
                     .fg(args.theme.drop_color)
                     .add_modifier(Modifier::BOLD),
             ));
-            push_events_and_status(&mut line, state, ctx);
+            push_verdicts(&mut line, state, args);
         } else {
             let spin_tick = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -534,8 +537,8 @@ fn render_single_nominal(
 }
 
 /// The probe-status text for the single view's header line. The quality word
-/// is left out while the quality column is on: the stat rows below already
-/// show it, so the text would only repeat it.
+/// is left out while the quality column is on: it's already right before this
+/// text, which would only repeat it.
 fn single_status_spans(state: &TargetState, args: &crate::cli::Args) -> Vec<Span<'static>> {
     let summary = crate::ui::StatusSummary::from_state(
         state,
@@ -547,27 +550,17 @@ fn single_status_spans(state: &TargetState, args: &crate::cli::Args) -> Vec<Span
     crate::ui::probe_status_spans(&summary, args.ascii, &args.theme, Style::default())
 }
 
-/// Ends the header line, after the up/down badge: the unlabelled events cell,
-/// then the probe summary, each only if its column is on (the column dialog's
-/// 'status' row controls the summary here, via `args.single_status`). The cell
-/// is padded to a fixed width, so the summary holds still.
-fn push_events_and_status(line: &mut Line<'static>, state: &TargetState, ctx: &ViewCtx) {
-    let args = ctx.args;
-    let events = build_events_lead_spans(
-        state,
-        ctx.col_widths,
-        args.ascii,
-        &args.theme,
-        args.graph_interval,
-    );
-    if events.is_empty() {
+/// Ends the header line, after the up/down badge: the quality word and the probe
+/// summary, unlabelled and each only if its column is on (the column dialog's
+/// 'status' row controls the summary here, via `args.single_status`).
+fn push_verdicts(line: &mut Line<'static>, state: &TargetState, args: &Args) {
+    // The UP badge ends with a space of its own.
+    let gap = if state.is_currently_down() { "  " } else { " " };
+    line.spans.push(Span::raw(gap));
+    if args.extra_stats.contains(&ExtraStat::Quality) {
+        line.spans
+            .push(quality_span(state, args.ascii, &args.theme));
         line.spans.push(Span::raw("  "));
-    } else {
-        // The UP badge ends with a space of its own.
-        if state.is_currently_down() {
-            line.spans.push(Span::raw(" "));
-        }
-        line.spans.extend(events);
     }
     if args.single_status {
         line.spans.extend(single_status_spans(state, args));
@@ -575,7 +568,7 @@ fn push_events_and_status(line: &mut Line<'static>, state: &TargetState, ctx: &V
 }
 
 /// The status line under the history rows: name/address, then the up/down
-/// badge (or DOWN) and, when enabled, the events and the probe summary.
+/// badge (or DOWN) and, when enabled, the quality word and probe summary.
 fn single_status_line(
     state: &TargetState,
     mode_label: &str,
@@ -604,7 +597,7 @@ fn single_status_line(
             args.ascii,
         ));
     }
-    push_events_and_status(&mut line, state, ctx);
+    push_verdicts(&mut line, state, args);
     line
 }
 
@@ -703,14 +696,15 @@ mod single_view_layout_tests {
     use ratatui::{backend::TestBackend, Terminal};
     use std::time::Duration;
 
+    /// The default columns, with the status text on.
+    const WITH_STATUS: &[&str] = &["--columns", "default,status"];
+
     fn render_single_with_args(width: u16, height: u16, extra: &[&str]) -> String {
         let mut argv = vec!["vlat", "127.0.0.1", "-v", "single"];
         argv.extend_from_slice(extra);
         let mut args = Args::parse_from(argv);
         args.theme = args.theme_name.to_theme();
-        let (stats, vis) = crate::cli::resolve_columns(&args.extra_stats).unwrap();
-        args.extra_stats = stats;
-        args.column_vis = vis;
+        args.settle_columns().unwrap();
 
         let mut state = TargetState::new("127.0.0.1".to_string());
         for seq in 0..6usize {
@@ -722,7 +716,7 @@ mod single_view_layout_tests {
         let col_widths = crate::ui::compute_col_widths(
             &states,
             args.is_window(),
-            &args.extra_stats,
+            &args.single_extra_stats(),
             &args.hidden_base_stats,
             args.ipv6,
             &args.column_vis,
@@ -775,19 +769,13 @@ mod single_view_layout_tests {
         argv.extend_from_slice(extra);
         let mut args = Args::parse_from(argv);
         args.theme = args.theme_name.to_theme();
-        let (stats, vis) = crate::cli::resolve_columns(&args.extra_stats).unwrap();
-        args.extra_stats = stats;
-        args.column_vis = vis;
-        // Mirrors main.rs: an explicit --columns decides the single view's status text.
-        if extra.contains(&"--columns") {
-            args.single_status = args.extra_stats.contains(&crate::cli::ExtraStat::Status);
-        }
+        args.settle_columns().unwrap();
 
         let states = vec![state];
         let col_widths = crate::ui::compute_col_widths(
             &states,
             args.is_window(),
-            &args.extra_stats,
+            &args.single_extra_stats(),
             &args.hidden_base_stats,
             args.ipv6,
             &args.column_vis,
@@ -861,7 +849,7 @@ mod single_view_layout_tests {
         state.record_sent(1);
         state.record_sent(2);
 
-        let out = render_single_state(100, 20, &[], state);
+        let out = render_single_state(100, 20, WITH_STATUS, state);
         let non_blank: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(
             non_blank.len(),
@@ -881,35 +869,25 @@ mod single_view_layout_tests {
     }
 
     #[test]
-    fn events_sit_between_the_badge_and_the_status_text() {
-        let state = |results: &[bool]| {
+    fn events_are_not_shown_in_the_single_view() {
+        for (results, badge) in [(&[true, false, true][..], "UP"), (&[true, false], "DOWN")] {
             let mut state = TargetState::new("127.0.0.1".to_string());
             state.current_ip = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
             for (seq, up) in results.iter().enumerate() {
                 state.record_sent(seq);
                 state.record_result(seq, if *up { Ok(12.3) } else { Err(()) }, 0, false);
             }
-            state
-        };
-        // What follows the badge on its line; no other line has any events.
-        let after = |badge: &str, extra: &[&str], results: &[bool]| {
-            let out = render_single_state(120, 20, extra, state(results));
-            assert!(!out.contains("events"), "no label: {out}");
-            let line = out.lines().find(|l| l.contains(badge)).expect("a badge");
-            let (_, rest) = line.split_once(badge).unwrap();
-            rest.trim_end().to_string()
-        };
-        let up = after("UP", &[], &[true, true, true]);
-        assert!(up.starts_with(" \u{b7}   ok"), "{up:?}");
-        let dropped = after("UP", &[], &[true, false, true]);
-        assert!(dropped.starts_with(" \u{2715}   "), "{dropped:?}");
-        let down = after("DOWN", &[], &[true, true, false]);
-        assert!(down.starts_with(" \u{2715}   "), "{down:?}");
-        let never_up = after("DOWN", &[], &[false]);
-        assert!(never_up.starts_with(" \u{2715}   "), "{never_up:?}");
-        // Nothing there with the column off.
-        let off = after("UP", &["--columns", "status,p95"], &[true, false, true]);
-        assert!(off.starts_with("   recovering"), "{off:?}");
+            // On by default, and when asked for.
+            for extra in [&[][..], &["--columns", "default,events"]] {
+                let out = render_single_state(120, 20, extra, state.clone());
+                let top = out.lines().next().unwrap();
+                assert!(
+                    top.trim_end().ends_with(&format!("{badge}  probing")),
+                    "{top:?}"
+                );
+                assert!(!out.contains("events"), "{out}");
+            }
+        }
     }
 
     #[test]
@@ -919,7 +897,7 @@ mod single_view_layout_tests {
         state.record_sent(0);
         state.record_result(0, Err(()), 0, false); // times out - still never had a successful reply
 
-        let out = render_single_state(100, 20, &[], state);
+        let out = render_single_state(100, 20, WITH_STATUS, state);
         let non_blank: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(
             non_blank.len(),
@@ -1006,7 +984,7 @@ mod single_view_layout_tests {
         state.record_sent(0);
         state.record_result(0, Ok(12.3), 0, false);
 
-        let extra = ["--history-rows", "10"];
+        let extra = ["--history-rows", "10", "--columns", "default,status"];
         let (width, height) = (100u16, 20u16);
         let status_row = |out: &str| {
             out.lines()
@@ -1074,7 +1052,7 @@ mod single_view_layout_tests {
         state.record_sent(0);
         state.record_result(0, Err(()), 0, false);
 
-        let out = render_single_state(100, 20, &[], state);
+        let out = render_single_state(100, 20, WITH_STATUS, state);
         let non_blank: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(non_blank.len(), 1);
         assert!(
@@ -1104,7 +1082,7 @@ mod single_view_layout_tests {
         state.record_result(2, Err(()), 0, false); // now down, having been up before
         state.last_up = state.last_up.map(|t| t - Duration::from_secs(30));
 
-        let out = render_single_state(100, 20, &[], state);
+        let out = render_single_state(100, 20, WITH_STATUS, state);
         assert!(
             out.contains("last success 30s ago"),
             "should say when it last replied once down long enough: {out:?}"
@@ -1124,7 +1102,7 @@ mod single_view_layout_tests {
         state.record_sent(1);
         state.record_result(1, Err(()), 0, false); // just went down
 
-        let out = render_single_state(100, 20, &[], state);
+        let out = render_single_state(100, 20, WITH_STATUS, state);
         // The verdict agrees with the badge at once; only its duration waits to settle.
         assert!(
             out.contains("down \u{00b7} "),
@@ -1145,7 +1123,7 @@ mod single_view_layout_tests {
         state.record_sent(1);
         state.record_result(1, Err(()), 0, false); // now down
 
-        let out = render_single_state(100, 20, &[], state);
+        let out = render_single_state(100, 20, WITH_STATUS, state);
         let status_line = out
             .lines()
             .find(|l| l.contains("last success"))
@@ -1169,7 +1147,7 @@ mod single_view_layout_tests {
         state.record_sent(1);
         state.record_result(1, Ok(13.0), 0, false);
 
-        let out = render_single_state(100, 20, &[], state);
+        let out = render_single_state(100, 20, WITH_STATUS, state);
         assert!(
             !out.contains("last seen") && !out.contains("last down"),
             "no down suffix while currently up: {out:?}"
@@ -1223,15 +1201,20 @@ mod single_view_layout_tests {
         };
         let out = render_single_state(120, 20, &["--columns", "default,quality"], jittery());
         assert!(
-            out.contains("quality jittery"),
-            "labelled word in the stats rows: {out:?}"
+            out.lines().next().unwrap().contains("UP  jittery"),
+            "the bare word after the badge: {out:?}"
         );
-        // Once only: the status text on the header line leaves the word to the column.
+        // Once only: the status text leaves the word to the column.
         assert_eq!(out.matches("jittery").count(), 1, "{out:?}");
         // With the column off, the status text carries it instead.
         let out = render_single_state(120, 20, &["--columns", "status,p95"], jittery());
         assert_eq!(out.matches("jittery").count(), 1, "{out:?}");
         assert!(out.contains("ok, jittery"), "{out:?}");
+
+        // The status text, when that's on too, follows it.
+        let extra = ["--columns", "default,status"];
+        let out = render_single_state(120, 20, &extra, jittery());
+        assert!(out.contains("jittery  ok \u{b7} no loss"), "{out:?}");
 
         // Too few replies to judge yet.
         let mut few = TargetState::new("127.0.0.1".to_string());
@@ -1241,11 +1224,11 @@ mod single_view_layout_tests {
             few.record_result(seq, Ok(10.0), 0, false);
         }
         let out = render_single_state(120, 20, &["--columns", "default,quality"], few);
-        assert!(out.contains("quality ~"), "{out:?}");
+        assert!(out.contains("UP  probing"), "{out:?}");
     }
 
     #[test]
-    fn status_text_is_on_by_default_and_follows_the_status_column() {
+    fn status_text_is_off_by_default_and_follows_the_status_column() {
         let mut state = TargetState::new("127.0.0.1".to_string());
         state.current_ip = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
         state.record_sent(0);
@@ -1253,16 +1236,15 @@ mod single_view_layout_tests {
         state.record_sent(1);
         state.record_result(1, Ok(13.0), 0, false);
 
-        // On by default in the single view (though `status` isn't a default list column),
-        // drawn once on the header line.
+        // Off by default.
         let out_default = render_single_state(100, 20, &[], state.clone());
         assert_eq!(
             out_default.matches("no loss for").count(),
-            1,
-            "status text should be on by default, once: {out_default:?}"
+            0,
+            "status text should be off by default: {out_default:?}"
         );
 
-        // Enabling the column explicitly doesn't add a second copy in the stats rows.
+        // With the column on, it's drawn once, on the header line: not in the stats rows too.
         let out_on = render_single_state(100, 20, &["--columns", "default,status"], state.clone());
         assert_eq!(
             out_on.matches("no loss for").count(),
@@ -1288,7 +1270,11 @@ mod single_view_layout_tests {
         // test - specifically about history-row/status/stats/bar ordering -
         // asks for some history rows explicitly rather than relying on render_single.
         // The recent-trend bar is already in the default --columns set.
-        let out = render_single_with_args(100, 20, &["--history-rows", "10"]);
+        let out = render_single_with_args(
+            100,
+            20,
+            &["--history-rows", "10", "--columns", "default,status"],
+        );
         let lines: Vec<&str> = out.lines().collect();
 
         // The 6 samples sit at the bottom of the 10 reserved rows, right above
@@ -1422,9 +1408,7 @@ mod single_view_layout_tests {
             "999",
         ]);
         args.theme = args.theme_name.to_theme();
-        let (stats, vis) = crate::cli::resolve_columns(&args.extra_stats).unwrap();
-        args.extra_stats = stats;
-        args.column_vis = vis;
+        args.settle_columns().unwrap();
         let mut state = TargetState::new("127.0.0.1".to_string());
         for seq in 0..50usize {
             state.record_sent(seq);
@@ -1434,7 +1418,7 @@ mod single_view_layout_tests {
         let col_widths = crate::ui::compute_col_widths(
             &states,
             args.is_window(),
-            &args.extra_stats,
+            &args.single_extra_stats(),
             &args.hidden_base_stats,
             args.ipv6,
             &args.column_vis,

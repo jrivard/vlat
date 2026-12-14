@@ -501,6 +501,24 @@ fn extra_label(stat: &ExtraStat) -> (&'static str, &'static str, &'static str) {
 }
 
 /// A per-target statistic, e.g. `TargetState::win_p95`.
+/// The quality column's word, in its color.
+pub fn quality_span(s: &TargetState, ascii: bool, theme: &Theme) -> Span<'static> {
+    let cell = crate::ui::probe_quality_cell(s);
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let style = match cell {
+        QualityCell::NoData => dim,
+        _ if s.overdue => Style::default().fg(Color::DarkGray), // not confirmed right now
+        QualityCell::NoReply | QualityCell::Struggling => Style::default().fg(theme.drop_color),
+        QualityCell::Lossy => Style::default().fg(theme.rtt_warn),
+        QualityCell::Good => dim.fg(theme.rtt_good),
+        QualityCell::Word(Quality::Slow | Quality::Degraded, _) => {
+            Style::default().fg(theme.rtt_warn)
+        }
+        QualityCell::Word(_, _) => Style::default().fg(theme.ip_change),
+    };
+    Span::styled(cell.text(ascii), style)
+}
+
 type StatFn = fn(&TargetState) -> f64;
 
 /// Settings and styles shared by the parts of one stats line.
@@ -890,28 +908,11 @@ impl StatsLine<'_> {
 
     fn push_quality(&self, spans: &mut Vec<Span<'static>>) {
         let Some(q_w) = self.cw.quality else { return };
-        let theme = self.theme;
         // Self-explanatory word, so no glyph (like status). Left-aligned free text.
-        if self.verbose_labels {
-            spans.push(Span::styled("quality ", self.dim));
-        }
-        let cell = crate::ui::probe_quality_cell(self.s);
-        let style = match cell {
-            QualityCell::NoData => self.dim,
-            _ if self.s.overdue => Style::default().fg(Color::DarkGray), // not confirmed right now
-            QualityCell::NoReply | QualityCell::Struggling => Style::default().fg(theme.drop_color),
-            QualityCell::Lossy => Style::default().fg(theme.rtt_warn),
-            QualityCell::Good => Style::default()
-                .fg(theme.rtt_good)
-                .add_modifier(Modifier::DIM),
-            QualityCell::Word(Quality::Slow | Quality::Degraded, _) => {
-                Style::default().fg(theme.rtt_warn)
-            }
-            QualityCell::Word(_, _) => Style::default().fg(theme.ip_change),
-        };
+        let word = quality_span(self.s, self.ascii, self.theme);
         spans.push(Span::styled(
-            format!("{:<w$}", cell.text(self.ascii), w = q_w + 1),
-            style,
+            format!("{:<w$}", word.content, w = q_w + 1),
+            word.style,
         )); // +1: see status
     }
 

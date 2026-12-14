@@ -99,15 +99,17 @@ pub const GRADE_FLAPPING_OUTAGES: usize = 2;
 // recent behaviour: they judge only the last GRADE_SPAN_SECS (or more, see below) of the stats
 // window (all of it, if shorter), whatever --window is. Lifetime mode keeps a
 // window of this length for them.
-pub const GRADE_SPAN_SECS: u64 = 300;
+pub const GRADE_SPAN_SECS: u64 = 120;
 // Slow pollers need longer to collect enough results to grade, so the span is
 // at least this many probe intervals (`state::grade_span_secs`). Above
 // GRADE_LOSS_MIN_SAMPLES, so uneven arrival times don't take the count below it.
 pub const GRADE_SPAN_PROBES: u64 = 25;
 // Quality grades judge every reply in the grading span (above), and jitpct
 // every reply in the stats window (or the whole run); both need at least this
-// many to say anything.
-pub const GRADE_QUALITY_MIN_SAMPLES: usize = 10;
+// many to say anything. If some probes were lost, the quality column waits
+// for GRADE_QUALITY_MIN_LOSSY, when heavy loss can be told from a blip.
+pub const GRADE_QUALITY_MIN_SAMPLES: usize = 5;
+pub const GRADE_QUALITY_MIN_LOSSY: usize = GRADE_EARLY_LOSS_MIN_SAMPLES;
 // Their medians are cached per target. Up to GRADE_MEDIANS_FULL_N replies they
 // are re-sorted on every update; beyond that, at most once per
 // GRADE_MEDIANS_REFRESH_SECS per GRADE_MEDIANS_FULL_N replies, capped at
@@ -130,8 +132,8 @@ pub const GRADE_DEGRADED_STAY_MS: f64 = 3.0;
 // jittery: median probe-to-probe jitter vs median RTT.
 pub const GRADE_JITTERY_ENTER_RATIO: f64 = 0.3;
 pub const GRADE_JITTERY_STAY_RATIO: f64 = 0.2;
-pub const GRADE_JITTERY_ENTER_MS: f64 = 2.0;
-pub const GRADE_JITTERY_STAY_MS: f64 = 1.5;
+pub const GRADE_JITTERY_ENTER_MS: f64 = 5.0;
+pub const GRADE_JITTERY_STAY_MS: f64 = 3.0;
 // spiky: p99 vs median RTT - mostly fine, with occasional big outliers.
 pub const GRADE_SPIKY_ENTER_RATIO: f64 = 4.0;
 pub const GRADE_SPIKY_STAY_RATIO: f64 = 3.0;

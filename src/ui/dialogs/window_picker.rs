@@ -337,12 +337,12 @@ mod window_picker_tests {
         );
         assert_eq!(
             effects(3600, Some(1800), "0"),
-            ["covers the whole run; going back starts from only 5m", ""]
+            ["covers the whole run; going back starts from only 2m", ""]
         );
-        assert_eq!(effects(300, None, "0"), ["covers the whole run", ""]);
+        assert_eq!(effects(120, None, "0"), ["covers the whole run", ""]);
         assert_eq!(
             effects(0, None, "1h"),
-            ["starts from the last 5m, then fills up to 1h", ""]
+            ["starts from the last 2m, then fills up to 1h", ""]
         );
         let mut slow = WindowPicker::new(0, None).kept(1_500);
         type_str(&mut slow, "1h");
@@ -391,7 +391,7 @@ mod window_picker_tests {
             p.handle_key(KeyCode::Up);
             let lifetime = render(&p, 80, ascii);
             assert!(
-                lifetime.contains("going back starts from only 5m"),
+                lifetime.contains("going back starts from only 2m"),
                 "{lifetime}"
             );
             assert_eq!(rows(&lifetime), WINDOW_PICKER_H);

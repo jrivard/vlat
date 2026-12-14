@@ -251,6 +251,32 @@ fn merge_defaults(existing: &str, keys: &[DefaultsKey]) -> Vec<String> {
     new_lines
 }
 
+/// `--columns` for the current extra columns. Given as additions to `default`
+/// where possible: naming p95 would turn it on in the single view.
+fn columns_value(args: &crate::cli::Args) -> String {
+    let mut stats = args.extra_stats.clone();
+    let default = crate::cli::default_extra_stats();
+    let mut names = Vec::new();
+    if default.iter().all(|s| stats.contains(s)) {
+        stats.retain(|s| !default.contains(s));
+        names.push("default");
+    }
+    let single = [
+        (ExtraStat::Status, args.single_status),
+        (ExtraStat::P95, args.single_p95),
+    ];
+    for (stat, on) in single {
+        if on && !stats.contains(&stat) {
+            stats.push(stat);
+        }
+    }
+    names.extend(stats.iter().map(ExtraStat::cli_name));
+    if names.is_empty() {
+        return "none".to_string();
+    }
+    names.join(",")
+}
+
 pub(super) fn make_save_defaults_dialog(
     view: Option<ViewMode>,
     sort: SortMode,
@@ -261,16 +287,7 @@ pub(super) fn make_save_defaults_dialog(
     let config_path = writable_config_path();
     let has_view = view.is_some();
 
-    // Build CLI string for current extra_stats
-    let cols_cli = if extra_stats.is_empty() {
-        "none".to_string()
-    } else {
-        extra_stats
-            .iter()
-            .map(ExtraStat::cli_name)
-            .collect::<Vec<_>>()
-            .join(",")
-    };
+    let cols_cli = columns_value(args);
 
     // Delta from the default set
     let default_cols = crate::cli::default_extra_stats();
@@ -468,5 +485,42 @@ mod defaults_file_scale_tests {
         std::fs::write(&path, "--max-range=300\n").unwrap();
         assert_eq!(read_defaults_file(&path).scale, Some(300.0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod columns_value_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn saved_columns_come_back_the_same_in_every_view() {
+        let parse = |columns: &str| {
+            let mut args = crate::cli::Args::parse_from(["vlat", "h", "--columns", columns]);
+            args.settle_columns().unwrap();
+            args
+        };
+        for (given, saved) in [
+            ("default", "default"),
+            ("default,mtr", "default,mtr"),
+            ("default,p95", "default,p95"),
+            ("default,status", "default,status"),
+            ("none", "none"),
+            ("recent,mtr", "mtr,recent"),
+        ] {
+            let args = parse(given);
+            assert_eq!(columns_value(&args), saved);
+            let back = parse(saved);
+            assert_eq!(back.extra_stats, args.extra_stats, "{given}");
+            assert_eq!(
+                back.single_extra_stats(),
+                args.single_extra_stats(),
+                "{given}"
+            );
+        }
+        // Turned on in the single view's column dialog.
+        let mut args = parse("default");
+        args.single_p95 = true;
+        assert_eq!(columns_value(&args), "default,p95");
     }
 }

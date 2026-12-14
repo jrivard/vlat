@@ -165,7 +165,7 @@ fn explain_numerical_stats(st: ExplainStyle) {
         st.bld("ℓ")
     );
     println!(
-        "    {}  quality slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (~ = too soon)  (*)",
+        "    {}  quality slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (probing = too soon to tell)  (*)",
         st.bld("◇")
     );
     println!("    {}  p01     1st-percentile RTT", st.bld("₀"));
@@ -922,11 +922,6 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     );
     let colorless = starts_colorless(&args, &matches);
     finish_args(&mut args, colorless)?;
-    // The single view has its own flag for the status text, off by default; an
-    // explicit --columns decides it.
-    if user_set_columns {
-        args.single_status = args.extra_stats.contains(&cli::ExtraStat::Status);
-    }
     // Saved runtime column state ('c' dialog) isn't CLI-expressible - apply it
     // after resolve_columns, unless the user passed --columns explicitly.
     let is_restart = restart_loaded.is_some();
@@ -1280,7 +1275,7 @@ fn finish_args(args: &mut Args, colorless: bool) -> anyhow::Result<()> {
         args.theme_name = all[idx].clone();
     }
     args.theme = args.theme_name.to_theme();
-    (args.extra_stats, args.column_vis) = cli::resolve_columns(&args.extra_stats)?;
+    args.settle_columns()?;
     Ok(())
 }
 

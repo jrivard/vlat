@@ -331,7 +331,7 @@ mod window_label_tests {
         let q = args(&["-w", "1h", "--columns", "default,quality"]);
         assert_eq!(
             window_label_text(&fed(3_600, 3_600, now), &q, now, true),
-            "1h window \u{00b7} quality 5m"
+            "1h window \u{00b7} quality 2m"
         );
         let short = args(&["-w", "2m", "--columns", "default,quality"]);
         assert_eq!(
@@ -358,7 +358,7 @@ mod window_label_tests {
         let q = "lifetime \u{00b7} quality";
         assert_eq!(label(&["-w", "0", "-i", "60s"], &[]), format!("{q} 25m"));
         assert_eq!(label(&["-w", "0"], &[60_000]), format!("{q} 25m"));
-        assert_eq!(label(&["-w", "0"], &[1_000, 60_000]), format!("{q} 5m-25m"));
+        assert_eq!(label(&["-w", "0"], &[1_000, 60_000]), format!("{q} 2m-25m"));
         // The window is shorter than the span: nothing to add.
         assert!(!label(&["-w", "20m"], &[60_000]).contains("quality"));
     }
@@ -377,7 +377,7 @@ mod window_label_tests {
         );
         assert_eq!(
             window_label_text(&[], &args(&["-w", "0"]), now, true),
-            "lifetime \u{00b7} quality 5m",
+            "lifetime \u{00b7} quality 2m",
             "quality is in the default set"
         );
         assert_eq!(
@@ -387,7 +387,7 @@ mod window_label_tests {
                 now,
                 true
             ),
-            "lifetime \u{00b7} quality 5m"
+            "lifetime \u{00b7} quality 2m"
         );
         assert_eq!(
             window_label_text(
@@ -396,7 +396,7 @@ mod window_label_tests {
                 now,
                 true
             ),
-            "lifetime - status/quality 5m"
+            "lifetime - status/quality 2m"
         );
         assert_eq!(
             window_label_text(&[], &args(&["-w", "0"]), now, false),

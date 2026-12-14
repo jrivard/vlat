@@ -37,6 +37,9 @@ pub const STAT_TOGGLE_DIALOG_H: u16 =
 /// masks) - the single view never draws the range bar.
 pub const STAT_TOGGLE_BAR_ROW: usize = 21;
 
+/// Column id of `events`, which the single view doesn't draw either.
+pub const STAT_TOGGLE_EVENTS_ROW: usize = 26;
+
 /// Dialog row order, as column ids. Ids are stable (they index the masks,
 /// `symbols`/`rows` below and `EXTRA_STAT_ALL`: 0-4 identity, 5-8 base stats,
 /// 9-26 extras); this table only decides where each one is drawn. Rows follow
@@ -68,7 +71,7 @@ pub fn stat_toggle_id(cursor: usize) -> usize {
 /// Rows of the column dialog that `view` can't display (bit i = row i).
 pub fn stat_toggles_not_in_view(view: ViewMode) -> u32 {
     if view == ViewMode::Single {
-        1 << STAT_TOGGLE_BAR_ROW
+        1 << STAT_TOGGLE_BAR_ROW | 1 << STAT_TOGGLE_EVENTS_ROW
     } else {
         0
     }

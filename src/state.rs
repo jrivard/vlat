@@ -1820,7 +1820,7 @@ mod tests {
             s
         };
         // Too few replies to judge.
-        assert_eq!(fill(&[10.0; 5]).win_jitter_pct(), None);
+        assert_eq!(fill(&[10.0; 4]).win_jitter_pct(), None);
 
         // Steady 10ms with one 1000ms outlier: cv blows up, relative jitter stays ~0.
         let mut steady = vec![10.0; 40];
@@ -2585,7 +2585,7 @@ mod window_tests {
 
     #[test]
     fn quality_and_jitpct_see_the_whole_window_not_just_recent_replies() {
-        // 2000 wild replies then 1000 steady ones, all inside a 1h window:
+        // 2000 wild replies then 1000 steady ones, all inside the grading span:
         // the wild majority still sets the medians.
         let mut s = TargetState::new("t".into());
         let t0 = Instant::now();
@@ -2599,14 +2599,14 @@ mod window_tests {
             };
             s.record_sent(i);
             s.record_result_at(
-                t0 + Duration::from_millis(i as u64 * 100),
+                t0 + Duration::from_millis(i as u64 * 30),
                 i,
                 Ok(r),
                 3_600,
                 false,
             );
         }
-        s.regrade_at(t0 + Duration::from_secs(300 + 30)); // past any refresh spacing; all still in the 1h window
+        s.regrade_at(t0 + Duration::from_secs(100)); // past any refresh spacing; all still in the grading span
         assert_eq!(s.medians.n, 3_000);
         assert!(
             s.win_jitter_pct().unwrap() > 50.0,
@@ -2838,10 +2838,10 @@ mod window_tests {
     #[test]
     fn the_grading_span_grows_with_the_probe_interval() {
         for (interval_ms, secs) in [
-            (0, 300), // unknown
-            (1_000, 300),
-            (12_000, 300),
-            (13_000, 360), // 325s, to the next minute
+            (0, 120), // unknown
+            (1_000, 120),
+            (4_800, 120),
+            (5_000, 180), // 125s, to the next minute
             (60_000, 1_500),
         ] {
             assert_eq!(grade_span_secs(interval_ms), secs, "{interval_ms}ms");
@@ -2878,8 +2878,8 @@ mod window_tests {
             assert_eq!(probe_quality_cell(&s), QualityCell::Struggling);
         }
         // A shorter stats window still limits it.
-        let s = slow_poller(60, 300, false);
-        assert_eq!(s.span.replies, 5);
+        let s = slow_poller(60, 240, false);
+        assert_eq!(s.span.replies, 4);
         assert_eq!(probe_quality_cell(&s), QualityCell::NoData);
     }
 
@@ -2970,7 +2970,7 @@ mod window_tests {
     #[test]
     fn with_a_long_window_the_grades_judge_only_the_last_few_minutes() {
         use crate::constants::GRADE_SPAN_SECS as SPAN;
-        // 1h window: jittery and lossy for 10 minutes, then steady for the last 5.
+        // 1h window: jittery and lossy for 10 minutes, then steady for the grading span.
         let mut f = Feed::with_window(3_600);
         for i in 0..600u64 {
             f.put(
@@ -3002,6 +3002,20 @@ mod window_tests {
         assert_eq!(s.grade.loss, LossGrade::Normal);
         assert!(!s.grade.quality.jittery);
         assert_eq!(s.grade_medians.med, 10.0);
+    }
+
+    #[test]
+    fn small_wobbles_on_a_fast_target_are_not_jittery() {
+        let jittery = |lo: f64, hi: f64| {
+            let mut f = Feed::new();
+            for i in 0..40u64 {
+                f.put(i, Ok(if i % 2 == 0 { lo } else { hi }));
+            }
+            f.s.grade.quality.jittery
+        };
+        assert!(!jittery(8.0, 12.0), "over 30% of the RTT, but only 4ms");
+        assert!(jittery(8.0, 14.0));
+        assert!(!jittery(100.0, 110.0), "10ms, but only 10% of the RTT");
     }
 
     #[test]

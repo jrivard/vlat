@@ -60,11 +60,16 @@ impl App {
             args.is_window(),
             self.col_widths_stabilizer.precision(),
         );
+        let extra_stats = if self.fullscreen_view == crate::cli::ViewMode::Single {
+            args.single_extra_stats()
+        } else {
+            args.extra_stats.clone()
+        };
         let fresh = compute_col_widths_at(
             precision,
             disp,
             args.is_window(),
-            &args.extra_stats,
+            &extra_stats,
             &args.hidden_base_stats,
             args.ipv6,
             &args.column_vis,

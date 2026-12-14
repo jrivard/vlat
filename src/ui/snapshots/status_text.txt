@@ -14,7 +14,7 @@ two drops, last 45s ago (flaky)                | flaky · 2 lost (40%), last fai
 two drops 10m apart (1 in window)              | recovering · 1 lost (25%), last failure 45s ago
 flaky, many drops                              | flaky · 5 lost (33%), last failure just now
 loss 2.5%                                      | recovering · 1 lost (2.5%), last failure 39s ago
-loss 0.5% (hidden)                             | recovering · 1 lost, last failure 3m 19s ago
+loss 0.5% (hidden)                             | ok now · 1 lost, last failure 3m 19s ago
 just went down (unsettled)                     | down · 1 lost (50%), last success just now
 overdue, never lost one                        | overdue · no loss, last success 3s ago
 overdue, lost some before                      | overdue · 1 lost (20%), last success 12s ago
@@ -26,8 +26,8 @@ down again after recovering                    | down · 4 lost (67%), last succ
 slow poller, drop 40s ago (unsettled)          | recovering · 1 lost (50%), last failure just now
 slow poller, drop 90s ago                      | recovering · 1 lost (50%), last failure 1m 30s ago
 slow poller, drop 20m ago                      | ok now · no loss in window, last failure 20m ago
-recovering, 4m 59s since failure               | recovering · 1 lost (50%), last failure 4m ago
-ok now, 5m since failure                       | ok now · no loss in window, last failure 5m ago
+recovering, 1m 59s since failure               | recovering · 1 lost (50%), last failure 1m 59s ago
+ok now, 2m since failure                       | ok now · 1 lost (50%), last failure 2m 0s ago
 short --window 10s, drop 30s ago               | ok now · no loss in window, last failure 30s ago
 ok now, 59m since failure                      | ok now · no loss in window, last failure 59m ago
 all clear, 1h since failure                    | ok · no loss for 1h 0m
@@ -45,7 +45,7 @@ jittery                                        | ok, jittery · no loss for 30s
 spiky                                          | ok, spiky · no loss for 1m 40s
 recovering, jittery                            | recovering, jittery · 1 lost (2.7%), last failure 12s ago
 lossy, worsening                               | lossy, worsening · 20 lost (6.7%), last failure just now
-lossy, improving                               | lossy, improving · 20 lost (6.7%), last failure 1m 40s ago
+lossy, improving                               | lossy, improving · 20 lost (7.7%), last failure 1m 0s ago
 lossy, steady (no trend word)                  | lossy · 20 lost (6.7%), last failure just now
 struggling, worsening                          | struggling, worsening · 78 lost (26%), last failure just now
 degraded, worsening                            | ok, degraded, worsening · no loss for 4m

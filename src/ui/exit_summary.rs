@@ -29,7 +29,7 @@
 //! - Line 2 is the single view's stats line, word labels and all, over the
 //!   whole run: the base stats not hidden with `x`, then whichever numeric
 //!   columns are on (p95 by default) and the quality word (on by default),
-//!   graded over the whole run rather than the live column's last 5 minutes
+//!   graded over the whole run rather than the live column's last 2 minutes
 //!   (`run_quality_cell`). Widgets (recent, bar, events), the live status text
 //!   and ages (seen, lost) are left out. It wraps between label/value pairs
 //!   only when the terminal is too narrow.
@@ -288,10 +288,12 @@ fn exit_extra_item(stat: &ExtraStat, state: &TargetState, args: &Args) -> Option
             }
             QualityCell::Word(_, _) => Style::default().fg(theme.ip_change),
         };
-        return Some(item(
-            "quality",
-            vec![Span::styled(cell.text(args.ascii), style)],
-        ));
+        // A finished run isn't warming up: it was just too short.
+        let text = match cell {
+            QualityCell::NoData => "~".to_string(),
+            _ => cell.text(args.ascii),
+        };
+        return Some(item("quality", vec![Span::styled(text, style)]));
     }
     let it = match stat {
         ExtraStat::Mtr => Some((
@@ -577,7 +579,7 @@ mod tests {
             ),
             "slow"
         );
-        // A noisy start long ago still counts: the live grade (last 5 minutes)
+        // A noisy start long ago still counts: the live grade (last 2 minutes)
         // would have forgotten it, the run's grade doesn't.
         let mut rtts: Vec<f64> = (0..200)
             .map(|i| if i % 2 == 0 { 10.0 } else { 30.0 })

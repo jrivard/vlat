@@ -280,16 +280,10 @@ fn render_stat_toggle(
         show_headers,
         ..
     } = dc;
-    // The single view's 'status' row reflects its own flag, not the list column.
+    // The single view has its own switches for some.
     let single_extra: Vec<ExtraStat>;
     let extra_stats: &[ExtraStat] = if current_view == ViewMode::Single {
-        single_extra = args
-            .extra_stats
-            .iter()
-            .filter(|s| **s != ExtraStat::Status)
-            .cloned()
-            .chain(args.single_status.then_some(ExtraStat::Status))
-            .collect();
+        single_extra = args.single_extra_stats();
         &single_extra
     } else {
         &args.extra_stats

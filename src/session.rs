@@ -68,12 +68,24 @@ pub struct SessionFile {
     pub args: Vec<Vec<String>>,
     /// Runtime column state - not expressible as CLI tokens, applied post-parse.
     pub extra_stats: Vec<String>,
+    /// The extra columns as the single view has them; older files lack it.
+    #[serde(default)]
+    pub single_stats: Option<Vec<String>>,
     pub hidden_base_stats: Vec<String>,
     pub column_vis: SavedColumnVis,
     pub target_data: Vec<TargetData>,
 }
 
 impl SessionFile {
+    /// Whether the single view shows the status text and p95.
+    fn single_switches(&self) -> (bool, bool) {
+        let has = |stats: &[String], stat: ExtraStat| stats.iter().any(|s| s == stat.cli_name());
+        match &self.single_stats {
+            Some(stats) => (has(stats, ExtraStat::Status), has(stats, ExtraStat::P95)),
+            None => (has(&self.extra_stats, ExtraStat::Status), false),
+        }
+    }
+
     /// Parsed `saved_at`, in unix-epoch ms. Falls back to `epoch_ms()` (now) if unparseable.
     pub fn saved_at_ms(&self) -> u64 {
         iso_to_epoch_ms(&self.saved_at).unwrap_or_else(epoch_ms)
@@ -240,6 +252,12 @@ impl SessionCtx {
                 .iter()
                 .map(|s| s.cli_name().to_string())
                 .collect(),
+            single_stats: Some(
+                args.single_extra_stats()
+                    .iter()
+                    .map(|s| s.cli_name().to_string())
+                    .collect(),
+            ),
             hidden_base_stats: args
                 .hidden_base_stats
                 .iter()
@@ -374,6 +392,7 @@ fn same_config(a: &SessionFile, b: &SessionFile) -> bool {
     a.targets == b.targets
         && a.args == b.args
         && a.extra_stats == b.extra_stats
+        && a.single_switches() == b.single_switches()
         && a.hidden_base_stats == b.hidden_base_stats
         && a.column_vis == b.column_vis
 }
@@ -744,6 +763,7 @@ pub fn apply_saved_columns(args: &mut Args, session: &SessionFile, user_set_colu
         .filter_map(|n| ExtraStat::stat_from_cli_name(n))
         .collect();
     crate::cli::sort_extra_stats(&mut args.extra_stats);
+    (args.single_status, args.single_p95) = session.single_switches();
     args.hidden_base_stats = session
         .hidden_base_stats
         .iter()
@@ -971,6 +991,7 @@ mod tests {
             targets: vec!["old-host.example".to_string()],
             args: vec![],
             extra_stats: vec![],
+            single_stats: None,
             hidden_base_stats: vec![],
             column_vis: SavedColumnVis::default(),
             target_data: vec![],
@@ -1044,6 +1065,7 @@ mod tests {
                 vec!["-4".to_string()],
             ],
             extra_stats: vec!["recent".to_string(), "bar".to_string()],
+            single_stats: None,
             hidden_base_stats: vec![],
             column_vis: SavedColumnVis::default(),
             target_data: vec![target_data_from(&src, "tcp:443")],
@@ -1099,6 +1121,7 @@ mod tests {
                 vec!["-4".to_string()],
             ],
             extra_stats: vec![],
+            single_stats: None,
             hidden_base_stats: vec![],
             column_vis: SavedColumnVis::default(),
             target_data: vec![],

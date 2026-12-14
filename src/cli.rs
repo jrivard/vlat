@@ -784,7 +784,7 @@ pub struct Args {
     pub timeout: f64,
 
     /// Time period used to calculate stats like avg, loss, and jitter (0 = lifetime; see TIME FORMAT).
-    /// The text columns (status, quality) describe recent behaviour: the last 5m, or 25 probes
+    /// The text columns (status, quality) describe recent behaviour: the last 2m, or 25 probes
     /// if that takes longer (at most the window)
     #[arg(short, long, default_value = "1h", value_parser = parse_window_secs)]
     pub window: u64,
@@ -865,7 +865,8 @@ pub struct Args {
     pub no_condense_labels: bool,
 
     /// Columns and visual elements to display. Default set: recent sparkline, range bar,
-    /// events, p95 and quality; other extras are off by default. Stat values: mtr std p01 p10
+    /// events, p95 and quality (p95 in the single view only if named); other extras are off
+    /// by default. Stat values: mtr std p01 p10
     /// p50 p95 p99 cv srtt seen lost recent bar status quality jitpct loss events.
     /// Identity values (auto-shown unless overridden): mode name port addr resolve.
     /// Pseudo-values: all (all columns), none (reset to empty), default (default set).
@@ -1069,12 +1070,14 @@ pub struct Args {
     pub single: bool,
 
     /// Internal: whether the single view shows the probe-status text on its header
-    /// line. Kept apart from `extra_stats` so it can be turned on in the single
-    /// view without adding a `status` column to the list view. Off by default. Follows `--columns` when
-    /// that is passed explicitly; the column dialog's `status` row flips it while the
-    /// single view is active.
+    /// line, and p95 among its stats. Both start out on only if `--columns` names
+    /// them (p95 being in the default set isn't enough). Kept apart from
+    /// `extra_stats` so that the column dialog can flip them while the single view is
+    /// active without changing the columns of the other views.
     #[arg(skip)]
     pub single_status: bool,
+    #[arg(skip)]
+    pub single_p95: bool,
 
     #[arg(skip)]
     pub pong: bool,
@@ -1309,18 +1312,18 @@ pub enum ExtraStat {
     Bar,
     /// Status summary, e.g. "lossy, worsening · 20 lost (6.7%), last failure 2m ago".
     /// Same text as the single-target view's status line; excludes the up/down
-    /// badge itself. Judges the last 5m, or 25 probes if longer (at most the window); the
+    /// badge itself. Judges the last 2m, or 25 probes if longer (at most the window); the
     /// loss count and % cover the window (or the whole run with -w 0).
     Status,
     /// How well it answers when it does: slow, degraded, jittery, spiky, or
     /// "good"; "lossy" instead of "good" from 5% loss, "struggling" instead of
     /// any of them from 25%; "no reply" if nothing in the window answered; "~"
-    /// until there's enough to judge. Judges the last 5m, or 25 probes if longer
+    /// until there's enough to judge. Judges the last 2m, or 25 probes if longer
     /// (at most the window)
     Quality,
     /// Relative jitter: median probe-to-probe jitter / median RTT, as a
     /// percentage, over the window or lifetime like the other numbers. The
-    /// "jittery" quality word applies the same test to the last 5m or 25 probes  (Δ / J)
+    /// "jittery" quality word applies the same test to the last 2m or 25 probes  (Δ / J)
     Jitpct,
     /// Packet loss as a percentage, over the window or lifetime like the other
     /// numbers; finer precision than the status text, e.g. "0.25%"  (ℓ / L)
@@ -1474,6 +1477,42 @@ pub fn default_extra_stats() -> Vec<ExtraStat> {
     ];
     sort_extra_stats(&mut v);
     v
+}
+
+impl Args {
+    /// Expand and validate `--columns` (see `resolve_columns`).
+    pub fn settle_columns(&mut self) -> Result<(), AllColumnsNotAlone> {
+        let given = std::mem::take(&mut self.extra_stats);
+        (self.extra_stats, self.column_vis) = resolve_columns(&given)?;
+        let named = |stat| {
+            (given.contains(&stat) || given.contains(&ExtraStat::All))
+                && self.extra_stats.contains(&stat)
+        };
+        (self.single_status, self.single_p95) = (named(ExtraStat::Status), named(ExtraStat::P95));
+        Ok(())
+    }
+
+    /// The single view's own switch for `stat`, if it has one.
+    pub fn single_switch(&mut self, stat: &ExtraStat) -> Option<&mut bool> {
+        match stat {
+            ExtraStat::Status => Some(&mut self.single_status),
+            ExtraStat::P95 => Some(&mut self.single_p95),
+            _ => None,
+        }
+    }
+
+    /// The extra columns as the single view has them, in display order.
+    pub fn single_extra_stats(&self) -> Vec<ExtraStat> {
+        let own = [
+            (ExtraStat::Status, self.single_status),
+            (ExtraStat::P95, self.single_p95),
+        ];
+        let mut stats = self.extra_stats.clone();
+        stats.retain(|s| own.iter().all(|(o, _)| o != s));
+        stats.extend(own.into_iter().filter(|(_, on)| *on).map(|(s, _)| s));
+        sort_extra_stats(&mut stats);
+        stats
+    }
 }
 
 /// Validates pseudo-values (all/default/none), expands them, deduplicates, and sorts
@@ -1767,6 +1806,25 @@ mod tests {
     }
 
     use super::{default_extra_stats, resolve_columns, ColumnVis, ExtraStat, EXTRA_STAT_ALL};
+
+    #[test]
+    fn the_single_view_shows_p95_and_status_only_if_named() {
+        use clap::Parser;
+        for (columns, p95, status) in [
+            ("default", false, false),
+            ("default,mtr", false, false),
+            ("default,p95", true, false),
+            ("default,status", false, true),
+            ("all", true, true),
+            ("p95,none,mtr", false, false),
+        ] {
+            let mut args = super::Args::parse_from(["vlat", "h", "--columns", columns]);
+            args.settle_columns().unwrap();
+            let stats = args.single_extra_stats();
+            assert_eq!(stats.contains(&ExtraStat::P95), p95, "{columns}");
+            assert_eq!(stats.contains(&ExtraStat::Status), status, "{columns}");
+        }
+    }
 
     #[test]
     fn columns_default_keeps_identity_auto() {

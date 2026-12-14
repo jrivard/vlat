@@ -138,8 +138,8 @@ fn panel_height(args: &Args, panel_w: u16) -> u16 {
     (content + 2).clamp(MIN_PANEL_H, MAX_PANEL_H)
 }
 
-/// Build the ordered list of stat cells (label, value, value-style) shown below
-/// the sparklines.  Mirrors the column system: visible base stats first (avg,
+/// Build the ordered list of stat cells (label or "", value, value-style) shown
+/// below the sparklines.  Mirrors the column system: visible base stats first (avg,
 /// range, jitter, loss), then the enabled `extra_stats` in display order.  The
 /// `Recent`/`Bar` extras are handled as dedicated rows by the caller, not here.
 fn stat_cells(
@@ -278,15 +278,16 @@ fn extra_stat_cell(
             ),
             val,
         ),
-        ExtraStat::Quality => (
-            "qual",
-            super::probe_quality_cell(state).text(args.ascii),
-            if state.overdue {
+        ExtraStat::Quality => {
+            let cell = super::probe_quality_cell(state);
+            let style = if state.overdue || cell == super::QualityCell::NoData {
                 Style::default().fg(Color::DarkGray)
             } else {
                 val
-            },
-        ),
+            };
+            // The word needs no label, and the room goes to it instead.
+            ("", cell.text(args.ascii), style)
+        }
         ExtraStat::Jitpct => ("jit%", super::fmt_jitpct(state.jitter_pct(win)), val),
         ExtraStat::Loss => {
             let pct = state.loss_pct(win);
@@ -410,7 +411,11 @@ fn render_panel(
             let mut spans: Vec<Span> = Vec::new();
             for (lbl, value, vstyle) in chunk {
                 let body_w = cell_w.saturating_sub(1); // leave a column between cells
-                let prefix = format!("{} ", lbl);
+                let prefix = if lbl.is_empty() {
+                    String::new()
+                } else {
+                    format!("{lbl} ")
+                };
                 let plen = prefix.chars().count();
                 let val_room = body_w.saturating_sub(plen);
                 let val_str: String = value.chars().take(val_room).collect();

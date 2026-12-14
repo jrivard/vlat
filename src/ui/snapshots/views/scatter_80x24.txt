@@ -21,4 +21,4 @@
     │
  0ms┤          ● 10.0.0.1
     └┬──────────────────┬─────────────────┬──────────────────┬─────────────────┬
-     ms               25ms              50ms 1h window (0s somfar)g·Rquality 5m0
+     ms               25ms              50ms 1h window (0s somfar)g·Rquality 2m0

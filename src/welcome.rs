@@ -1343,6 +1343,7 @@ mod tests {
             targets: targets.iter().map(|t| t.to_string()).collect(),
             args: vec![vec!["--view".into(), "graph".into()]],
             extra_stats: vec![],
+            single_stats: None,
             hidden_base_stats: vec![],
             column_vis: Default::default(),
             target_data: vec![],

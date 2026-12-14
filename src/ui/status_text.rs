@@ -15,7 +15,7 @@
 //! | coverage | how much have we watched?     | `N sent over <elapsed>`                                   |
 //!
 //! - The verdict is the first matching row ("window" = the grading span: the
-//!   last 5m of the stats window, or 25 probe intervals if longer (see
+//!   last 2m of the stats window, or 25 probe intervals if longer (see
 //!   `grade_span_secs`), or all of it if shorter -
 //!   so it stays about recent behaviour whatever `--window` is):
 //!
@@ -250,7 +250,7 @@ pub enum QualityCell {
 impl QualityCell {
     pub fn text(self, ascii: bool) -> String {
         match self {
-            QualityCell::NoData => "~".to_string(),
+            QualityCell::NoData => "probing".to_string(),
             QualityCell::NoReply => "no reply".to_string(),
             QualityCell::Struggling => "struggling".to_string(),
             QualityCell::Lossy => "lossy".to_string(),
@@ -265,14 +265,19 @@ impl QualityCell {
 /// "good" / not-enough-data distinction. Judges the whole grading span, not
 /// whether the target is up right now, so a few drops don't flip it.
 pub fn probe_quality_cell(state: &TargetState) -> QualityCell {
-    let min = crate::constants::GRADE_QUALITY_MIN_SAMPLES;
-    if state.span.replies == 0 && state.span.drops >= min {
+    use crate::constants::{GRADE_QUALITY_MIN_LOSSY, GRADE_QUALITY_MIN_SAMPLES};
+    if state.span.replies == 0 && state.span.drops >= GRADE_QUALITY_MIN_SAMPLES {
         return QualityCell::NoReply;
     }
     // Before the reply count: heavy loss is often why there are too few replies.
     if state.grade.loss == LossGrade::Struggling {
         return QualityCell::Struggling;
     }
+    let min = if state.span.drops == 0 {
+        GRADE_QUALITY_MIN_SAMPLES
+    } else {
+        GRADE_QUALITY_MIN_LOSSY
+    };
     if state.span.replies < min {
         return QualityCell::NoData;
     }
@@ -296,11 +301,15 @@ pub fn probe_quality_cell(state: &TargetState) -> QualityCell {
 /// to compare against. `warn_rtt` is `--warn-rtt` (the `slow` grade).
 pub fn run_quality_cell(state: &TargetState, warn_rtt: Option<f64>) -> QualityCell {
     use crate::constants::*;
-    let min = GRADE_QUALITY_MIN_SAMPLES;
-    if state.life_replies() == 0 && state.total_sent >= min as u64 {
+    if state.life_replies() == 0 && state.total_sent >= GRADE_QUALITY_MIN_SAMPLES as u64 {
         return QualityCell::NoReply;
     }
     let m = state.life_medians();
+    let min = if state.drops == 0 {
+        GRADE_QUALITY_MIN_SAMPLES
+    } else {
+        GRADE_QUALITY_MIN_LOSSY
+    };
     if m.n < min {
         return QualityCell::NoData;
     }
@@ -963,8 +972,8 @@ mod tests {
             .interval(30_000),
             sc("slow poller, drop 90s ago", "x.", 120.0, 1.0, 90.0).interval(30_000),
             sc("slow poller, drop 20m ago", "x.", 1_500.0, 1.0, 1_200.0).interval(30_000),
-            sc("recovering, 4m 59s since failure", "x.", 400.0, 1.0, 299.0),
-            sc("ok now, 5m since failure", "x.", 400.0, 1.0, 300.0),
+            sc("recovering, 1m 59s since failure", "x.", 400.0, 1.0, 119.0),
+            sc("ok now, 2m since failure", "x.", 400.0, 1.0, 120.0),
             sc("short --window 10s, drop 30s ago", "x.", 60.0, 1.0, 30.0).window(10.0),
             sc("ok now, 59m since failure", ".x.", 7_200.0, 1.0, 3_599.0),
             sc("all clear, 1h since failure", ".x.", 7_200.0, 1.0, 3_600.0),
@@ -1072,7 +1081,7 @@ mod tests {
             .timed(),
             sc(
                 "lossy, improving",
-                ".........x".repeat(20) + &rep('.', 100),
+                ".........x".repeat(20) + &rep('.', 60),
                 0.0,
                 0.0,
                 0.0,
@@ -1114,7 +1123,7 @@ mod tests {
             .baseline(10.0),
             sc(
                 "latency rising, but not degraded (no word)",
-                rep('.', 240) + &rep('m', 60),
+                rep('.', 240) + &rep('m', 55),
                 0.0,
                 0.0,
                 0.0,
@@ -1186,16 +1195,16 @@ mod tests {
         assert_eq!(
             find("two drops 10m apart (1 in window)").now,
             Now::Recovering,
-            "only one is in the 5m window"
+            "only one is recent enough to count"
         );
         assert_eq!(
-            find("recovering, 4m 59s since failure").now,
+            find("recovering, 1m 59s since failure").now,
             Now::Recovering
         );
         assert_eq!(
-            find("ok now, 5m since failure").now,
+            find("ok now, 2m since failure").now,
             Now::OkNow,
-            "out of the stats window"
+            "out of the grading span"
         );
         assert_eq!(
             find("short --window 10s, drop 30s ago").now,
@@ -1313,11 +1322,11 @@ mod tests {
             "2 replies is too few to judge"
         );
         assert_eq!(
-            cell("never replied"),
+            cell("first probe timed out"),
             QualityCell::NoData,
-            "5 lost is too few to call it"
+            "1 lost is too few to call it"
         );
-        assert_eq!(cell("never replied, 12 lost"), QualityCell::NoReply);
+        assert_eq!(cell("never replied"), QualityCell::NoReply);
         assert_eq!(
             cell("down the whole window"),
             QualityCell::NoReply,
@@ -1335,7 +1344,7 @@ mod tests {
             QualityCell::Word(Quality::Jittery, None),
             "independent of the verdict"
         );
-        assert_eq!(QualityCell::NoData.text(false), "~");
+        assert_eq!(QualityCell::NoData.text(false), "probing");
         assert_eq!(QualityCell::Good.text(false), "good");
         assert_eq!(
             QualityCell::Word(Quality::Degraded, Some(Trend::Worsening)).text(false),
@@ -1362,6 +1371,11 @@ mod tests {
         );
         // Too few replies to grade, but plenty of loss: not "too soon".
         assert_eq!(cell(rep('.', 6) + &rep('x', 48)), QualityCell::Struggling);
+        // "good" after 5 clean replies, but with losses not before 10.
+        assert_eq!(cell(rep('.', 4)), QualityCell::NoData);
+        assert_eq!(cell(rep('.', 5)), QualityCell::Good);
+        assert_eq!(cell(rep('.', 6) + "xxx"), QualityCell::NoData);
+        assert_eq!(cell(rep('.', 10) + "x"), QualityCell::Good);
         // Nothing in the span replied.
         assert_eq!(cell(rep('x', 54)), QualityCell::NoReply);
         // A short run of drops doesn't change it, even while down.

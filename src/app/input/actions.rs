@@ -30,9 +30,7 @@ use crate::app::sorting::sort_idx;
 use crate::app::tui::{inline_height, single_height, term_size};
 use crate::app::views::view_idx;
 use crate::app::{identity_column_states, mode_label_str, scale, App};
-use crate::cli::{
-    sort_extra_stats, BaseStat, ExtraStat, OutputFormat, SortMode, ThemeName, EXTRA_STAT_ALL,
-};
+use crate::cli::{sort_extra_stats, BaseStat, OutputFormat, SortMode, ThemeName, EXTRA_STAT_ALL};
 use crate::constants::{
     ASCII_NOTICE_SECS, AXIS_NOTICE_SECS, DIALOG_ROWS, DNS_NOTICE_SECS, FREEZE_NOTICE_SECS,
     SORT_NOTICE_SECS, THEME_NOTICE_SECS, VIEW_NOTICE_SECS, WARNING_DISMISS_SECS,
@@ -385,7 +383,7 @@ impl App {
         let col_widths = compute_col_widths(
             shown,
             args.is_window(),
-            &args.extra_stats,
+            &args.single_extra_stats(),
             &args.hidden_base_stats,
             args.ipv6,
             &args.column_vis,
@@ -438,10 +436,14 @@ impl App {
             && !self.args.fullscreen
             && !self.fullscreen_all
             && self.fullscreen_target.is_none();
-        if *stat == ExtraStat::Status && single_shown {
-            // Single view has its own status flag, so that
-            // this doesn't add a status column to the list view.
-            self.args.single_status = !self.args.single_status;
+        // Its own switches, so that this doesn't change the other views' columns.
+        let own = if single_shown {
+            self.args.single_switch(stat)
+        } else {
+            None
+        };
+        if let Some(on) = own {
+            *on = !*on;
         } else if toggle(&mut self.args.extra_stats, stat) {
             sort_extra_stats(&mut self.args.extra_stats);
         }
@@ -717,21 +719,25 @@ mod tests {
     }
 
     #[test]
-    fn single_view_has_its_own_status_column() {
-        let status = EXTRA_STAT_ALL.iter().position(|s| *s == ExtraStat::Status);
-        let action = Action::ToggleStatColumn(BASE_STATS.len() + status.unwrap());
-        for (single, graph_over_it, own_flag) in [
-            (true, false, true),
-            (true, true, false),
-            (false, false, false),
-        ] {
-            let mut app = App::for_test(&[], 1);
-            app.args.single = single;
-            app.fullscreen_target = graph_over_it.then_some(0);
-            let (flag, columns) = (app.args.single_status, app.args.extra_stats.len());
-            apply(&mut app, action.clone());
-            assert_eq!(app.args.single_status != flag, own_flag);
-            assert_eq!(app.args.extra_stats.len() == columns, own_flag);
+    fn single_view_has_its_own_status_and_p95_columns() {
+        use crate::cli::ExtraStat;
+        for stat in [ExtraStat::Status, ExtraStat::P95] {
+            let idx = EXTRA_STAT_ALL.iter().position(|s| *s == stat).unwrap();
+            let action = Action::ToggleStatColumn(BASE_STATS.len() + idx);
+            for (single, graph_over_it, own) in [
+                (true, false, true),
+                (true, true, false),
+                (false, false, false),
+            ] {
+                let mut app = App::for_test(&[], 1);
+                app.args.single = single;
+                app.fullscreen_target = graph_over_it.then_some(0);
+                let shown = |app: &App| app.args.single_extra_stats().contains(&stat);
+                let (before, columns) = (shown(&app), app.args.extra_stats.clone());
+                apply(&mut app, action.clone());
+                assert_eq!(shown(&app) != before, own);
+                assert_eq!(app.args.extra_stats == columns, own);
+            }
         }
     }
 
