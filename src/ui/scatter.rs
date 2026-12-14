@@ -467,7 +467,6 @@ fn scatter_frame(
         mode_labels,
         col_widths,
         sort_mode,
-        sort_mode_changed,
         show_headers,
         show_col_keys,
         ..
@@ -483,7 +482,7 @@ fn scatter_frame(
             show_headers,
             col_widths,
             mode_labels,
-            args.column_vis.mode,
+            &args.column_vis,
         );
         if area.width < min_w || area.height < min_h {
             draw_too_small(frame, area.width, area.height, min_w, min_h, &args.theme);
@@ -539,7 +538,7 @@ fn scatter_frame(
         states,
         args,
         sort_mode,
-        sort_mode_changed,
+        ctx.sort_indicator(),
         !super::dialogs::columns_hidden_by_headers(ViewMode::Scatter, show_headers),
     );
     Some(chunks[plot_idx])

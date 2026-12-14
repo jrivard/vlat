@@ -864,7 +864,6 @@ fn bubble_frame(frame: &mut Frame, states: &[TargetState], ctx: &ViewCtx) -> Opt
         col_widths,
         tick,
         sort_mode,
-        sort_mode_changed,
         show_headers,
         show_col_keys,
         ..
@@ -880,7 +879,7 @@ fn bubble_frame(frame: &mut Frame, states: &[TargetState], ctx: &ViewCtx) -> Opt
             show_headers,
             col_widths,
             mode_labels,
-            args.column_vis.mode,
+            &args.column_vis,
         );
         if area.width < min_w || area.height < min_h {
             super::layout::draw_too_small(
@@ -949,7 +948,7 @@ fn bubble_frame(frame: &mut Frame, states: &[TargetState], ctx: &ViewCtx) -> Opt
         states,
         args,
         sort_mode,
-        sort_mode_changed,
+        ctx.sort_indicator(),
         stat_cols_shown,
     );
     if no_data_row {

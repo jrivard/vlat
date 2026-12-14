@@ -55,20 +55,37 @@ impl App {
     /// digit - 1 is a position in VIEW_DISPLAY_ORDER, which maps to this id. The
     /// '0' hotkey and the picker's merged compact slot both pass id 10, which
     /// means single (exactly one target) or list (otherwise).
+    ///
+    /// Does nothing if that view is already showing: entering it again would
+    /// clear the screen and restart its animation.
     pub fn enter_view_id(&mut self, id: usize) -> io::Result<()> {
+        let view = self.view_with_id(id);
+        if view == self.fullscreen_view {
+            return Ok(());
+        }
+        match view {
+            ViewMode::List => self.enter_list(),
+            ViewMode::Single => self.enter_single(),
+            ViewMode::Graph => self.enter_graph(),
+            saver => self.enter_screensaver(saver),
+        }
+    }
+
+    /// The view `enter_view_id` switches to.
+    fn view_with_id(&self, id: usize) -> ViewMode {
         match id {
-            0 => self.enter_list(),
-            1 => self.enter_graph(),
-            2 => self.enter_screensaver(ViewMode::Worm),
-            3 => self.enter_screensaver(ViewMode::Radar),
-            4 => self.enter_screensaver(ViewMode::Ekg),
-            5 => self.enter_screensaver(ViewMode::Bars),
-            6 => self.enter_screensaver(ViewMode::Cards),
-            7 => self.enter_screensaver(ViewMode::Bubble),
-            8 => self.enter_screensaver(ViewMode::Scatter),
-            9 => self.enter_screensaver(ViewMode::Pong),
-            _ if self.states.len() == 1 => self.enter_single(),
-            _ => self.enter_list(),
+            0 => ViewMode::List,
+            1 => ViewMode::Graph,
+            2 => ViewMode::Worm,
+            3 => ViewMode::Radar,
+            4 => ViewMode::Ekg,
+            5 => ViewMode::Bars,
+            6 => ViewMode::Cards,
+            7 => ViewMode::Bubble,
+            8 => ViewMode::Scatter,
+            9 => ViewMode::Pong,
+            _ if self.states.len() == 1 => ViewMode::Single,
+            _ => ViewMode::List,
         }
     }
 
@@ -91,8 +108,7 @@ impl App {
     fn enter_screensaver(&mut self, new_view: ViewMode) -> io::Result<()> {
         self.fullscreen_view = new_view;
         self.used_other_view = true;
-        let from_other_screensaver =
-            self.tui.in_alt_screen() && self.saver.as_ref().is_some_and(|s| s.view() != new_view);
+        let from_other_screensaver = self.tui.in_alt_screen() && self.saver.is_some();
         self.leave_graph();
         self.close_all_views();
         if !self.tui.in_alt_screen() {
@@ -187,6 +203,26 @@ mod tests {
             (2, ViewMode::List),
         ] {
             assert_eq!(ViewMode::Single.at_startup(n), view);
+        }
+    }
+
+    #[test]
+    fn picking_the_view_already_showing_does_nothing() {
+        // The detached terminal can't be cleared or reopened.
+        for id in 0..=10 {
+            for n in [1, 2] {
+                let mut app = App::for_test(&[], n);
+                let view = app.view_with_id(id);
+                app.fullscreen_view = view;
+                app.saver = Screensaver::new(view, &app.states, &app.args, (80, 24));
+                app.history_hint_until = None;
+                let had_saver = app.saver.is_some();
+
+                app.enter_view_id(id).unwrap();
+                assert_eq!(app.fullscreen_view, view);
+                assert_eq!(app.saver.is_some(), had_saver);
+                assert!(app.history_hint_until.is_none());
+            }
         }
     }
 

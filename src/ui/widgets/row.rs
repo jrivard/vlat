@@ -29,8 +29,7 @@ use ratatui::{
 /// How list-style rows are laid out; the same for every row.
 pub struct RowLayout<'a> {
     pub col_widths: &'a ColWidths,
-    /// Some(m) when all targets share mode m → suppress badge if this target matches
-    pub global_mode: Option<&'a str>,
+    pub show_mode: bool,
     pub badge_pad_w: usize,
     /// fixed width of ip-changes slot (0 = no target has changes > 1)
     pub ip_changes_slot_w: usize,
@@ -44,7 +43,6 @@ pub struct RowLayout<'a> {
 pub struct CombinedRow<'a> {
     pub mode_label: &'a str,
     pub label_color: Color,
-    pub sort_arrow: Option<bool>,
     pub show_inline_trend: bool,
     pub post_badge_spans: Vec<Span<'static>>,
     pub trailing_indicators: bool,
@@ -63,7 +61,6 @@ pub fn build_combined_row_line<'a>(
     let CombinedRow {
         mode_label,
         label_color,
-        sort_arrow,
         show_inline_trend,
         post_badge_spans,
         trailing_indicators,
@@ -71,7 +68,7 @@ pub fn build_combined_row_line<'a>(
     } = row;
     let &RowLayout {
         col_widths,
-        global_mode,
+        show_mode,
         badge_pad_w,
         ip_changes_slot_w,
         show_drp,
@@ -90,18 +87,13 @@ pub fn build_combined_row_line<'a>(
             .fg(label_color)
             .add_modifier(Modifier::BOLD)
     };
-    let show_mode = args
-        .column_vis
-        .mode
-        .unwrap_or(global_mode != Some(mode_label));
-    let mut spans: Vec<Span<'static>> = vec![sort_arrow_span(sort_arrow, args, " ")];
+    let mut spans: Vec<Span<'static>> = vec![Span::raw("  ")];
     if show_mode {
         let badge_style = Style::default()
             .fg(args.theme.mode_color(mode_label))
             .add_modifier(Modifier::DIM);
-        let sep = if args.ascii { ">" } else { "\u{203a}" }; // ›
         spans.push(Span::styled(
-            format!("{:<w$} {} ", mode_label, sep, w = badge_pad_w),
+            format!("{mode_label:<badge_pad_w$} "),
             badge_style,
         ));
     }
@@ -184,29 +176,6 @@ fn push_trailing_indicators(
             Style::default().fg(args.theme.ip_change),
         ));
     }
-}
-
-/// ▲/▼ (then `pad`) when the target just moved up or down in the sort, else
-/// two spaces.
-pub(super) fn sort_arrow_span(sort_arrow: Option<bool>, args: &Args, pad: &str) -> Span<'static> {
-    let Some(up) = sort_arrow else {
-        return Span::raw("  ");
-    };
-    let sym = match (up, args.ascii) {
-        (true, true) => "^",
-        (true, false) => "▲",
-        (false, true) => "v",
-        (false, false) => "▼",
-    };
-    let color = if up {
-        args.theme.rtt_good
-    } else {
-        args.theme.drop_color
-    };
-    Span::styled(
-        format!("{sym}{pad}"),
-        Style::default().fg(color).add_modifier(Modifier::BOLD),
-    )
 }
 
 /// The spinner frame shown while a DNS lookup is in flight.

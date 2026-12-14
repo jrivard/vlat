@@ -19,7 +19,7 @@ use super::*;
 use crate::cli::Args;
 use crate::state::{MtrTrend, TargetState};
 use crate::time::Instant;
-use crate::ui::{fmt_rtt_dec, ColWidths, Theme};
+use crate::ui::{fmt_rtt_dec, ColWidths, Theme, PLAIN_LEAD_W, TAGGED_LEAD_W};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -37,7 +37,6 @@ pub struct HeaderLineOpts<'a> {
     pub show_mode_badge: bool,
     pub badge_pad_w: usize,
     pub max_width: u16,
-    pub sort_arrow: Option<bool>,
     pub show_trailing_trend: bool,
 }
 
@@ -51,7 +50,6 @@ pub fn build_header_line<'a>(s: &TargetState, args: &Args, opts: &HeaderLineOpts
         show_mode_badge,
         badge_pad_w,
         max_width,
-        sort_arrow,
         show_trailing_trend,
     } = opts;
     let label_style = if s.threshold_flash > 0 && s.threshold_flash % 2 == 1 {
@@ -69,23 +67,25 @@ pub fn build_header_line<'a>(s: &TargetState, args: &Args, opts: &HeaderLineOpts
             .add_modifier(Modifier::BOLD)
     };
 
-    let mut spans = vec![sort_arrow_span(sort_arrow, args, "")];
+    let mut spans = vec![Span::raw("  ")];
     // Mode badge - before the hostname, only when targets have mixed modes.
     // Padded to badge_pad_w so all hostnames start in the same column.
     if show_mode_badge {
         let mode_style = Style::default()
             .fg(args.theme.mode_color(mode_label))
             .add_modifier(Modifier::DIM);
-        let sep = if args.ascii { ">" } else { "\u{203a}" }; // ›
         spans.push(Span::styled(
-            format!("{:<w$} {} ", mode_label, sep, w = badge_pad_w),
+            format!("{mode_label:<badge_pad_w$} "),
             mode_style,
         ));
     }
-    // Room left for an exec command after the arrow, badge, label and separator.
+    // Room left for an exec command after the lead, badge, label and separator.
     let exec_avail = {
-        let used = 1  // sort arrow
-            + if show_mode_badge { badge_pad_w + 3 } else { 0 }
+        let used = if is_multi {
+            TAGGED_LEAD_W
+        } else {
+            PLAIN_LEAD_W
+        } + if show_mode_badge { badge_pad_w + 1 } else { 0 }
             + s.label.chars().count()
             + 2; // separator
         (max_width as usize).saturating_sub(used)

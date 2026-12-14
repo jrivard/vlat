@@ -175,7 +175,15 @@ pub const TIER_HIGH_PCT: f64 = 0.75; // above this → high (red)
 // UI layout
 pub const SINGLE_HISTORY_ROWS: u16 = 0; // history rows shown above stats in single view (adjust with Up/Down)
 pub const DIALOG_ROWS: u16 = 12;
-pub const SORT_ARROW_SECS: u64 = 5;
+// Sorting.  Targets glide to their places one at a time, a row per step or as
+// many as it takes to be done within the cap (all at once if even a step per
+// target is too many).
+pub const SORT_STEP_MS: u64 = 1600; // a multiple of FAST_TICK_MS
+pub const SORT_GLIDE_SECS: u64 = 32; // cap on a regular re-sort
+pub const SORT_GLIDE_USER_SECS: u64 = 16; // cap on the first sort, and after the user changes it
+pub const SORT_FIRST_RESULTS: u64 = 5; // results half the targets need for the first sort
+pub const SORT_MARK_SECS: u64 = 8; // how long a moved row keeps its arrow and highlight, if nothing else moves
+pub const SORT_ARROW_FRAME_MS: u64 = 400; // each frame of that arrow
 pub const FREEZE_NOTICE_SECS: u64 = 5;
 pub const SORT_NOTICE_SECS: u64 = 5;
 pub const THEME_NOTICE_SECS: u64 = 5;

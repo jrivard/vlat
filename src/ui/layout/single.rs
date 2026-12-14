@@ -303,7 +303,7 @@ fn single_header_line(
 ) -> Line<'static> {
     let args = ctx.args;
     let show_mode_badge =
-        crate::ui::mode_badge_visible(args.column_vis.mode, &[mode_label.to_string()]);
+        crate::ui::mode_badge_visible(&args.column_vis, &[mode_label.to_string()]);
     let badge_pad_w = if show_mode_badge { mode_label.len() } else { 0 };
     let opts = crate::ui::widgets::HeaderLineOpts {
         is_multi: false,
@@ -314,7 +314,6 @@ fn single_header_line(
         show_mode_badge,
         badge_pad_w,
         max_width: width,
-        sort_arrow: None,
         show_trailing_trend: false,
     };
     build_header_line(state, args, &opts)
@@ -698,7 +697,7 @@ mod single_view_layout_tests {
         );
         let mode_labels = vec!["tcp".to_string()];
         let sort_order = vec![0usize];
-        let sort_arrows: Vec<Option<(Instant, bool)>> = vec![None];
+        let sort_arrows: Vec<Option<crate::ui::SortArrow>> = vec![None];
         let dialog = crate::ui::DialogMode::None;
 
         let ctx = crate::ui::ViewCtx {
@@ -713,6 +712,7 @@ mod single_view_layout_tests {
             sort_arrows: &sort_arrows,
             sort_mode: &args.sort,
             sort_mode_changed: None,
+            sort_gliding: false,
             frozen: false,
             show_headers: false,
             show_col_keys: false,
@@ -762,7 +762,7 @@ mod single_view_layout_tests {
         );
         let mode_labels = vec!["tcp".to_string()];
         let sort_order = vec![0usize];
-        let sort_arrows: Vec<Option<(Instant, bool)>> = vec![None];
+        let sort_arrows: Vec<Option<crate::ui::SortArrow>> = vec![None];
         let dialog = crate::ui::DialogMode::None;
 
         let ctx = crate::ui::ViewCtx {
@@ -777,6 +777,7 @@ mod single_view_layout_tests {
             sort_arrows: &sort_arrows,
             sort_mode: &args.sort,
             sort_mode_changed: None,
+            sort_gliding: false,
             frozen: false,
             show_headers: false,
             show_col_keys: false,
@@ -1264,7 +1265,7 @@ mod single_view_layout_tests {
         assert_eq!(
             lead(status),
             2,
-            "combined name/status line shares the 2-col sort-arrow/indent lead: {:?}",
+            "combined name/status line shares the 2-col indent lead: {:?}",
             status
         );
 
@@ -1388,7 +1389,7 @@ mod single_view_layout_tests {
 
         let mode_labels = vec!["tcp".to_string()];
         let sort_order = vec![0usize];
-        let sort_arrows: Vec<Option<(Instant, bool)>> = vec![None];
+        let sort_arrows: Vec<Option<crate::ui::SortArrow>> = vec![None];
         let dialog = crate::ui::DialogMode::None;
         let ctx = crate::ui::ViewCtx {
             args: &args,
@@ -1402,6 +1403,7 @@ mod single_view_layout_tests {
             sort_arrows: &sort_arrows,
             sort_mode: &args.sort,
             sort_mode_changed: None,
+            sort_gliding: false,
             frozen: false,
             show_headers: false,
             show_col_keys: false,

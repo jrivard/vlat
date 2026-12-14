@@ -30,22 +30,51 @@ pub mod radar;
 pub mod scatter;
 pub mod status_text;
 pub mod theme;
-/// Whether `slot` just moved up (`Some(true)`) or down in the sort, while its
-/// arrow is still showing.
-pub(super) fn active_sort_arrow(
-    sort_arrows: &[Option<(crate::time::Instant, bool)>],
-    slot: usize,
-) -> Option<bool> {
-    sort_arrows
-        .get(slot)
-        .and_then(|&opt| opt)
-        .and_then(|(t, up)| {
-            if t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS {
-                Some(up)
-            } else {
-                None
-            }
+
+/// The mark on a row that's moving in the sort, for a while after too: an arrow,
+/// and a highlight across the row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SortArrow {
+    pub since: crate::time::Instant,
+    pub until: crate::time::Instant,
+    pub up: bool,
+}
+
+/// State of the sort indicator after the window label (`⇅ø`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SortIndicator {
+    /// The mode was just picked, or rows are moving or still marked.
+    pub highlighted: bool,
+    /// Its arrows have swapped sides, as they keep doing while rows move.
+    pub flipped: bool,
+}
+
+impl SortArrow {
+    pub fn showing(&self, now: crate::time::Instant) -> bool {
+        now < self.until
+    }
+
+    /// Which of its two alternating frames the arrow is in.
+    fn solid(&self, now: crate::time::Instant) -> bool {
+        let age = now.saturating_duration_since(self.since).as_millis() as u64;
+        (age / crate::constants::SORT_ARROW_FRAME_MS).is_multiple_of(2)
+    }
+
+    /// Alternates between solid and dashed, so the dashes seem to travel along
+    /// the arrow.  `None` once it's done.
+    fn glyph(&self, now: crate::time::Instant, ascii: bool) -> Option<char> {
+        if !self.showing(now) {
+            return None;
+        }
+        Some(match (ascii, self.up, self.solid(now)) {
+            (true, true, _) => '^',
+            (true, false, _) => 'v',
+            (false, true, true) => '\u{2191}',   // ↑
+            (false, true, false) => '\u{21e1}',  // ⇡
+            (false, false, true) => '\u{2193}',  // ↓
+            (false, false, false) => '\u{21e3}', // ⇣
         })
+    }
 }
 
 #[cfg(test)]
@@ -104,14 +133,40 @@ pub struct ViewCtx<'a> {
     pub tick: u64,
     pub dialog: &'a DialogMode,
     pub sort_order: &'a [usize],
-    pub sort_arrows: &'a [Option<(crate::time::Instant, bool)>],
+    /// Per slot: its arrow from last moving in the sort.
+    pub sort_arrows: &'a [Option<SortArrow>],
     pub sort_mode: &'a SortMode,
     pub sort_mode_changed: Option<crate::time::Instant>,
+    /// Whether targets are still moving to their places in the sort.
+    pub sort_gliding: bool,
     pub frozen: bool,
     pub show_headers: bool,
     pub show_col_keys: bool,
     /// Show the single view's Up/Down history hint (briefly, see `HISTORY_HINT_SECS`).
     pub history_hint: bool,
+}
+
+impl ViewCtx<'_> {
+    fn sort_arrow(&self, slot: usize) -> Option<SortArrow> {
+        self.sort_arrows.get(slot).copied().flatten()
+    }
+
+    /// How the footer's sort indicator looks right now.
+    pub fn sort_indicator(&self) -> SortIndicator {
+        use crate::constants::SORT_NOTICE_SECS;
+        let now = crate::time::Instant::now();
+        let arrows = || self.sort_arrows.iter().flatten();
+        let picked = self
+            .sort_mode_changed
+            .is_some_and(|t| now.saturating_duration_since(t).as_secs() < SORT_NOTICE_SECS);
+        // In step with the arrow of the row that's moving.
+        let moving = self.sort_gliding && !self.frozen;
+        let latest = arrows().max_by_key(|a| a.since).filter(|_| moving);
+        SortIndicator {
+            highlighted: picked || self.sort_gliding || arrows().any(|a| a.showing(now)),
+            flipped: latest.is_some_and(|a| !a.solid(now)),
+        }
+    }
 }
 
 pub fn has_drops(state: &TargetState, args: &Args) -> bool {
@@ -162,37 +217,60 @@ pub fn col_keys_visible(view: ViewMode, show_col_keys: bool, show_headers: bool)
     show_col_keys && !dialogs::columns_hidden_by_headers(view, show_headers)
 }
 
-/// Puts the slot's tag letter in column 0 of a target row's 2-column lead (the
-/// sort-arrow slot). A sort arrow (`▲ `/`▼ `) moves over to column 1.
-pub fn tag_row_spans(
+/// Columns before the mode and name in a target row: the sort arrow's and a
+/// space, with the tag letter between them where rows have one.
+pub const PLAIN_LEAD_W: usize = 2;
+pub const TAGGED_LEAD_W: usize = 3;
+
+/// Width of the mode column (a space follows it), at least its key's, so that
+/// names start in the same column on every row.
+pub fn mode_pad_w(mode_labels: &[String]) -> usize {
+    let widest = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
+    widest.max("mode".len())
+}
+
+/// Replaces the blank lead of one of several targets' rows: its sort arrow, if
+/// it has one at the moment, then its tag letter if `tagged`.
+pub fn lead_row_spans(
     mut spans: Vec<Span<'static>>,
     slot: usize,
-    args: &Args,
+    ctx: &ViewCtx,
+    tagged: bool,
 ) -> Vec<Span<'static>> {
     if spans.is_empty() {
         return spans;
     }
-    let first = spans.remove(0);
-    let chars: Vec<char> = first.content.chars().collect();
-    let (cr, cg, cb) = args.theme.target_color(slot);
-    let tag = Span::styled(
-        slot_tag(slot).to_string(),
-        Style::default()
-            .fg(Color::Rgb(cr, cg, cb))
-            .add_modifier(Modifier::BOLD),
-    );
-    // Column 1 keeps the sort arrow (or the blank), then anything past the 2-col slot.
-    let rest: String = chars
-        .first()
-        .into_iter()
-        .chain(chars.iter().skip(2))
-        .collect();
-    let mut out = vec![tag];
-    if !rest.is_empty() {
-        out.push(Span::styled(rest, first.style));
+    let arrow = ctx
+        .sort_arrow(slot)
+        .and_then(|a| a.glyph(crate::time::Instant::now(), ctx.args.ascii));
+    let (r, g, b) = ctx.args.theme.target_color(slot);
+    let style = Style::default()
+        .fg(Color::Rgb(r, g, b))
+        .add_modifier(Modifier::BOLD);
+    let mut lead = arrow.unwrap_or(' ').to_string();
+    if tagged {
+        lead.push(slot_tag(slot));
     }
-    out.extend(spans);
-    out
+    spans.splice(0..1, [Span::styled(lead, style), Span::raw(" ")]);
+    spans
+}
+
+/// The base style of a target's row: a faint background in its color while it
+/// has a sort arrow.
+pub fn target_row_style(slot: usize, ctx: &ViewCtx) -> Style {
+    let now = crate::time::Instant::now();
+    if !ctx.sort_arrow(slot).is_some_and(|a| a.showing(now)) {
+        return Style::default();
+    }
+    let (r, g, b) = ctx.args.theme.target_color(slot);
+    // Fitting a tint to a light background makes it stand out more.
+    let strength = if output_colors::shows_light(&ctx.args.theme) {
+        0.14
+    } else {
+        0.3
+    };
+    let faint = |c: u8| (c as f64 * strength) as u8;
+    Style::default().bg(Color::Rgb(faint(r), faint(g), faint(b)))
 }
 
 pub fn trim_range_bar(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
@@ -281,21 +359,15 @@ pub fn render_screensaver_headers(
             col_widths,
             avail_w,
             col_keys.is_some(),
+            PLAIN_LEAD_W,
         );
         if let Some(areas) = col_keys {
             layout::render_list_keys(frame, areas, state, args, col_widths, &fit, shared_scale);
         }
         if show_headers && !chunks.is_empty() {
             let hostname = args.theme.hostname;
-            let line = layout::fit_row_line(
-                &state[0],
-                &mode_label[0],
-                hostname,
-                None,
-                ctx,
-                &fit,
-                log_fmt,
-            );
+            let line =
+                layout::fit_row_line(&state[0], &mode_label[0], hostname, ctx, &fit, log_fmt);
             let line = truncate_line(line, chunks[0].width as usize);
             frame.render_widget(Paragraph::new(line), chunks[0]);
         }
@@ -317,6 +389,7 @@ pub fn render_screensaver_headers(
         col_widths,
         terminal_w,
         col_keys.is_some(),
+        TAGGED_LEAD_W,
     );
     if let Some(areas) = col_keys {
         layout::render_list_keys(frame, areas, states, args, col_widths, &fit, shared_scale);
@@ -347,8 +420,8 @@ fn render_two_row_headers(
         show_headers,
         ..
     } = ctx;
-    let show_badges = mode_badge_visible(args.column_vis.mode, mode_labels);
-    let badge_pad_w = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
+    let show_badges = mode_badge_visible(&args.column_vis, mode_labels);
+    let badge_pad_w = mode_pad_w(mode_labels);
     let show_drp = true;
     let show_dup = show_dups_any(states, args);
     let show_recent = args.extra_stats.contains(&crate::cli::ExtraStat::Recent);
@@ -411,14 +484,14 @@ fn render_two_row_headers(
             show_mode_badge: show_badges,
             badge_pad_w,
             max_width: chunks[row * 2].width,
-            sort_arrow: None,
             show_trailing_trend: false,
         };
         let header = widgets::build_header_line(state, args, &opts);
-        let header = Line::from(tag_row_spans(header.spans, slot, args));
+        let header = Line::from(lead_row_spans(header.spans, slot, ctx, true));
         let hdr_w = chunks[row * 2].width as usize;
+        let row_style = target_row_style(slot, ctx);
         frame.render_widget(
-            Paragraph::new(truncate_line(header, hdr_w)),
+            Paragraph::new(truncate_line(header, hdr_w)).style(row_style),
             chunks[row * 2],
         );
 
@@ -435,7 +508,8 @@ fn render_two_row_headers(
             Paragraph::new(truncate_line(
                 stats_line,
                 chunks[row * 2 + 1].width as usize,
-            )),
+            ))
+            .style(row_style),
             chunks[row * 2 + 1],
         );
     }
@@ -1014,10 +1088,17 @@ pub fn ip_changes_slot_width(vis: Option<bool>, max_chg: u32) -> usize {
     }
 }
 
-/// Effective visibility of the mode badge column given the forced override and
-/// the automatic rule (badges shown when any target's probe type is not icmp).
-pub fn mode_badge_visible(vis: Option<bool>, mode_labels: &[String]) -> bool {
-    vis.unwrap_or_else(|| !mode_labels.iter().all(|m| m == "icmp"))
+/// Whether the mode badge column shows: as forced, else only if it tells
+/// targets apart. A lone target's shows unless it's plain icmp, and a port the
+/// user asked for keeps it, as that's where ports go.
+pub fn mode_badge_visible(vis: &crate::cli::ColumnVis, mode_labels: &[String]) -> bool {
+    vis.mode.unwrap_or_else(|| match mode_labels {
+        [] => false,
+        [only] => only != "icmp",
+        [first, rest @ ..] => {
+            rest.iter().any(|m| m != first) || (vis.port == Some(true) && first.contains(':'))
+        }
+    })
 }
 
 /// Returns a bitmask (one bit per dialog row index 0–22) where a set bit means
@@ -1472,7 +1553,7 @@ fn identity_col_widths(
 }
 
 /// Returns the minimum terminal (width, height) needed to usefully render a given view.
-/// Width: enough to show sort-arrow slot + badge + name + addr + spinner + UP/DN badge + RTT.
+/// Width: enough to show lead + badge + name + addr + spinner + UP/DN badge + RTT.
 /// Height: enough for all headers/col-keys plus a useful screensaver/graph area.
 pub fn min_size(
     view: ViewMode,
@@ -1481,7 +1562,7 @@ pub fn min_size(
     show_headers: bool,
     cw: &ColWidths,
     mode_labels: &[String],
-    mode_vis: Option<bool>,
+    column_vis: &crate::cli::ColumnVis,
 ) -> (u16, u16) {
     let n16 = n as u16;
     let col_keys_h: u16 = if col_keys_visible(view, show_col_keys, show_headers) {
@@ -1511,14 +1592,19 @@ pub fn min_size(
         ViewMode::Bubble => 4,
     };
 
-    let badge_w = if !mode_badge_visible(mode_vis, mode_labels) {
+    let badge_w = if !mode_badge_visible(column_vis, mode_labels) {
         0
     } else {
-        mode_labels.iter().map(|m| m.len()).max().unwrap_or(0) + 3
+        mode_pad_w(mode_labels) + 1
     };
     let name_part_w = if cw.name_w > 0 { cw.name_w + 2 } else { 0 };
+    let lead_w = if n > 1 && view != ViewMode::List {
+        TAGGED_LEAD_W
+    } else {
+        PLAIN_LEAD_W
+    };
     let base_min_w =
-        (2 + badge_w + name_part_w + cw.label + 3 + STATUS_BADGE_W + cw.rtt.active_w()) as u16;
+        (lead_w + badge_w + name_part_w + cw.label + 3 + STATUS_BADGE_W + cw.rtt.active_w()) as u16;
     // Bars needs at least SCALE_W + N*MIN_COL_W columns to be useful.
     let min_w = if view == ViewMode::Bars {
         base_min_w.max(5 + n16 * 6)
@@ -2029,6 +2115,47 @@ mod tests {
     }
 
     // --- lerp_rgb ---
+
+    #[test]
+    fn mode_badges_show_only_when_they_tell_targets_apart() {
+        let shows = |mode, port, labels: &[&str]| {
+            let vis = crate::cli::ColumnVis {
+                mode,
+                port,
+                ..Default::default()
+            };
+            let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
+            mode_badge_visible(&vis, &labels)
+        };
+        assert!(shows(None, None, &["icmp", "tcp"]));
+        assert!(shows(None, None, &["tcp:80", "tcp:81"]));
+        for same in ["icmp", "tcp", "tcp:8443"] {
+            assert!(!shows(None, None, &[same, same]), "{same}");
+            assert!(shows(Some(true), None, &[same, same]), "{same} forced on");
+        }
+        assert!(!shows(Some(false), None, &["icmp", "tcp"]), "forced off");
+        assert!(shows(None, Some(true), &["tcp:443", "tcp:443"]), "its port");
+        assert!(!shows(None, Some(true), &["icmp", "icmp"]), "no port");
+        assert!(shows(None, None, &["tcp"]) && !shows(None, None, &["icmp"]));
+    }
+
+    #[test]
+    fn sort_arrow_alternates_then_goes_away() {
+        let since = Instant::now();
+        let ms = |ms| since + Duration::from_millis(ms);
+        let at = |t, up, ascii| {
+            let until = ms(1_000);
+            let arrow = SortArrow { since, until, up };
+            arrow.glyph(ms(t), ascii)
+        };
+        let frames = [0, 399, 400, 800].map(|t| at(t, true, false).unwrap());
+        assert_eq!(frames, ['↑', '↑', '⇡', '↑']);
+        let frames = [0, 400].map(|t| at(t, false, false).unwrap());
+        assert_eq!(frames, ['↓', '⇣']);
+        assert_eq!(at(0, true, true), Some('^'));
+        assert_eq!(at(400, false, true), Some('v'));
+        assert_eq!(at(1_000, true, false), None);
+    }
 
     #[test]
     fn lerp_at_zero_returns_start_color() {

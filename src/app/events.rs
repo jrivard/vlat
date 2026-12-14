@@ -494,6 +494,7 @@ impl App {
             // The frame this tick requests is what starts a scale change that
             // was queued behind the animation that just ended.
             scale::expire_graph_anims(&mut self.states, now);
+            self.sorting.step(now);
             self.step_screensaver();
         }
         Flow::Redraw
@@ -975,6 +976,11 @@ mod tests {
         let now = Instant::now();
         app.sorting.set_mode(SortMode::Avg, now);
         let _ = app.on_ui_tick(now);
+        app.frozen = true;
+        let _ = app.on_fast_tick(now);
+        assert_eq!(app.sorting.order(), [0, 1], "rows hold still while frozen");
+        app.frozen = false;
+        let _ = app.on_fast_tick(now);
         assert_eq!(app.sorting.order(), [1, 0]);
     }
 

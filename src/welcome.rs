@@ -69,6 +69,22 @@ pub struct Preset {
 /// limit clients that ask every second.
 pub const PRESETS: &[Preset] = &[
     Preset {
+        name: "Web sites",
+        summary: "HTTPS to eight big sites",
+        about: "Are the big sites up, and how quickly do they answer?",
+        sort: SortMode::Avg,
+        targets: &[
+            "https://www.google.com,label=Google",
+            "https://www.cloudflare.com,label=Cloudflare",
+            "https://github.com,label=GitHub",
+            "https://www.wikipedia.org,label=Wikipedia",
+            "https://www.amazon.com,label=Amazon",
+            "https://www.apple.com,label=Apple",
+            "https://www.microsoft.com,label=Microsoft",
+            "https://www.linux.org,label=Linux.org",
+        ],
+    },
+    Preset {
         name: "Internet check",
         summary: "DNS, web, mail and time",
         about: "Is it me or the internet? Checks a few well-known servers of each kind.",
@@ -130,22 +146,6 @@ pub const PRESETS: &[Preset] = &[
             "www.wikipedia.org:icmp,ip=6,label=Wikipedia v6",
             "www.linux.org:icmp,ip=4,label=Linux.org v4",
             "www.linux.org:icmp,ip=6,label=Linux.org v6",
-        ],
-    },
-    Preset {
-        name: "Web sites",
-        summary: "HTTPS to eight big sites",
-        about: "Are the big sites up, and how quickly do they answer?",
-        sort: SortMode::Avg,
-        targets: &[
-            "https://www.google.com,label=Google",
-            "https://www.cloudflare.com,label=Cloudflare",
-            "https://github.com,label=GitHub",
-            "https://www.wikipedia.org,label=Wikipedia",
-            "https://www.amazon.com,label=Amazon",
-            "https://www.apple.com,label=Apple",
-            "https://www.microsoft.com,label=Microsoft",
-            "https://www.linux.org,label=Linux.org",
         ],
     },
 ];

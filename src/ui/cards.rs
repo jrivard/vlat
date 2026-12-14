@@ -495,7 +495,6 @@ pub fn draw_cards(
         shared_scale,
         sort_order,
         sort_mode,
-        sort_mode_changed,
         show_headers,
         show_col_keys,
         ..
@@ -509,7 +508,7 @@ pub fn draw_cards(
             show_headers,
             col_widths,
             mode_labels,
-            args.column_vis.mode,
+            &args.column_vis,
         );
         if area.width < min_w || area.height < min_h {
             super::layout::draw_too_small(
@@ -573,7 +572,7 @@ pub fn draw_cards(
         states,
         args,
         sort_mode,
-        sort_mode_changed,
+        ctx.sort_indicator(),
         true,
     );
     super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Cards, 0);

@@ -39,7 +39,7 @@ use ratatui::{
 /// ```
 /// Zero-width fields are omitted.
 pub struct KeysPrefix {
-    /// Unlabeled leading chars (border, sort-arrow placeholder, etc.).
+    /// Unlabeled leading chars (border, indent, etc.).
     pub lead: usize,
     /// Probe-type badge column total width (0 = absent). Label: "mode".
     pub probe: usize,

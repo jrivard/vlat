@@ -484,7 +484,6 @@ pub fn draw_bars(frame: &mut Frame, states: &[TargetState], bars: &mut BarsState
         mode_labels,
         sort_order,
         sort_mode,
-        sort_mode_changed,
         show_headers,
         show_col_keys,
         ..
@@ -575,7 +574,7 @@ pub fn draw_bars(frame: &mut Frame, states: &[TargetState], bars: &mut BarsState
         states,
         args,
         sort_mode,
-        sort_mode_changed,
+        ctx.sort_indicator(),
         !super::dialogs::columns_hidden_by_headers(ViewMode::Bars, show_headers),
     );
     super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Bars, 0);

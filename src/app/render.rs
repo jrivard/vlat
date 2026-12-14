@@ -84,6 +84,7 @@ impl App {
             sort_arrows: self.sorting.arrows(),
             sort_mode: self.sorting.mode(),
             sort_mode_changed: self.sorting.mode_changed(),
+            sort_gliding: self.sorting.gliding(),
             frozen: self.frozen,
             show_headers: self.show_headers,
             show_col_keys: self.show_col_keys,
@@ -150,6 +151,13 @@ impl App {
             || self.fullscreen_logo.is_active()
             || self.frozen
             || self.history_arrival_showing()
+            || self.sorting.gliding()
+            || self
+                .sorting
+                .arrows()
+                .iter()
+                .flatten()
+                .any(|a| a.showing(now))
             || self.states.iter().any(|s| {
                 s.graph_anim_start.is_some()
                     || s.bar_anim_start.is_some()
@@ -229,7 +237,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::ViewMode;
+    use crate::cli::{SortMode, ViewMode};
 
     /// Give every target replies that need a much bigger scale.
     fn slow_down(app: &mut App) {
@@ -310,7 +318,7 @@ mod tests {
     #[test]
     fn fast_mode_needs_a_reason() {
         type Change = fn(&mut App);
-        let reasons: [(&str, Change); 7] = [
+        let reasons: [(&str, Change); 8] = [
             ("frozen", |a| a.frozen = true),
             ("dialog", |a| a.dialog = DialogMode::Explain { scroll: 0 }),
             ("waiting", |a| a.states[1].waiting = true),
@@ -320,6 +328,13 @@ mod tests {
             }),
             ("bar animation", |a| {
                 a.states[1].bar_anim_start = Some(Instant::now());
+            }),
+            ("sorting", |a| {
+                let now = Instant::now();
+                a.states[0].record_sent(9);
+                a.states[0].record_result(9, Ok(500.0), a.args.window, false);
+                a.sorting.set_mode(SortMode::Avg, now);
+                a.sorting.tick(&a.states, &a.targets, false, true, now);
             }),
             ("screensaver", |a| {
                 let (view, size) = (ViewMode::Radar, (80, 24));

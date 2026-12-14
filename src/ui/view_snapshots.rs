@@ -31,7 +31,6 @@ use ratatui::{backend::TestBackend, buffer::Buffer, Frame, Terminal};
 
 use crate::cli::Args;
 use crate::state::TargetState;
-use crate::time::Instant;
 
 use super::{
     compute_col_widths, draw_bars, draw_bubble, draw_cards, draw_ekg, draw_fullscreen_multi_ui,
@@ -138,7 +137,7 @@ fn render(
         args.interval,
     );
     let sort_order: Vec<usize> = (0..states.len()).collect();
-    let sort_arrows: Vec<Option<(Instant, bool)>> = vec![None; states.len()];
+    let sort_arrows: Vec<Option<crate::ui::SortArrow>> = vec![None; states.len()];
     let dialog = DialogMode::None;
     let ctx = ViewCtx {
         args: &args,
@@ -152,6 +151,7 @@ fn render(
         sort_arrows: &sort_arrows,
         sort_mode: &args.sort,
         sort_mode_changed: None,
+        sort_gliding: false,
         frozen: false,
         show_headers: true,
         show_col_keys: args.keys,

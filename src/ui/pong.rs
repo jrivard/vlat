@@ -341,7 +341,6 @@ pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState
         shared_scale,
         sort_order,
         sort_mode,
-        sort_mode_changed,
         show_headers,
         show_col_keys,
         ..
@@ -407,7 +406,7 @@ pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState
         states,
         args,
         sort_mode,
-        sort_mode_changed,
+        ctx.sort_indicator(),
         !super::dialogs::columns_hidden_by_headers(ViewMode::Pong, show_headers),
     );
 

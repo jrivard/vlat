@@ -109,16 +109,18 @@ fn identity_column_states(
     targets: &[TargetConfig],
 ) -> [bool; 5] {
     let vis = &args.column_vis;
-    let auto_mode = !mode_labels.iter().all(|m| m == "icmp");
+    let mode = crate::ui::mode_badge_visible(vis, mode_labels);
     let auto_name = states
         .iter()
         .any(|s| s.custom_label || s.host.parse::<std::net::IpAddr>().is_err());
-    let auto_port = targets
-        .iter()
-        .any(|t| mode_label_str_vis(&t.mode, t.port, args, None).contains(':'));
+    // Ports are part of the mode badge.
+    let auto_port = mode
+        && targets
+            .iter()
+            .any(|t| mode_label_str_vis(&t.mode, t.port, args, None).contains(':'));
     let auto_resolve = states.iter().any(|s| s.ip_changes > 1);
     [
-        vis.mode.unwrap_or(auto_mode),
+        mode,
         vis.name.unwrap_or(auto_name),
         vis.port.unwrap_or(auto_port),
         vis.addr.unwrap_or(true),

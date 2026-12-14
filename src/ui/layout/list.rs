@@ -79,6 +79,7 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         col_widths,
         area.width as usize,
         show_col_keys,
+        crate::ui::PLAIN_LEAD_W,
     );
     if show_col_keys {
         render_list_keys(
@@ -100,23 +101,16 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
         } else {
             args.theme.hostname
         };
-        let sort_arrow = crate::ui::active_sort_arrow(ctx.sort_arrows, slot);
-        let line = fit_row_line(
-            &states[slot],
-            &mode_labels[slot],
-            color,
-            sort_arrow,
-            ctx,
-            &fit,
-            log_fmt,
-        );
+        let mut line = fit_row_line(&states[slot], &mode_labels[slot], color, ctx, &fit, log_fmt);
+        line.spans = crate::ui::lead_row_spans(line.spans, slot, ctx, false);
         let row_chunk = chunks[col_keys_h as usize + display_i];
         let content_area = row_chunk;
         let w = content_area.width as usize;
 
-        // Layout: [sort-arrow slot][badge?][label][UP/××][recent×28][ ][rtt+...]  [spinner][↻n]
+        // Layout: [lead][badge?][label][UP/××][recent×28][ ][rtt+...]  [spinner][↻n]
         let line = truncate_line(line, w);
-        f.render_widget(Paragraph::new(line), content_area);
+        let row = Paragraph::new(line).style(crate::ui::target_row_style(slot, ctx));
+        f.render_widget(row, content_area);
     }
 
     // The list view has no per-target statistics rows to hide.
@@ -128,12 +122,11 @@ pub fn draw_list_ui(f: &mut Frame, states: &[TargetState], ctx: &ViewCtx) {
 }
 
 /// One target's row as the list and graph views lay it out: `color` for its
-/// name, `sort_arrow` when it just moved in the sort.
+/// name.
 pub(in crate::ui) fn fit_row_line(
     state: &TargetState,
     mode_label: &str,
     color: Color,
-    sort_arrow: Option<bool>,
     ctx: &ViewCtx,
     fit: &ListFit,
     log_fmt: &str,
@@ -155,7 +148,6 @@ pub(in crate::ui) fn fit_row_line(
     let row = CombinedRow {
         mode_label,
         label_color: color,
-        sort_arrow,
         show_inline_trend: false,
         post_badge_spans: post_badge,
         trailing_indicators: false,
@@ -163,7 +155,7 @@ pub(in crate::ui) fn fit_row_line(
     };
     let layout = RowLayout {
         col_widths: &fit.cw,
-        global_mode: fit.global_mode,
+        show_mode: fit.show_badges,
         badge_pad_w: fit.badge_pad_w,
         ip_changes_slot_w: fit.ip_changes_slot_w,
         show_drp: fit.show_drp,
@@ -177,7 +169,8 @@ pub(in crate::ui) fn fit_row_line(
 /// Column fit shared by a list-style key header and the rows under it (the
 /// list view, and the graph view's one header row).
 pub(in crate::ui) struct ListFit {
-    global_mode: Option<&'static str>,
+    /// Columns before the mode and name: `PLAIN_LEAD_W` or `TAGGED_LEAD_W`.
+    lead: usize,
     show_badges: bool,
     pub(super) badge_pad_w: usize,
     name_part: usize,
@@ -202,14 +195,10 @@ impl ListFit {
         col_widths: &crate::ui::ColWidths,
         content_w: usize,
         range_keys: bool,
+        lead: usize,
     ) -> Self {
-        let global_mode = if mode_labels.iter().all(|m| m.as_str() == "icmp") {
-            Some("icmp")
-        } else {
-            None
-        };
-        let show_badges = crate::ui::mode_badge_visible(args.column_vis.mode, mode_labels);
-        let badge_pad_w = mode_labels.iter().map(|m| m.len()).max().unwrap_or(0);
+        let show_badges = crate::ui::mode_badge_visible(&args.column_vis, mode_labels);
+        let badge_pad_w = crate::ui::mode_pad_w(mode_labels);
         let max_ip_chg = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
         let ip_changes_slot_w =
             crate::ui::ip_changes_slot_width(args.column_vis.resolve, max_ip_chg);
@@ -220,10 +209,10 @@ impl ListFit {
         } else {
             0
         };
-        // Mirrors build_combined_row_line: sort-arrow slot, mode badge (only when shown),
+        // Mirrors build_combined_row_line: lead, mode badge (only when shown),
         // name, addr, resolve slot, then the addr gap (up to 3, settled by pick_gaps).
-        let badge_w = if show_badges { badge_pad_w + 3 } else { 0 };
-        let base_overhead = 2 + badge_w + name_part + col_widths.label + ip_changes_slot_w + 3;
+        let badge_w = if show_badges { badge_pad_w + 1 } else { 0 };
+        let base_overhead = lead + badge_w + name_part + col_widths.label + ip_changes_slot_w + 3;
         let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
         let show_bar = args.extra_stats.contains(&ExtraStat::Bar);
         let extra = content_w.saturating_sub(base_overhead);
@@ -244,7 +233,7 @@ impl ListFit {
             show_dup,
         );
         ListFit {
-            global_mode,
+            lead,
             show_badges,
             badge_pad_w,
             name_part,
@@ -273,7 +262,7 @@ pub(in crate::ui) fn render_list_keys(
     shared_scale: f64,
 ) {
     let badge_part = if fit.show_badges {
-        fit.badge_pad_w + 3
+        fit.badge_pad_w + 1
     } else {
         0
     };
@@ -284,7 +273,7 @@ pub(in crate::ui) fn render_list_keys(
         (String::new(), vec![])
     };
     let pfx = KeysPrefix {
-        lead: 2,
+        lead: fit.lead,
         probe: badge_part,
         name: fit.name_part,
         addr: col_widths.label,
@@ -313,7 +302,6 @@ pub(in crate::ui) fn render_list_keys(
 mod row_fit_tests {
     use super::*;
     use crate::cli::Args;
-    use crate::time::Instant;
     use clap::Parser;
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -365,7 +353,7 @@ mod row_fit_tests {
         );
         let mode_labels = vec!["icmp".to_string(); HOSTS.len()];
         let sort_order: Vec<usize> = (0..HOSTS.len()).collect();
-        let sort_arrows: Vec<Option<(Instant, bool)>> = vec![None; HOSTS.len()];
+        let sort_arrows: Vec<Option<crate::ui::SortArrow>> = vec![None; HOSTS.len()];
         let dialog = crate::ui::DialogMode::None;
         let ctx = crate::ui::ViewCtx {
             args: &args,
@@ -379,6 +367,7 @@ mod row_fit_tests {
             sort_arrows: &sort_arrows,
             sort_mode: &args.sort,
             sort_mode_changed: None,
+            sort_gliding: false,
             frozen: false,
             show_headers: true,
             show_col_keys: true,

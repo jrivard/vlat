@@ -1056,7 +1056,7 @@ impl SummaryIdent {
             .iter()
             .map(|(_, m, _, _)| m.split(':').next().unwrap_or(m).to_string())
             .collect();
-        let show_mode = crate::ui::mode_badge_visible(args.column_vis.mode, &protos);
+        let show_mode = crate::ui::mode_badge_visible(&args.column_vis, &protos);
         let type_w = if show_mode {
             protos
                 .iter()

@@ -341,7 +341,7 @@ pub fn too_small_for(
         show_headers,
         ctx.col_widths,
         mode_labels,
-        args.column_vis.mode,
+        &args.column_vis,
     );
     let small = area.width < min_w || area.height < min_h;
     if small {

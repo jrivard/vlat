@@ -19,7 +19,7 @@ use crate::cli::{Args, ExtraStat, SortMode};
 use crate::constants::THEME_LABEL_SECS;
 use crate::state::TargetState;
 use crate::time::Instant;
-use crate::ui::Theme;
+use crate::ui::{SortIndicator, Theme};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -194,19 +194,19 @@ pub fn render_window_label(
     states: &[TargetState],
     args: &Args,
     sort_mode: &SortMode,
-    sort_mode_changed: Option<Instant>,
+    sort_indicator: SortIndicator,
     stat_cols_shown: bool,
 ) {
     let theme = &args.theme;
     let label_text = window_label_text(states, args, Instant::now(), stat_cols_shown);
     let label_style = Style::default().fg(theme.c(theme.uptime));
-    let sort_tag = sort_tag(sort_mode);
+    let mut sort_tag = sort_tag(sort_mode).to_string();
+    if sort_indicator.flipped {
+        sort_tag = sort_tag.replace('\u{21c5}', "\u{21f5}"); // ⇅ -> ⇵
+    }
 
-    // Highlight briefly after a mode change, then fade to the same grey as the window span.
-    let recently_changed = sort_mode_changed
-        .map(|t| t.elapsed().as_secs() < crate::constants::SORT_ARROW_SECS)
-        .unwrap_or(false);
-    let sort_style = if recently_changed {
+    // Otherwise the same grey as the window span.
+    let sort_style = if sort_indicator.highlighted {
         Style::default()
             .fg(theme.xaxis_now)
             .add_modifier(Modifier::BOLD)
@@ -286,6 +286,30 @@ mod window_label_tests {
             s.record_result_at(t, i, Ok(10.0), window, false);
         }
         vec![s]
+    }
+
+    #[test]
+    fn the_sort_indicator_lights_up_and_flips_in_place() {
+        let a = args(&["-w", "1h"]);
+        let area = Rect::new(0, 0, 60, 1);
+        let draw = |highlighted, flipped| {
+            let indicator = SortIndicator {
+                highlighted,
+                flipped,
+            };
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 1)).unwrap();
+            term.draw(|f| {
+                render_window_label(f, area, &[], &a, &SortMode::Avg, indicator, true);
+            })
+            .unwrap();
+            let buf = term.backend().buffer().clone();
+            (buf[(57, 0)].symbol().to_string(), buf[(57, 0)].fg)
+        };
+        let grey = a.theme.c(a.theme.uptime);
+        assert_eq!(draw(false, false), ("⇅".into(), grey));
+        assert_eq!(draw(true, false), ("⇅".into(), a.theme.xaxis_now));
+        assert_eq!(draw(true, true), ("⇵".into(), a.theme.xaxis_now));
     }
 
     #[test]

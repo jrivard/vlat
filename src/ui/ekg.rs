@@ -306,7 +306,6 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
         shared_scale,
         sort_order,
         sort_mode,
-        sort_mode_changed,
         show_headers,
         show_col_keys,
         ..
@@ -371,7 +370,7 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
         states,
         args,
         sort_mode,
-        sort_mode_changed,
+        ctx.sort_indicator(),
         !super::dialogs::columns_hidden_by_headers(ViewMode::Ekg, show_headers),
     );
 

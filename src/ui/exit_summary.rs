@@ -17,7 +17,7 @@
 //! shaped like the single view's own block, so a run ends looking like it ran.
 //!
 //! ```text
-//! vlat: tcp › example.org  93.184.216.34  ran 2h 14m 05s
+//! vlat: tcp example.org  93.184.216.34  ran 2h 14m 05s
 //!       avg 12.4  range 10-88  jitter 1.58  loss 9·8,040 (0.11%)  quality good  p95 15.0
 //!       sent 8,040  received 8,031  address changes 2
 //! ```
@@ -234,7 +234,7 @@ fn exit_head_line(
         let mut s = state.clone();
         s.threshold_flash = 0;
         s.resolving = false;
-        let show_badge = super::mode_badge_visible(args.column_vis.mode, &[mode_label.to_string()]);
+        let show_badge = super::mode_badge_visible(&args.column_vis, &[mode_label.to_string()]);
         let opts = super::widgets::HeaderLineOpts {
             is_multi: false,
             mode_label,
@@ -244,11 +244,10 @@ fn exit_head_line(
             show_mode_badge: show_badge,
             badge_pad_w: mode_label.len(),
             max_width: term_w.saturating_sub(INDENT) as u16,
-            sort_arrow: None,
             show_trailing_trend: false,
         };
         let header = build_header_line(&s, args, &opts);
-        // Drop the sort-arrow slot it leads with (the wordmark's space already
+        // Drop the 2-col lead it opens with (the wordmark's space already
         // separates) and the `↻N` IP-change counter, which line 3 says in words.
         // It's the ip_change-colored span opening with the counter's glyph.
         let arrow = if args.ascii { "~" } else { "\u{21bb}" };
@@ -431,7 +430,7 @@ mod tests {
             "40s",
             120,
         ));
-        assert!(t[0].starts_with("vlat: tcp > example.org"), "{t:?}");
+        assert!(t[0].starts_with("vlat: tcp example.org"), "{t:?}");
         assert!(t[1].contains("loss 1/40"), "{t:?}");
     }
 

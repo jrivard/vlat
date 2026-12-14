@@ -355,7 +355,7 @@ pub fn check_terminal_size(
             true,
             &init_cw,
             mode_labels,
-            args.column_vis.mode,
+            &args.column_vis,
         );
         if term_w < min_w || term_h < min_h {
             return Err(RunError::TerminalTooSmall {

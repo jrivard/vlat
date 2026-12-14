@@ -18,8 +18,6 @@
 use super::*;
 use crate::cli::{Args, ViewMode};
 use crate::state::TargetState;
-use crate::time::Instant;
-use crate::ui::ViewCtx;
 use crate::ui::{
     trim_range_bar,
     widgets::{
@@ -28,6 +26,7 @@ use crate::ui::{
     },
     Theme,
 };
+use crate::ui::{SortIndicator, ViewCtx};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -42,7 +41,7 @@ fn render_fullscreen_overlays(
     area: Rect,
     states: &[TargetState],
     ctx: &ViewCtx,
-    sort_mode_changed: Option<Instant>,
+    sort_indicator: SortIndicator,
     space_hidden: u32,
 ) {
     let &ViewCtx {
@@ -61,7 +60,7 @@ fn render_fullscreen_overlays(
             states,
             args,
             sort_mode,
-            sort_mode_changed,
+            sort_indicator,
             stat_cols_shown,
         );
     }
@@ -120,6 +119,7 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
         col_widths,
         area.width as usize,
         show_col_keys,
+        crate::ui::PLAIN_LEAD_W,
     );
     if col_keys {
         let keys_areas = (chunks[0], chunks[1]);
@@ -135,7 +135,7 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
     }
     if show_headers {
         let content_area = chunks[2];
-        let line = fit_row_line(s, mode_label, args.theme.hostname, None, ctx, &fit, log_fmt);
+        let line = fit_row_line(s, mode_label, args.theme.hostname, ctx, &fit, log_fmt);
         let combined_line = truncate_line(line, content_area.width as usize);
         f.render_widget(Paragraph::new(combined_line), content_area);
     }
@@ -164,7 +164,7 @@ pub fn draw_fullscreen_ui(f: &mut Frame, s: &TargetState, mode_label: &str, ctx:
         area,
         std::slice::from_ref(s),
         ctx,
-        None,
+        SortIndicator::default(),
         fit.space_hidden,
     );
 }
@@ -203,7 +203,6 @@ pub fn draw_fullscreen_multi_ui(
         mode_labels,
         col_widths,
         shared_scale,
-        sort_mode_changed,
         show_headers,
         show_col_keys,
         ..
@@ -255,6 +254,7 @@ pub fn draw_fullscreen_multi_ui(
         col_widths,
         area.width as usize,
         show_col_keys,
+        crate::ui::TAGGED_LEAD_W,
     );
     let col_keys_offset = if col_keys { 2usize } else { 0 };
     if col_keys {
@@ -287,7 +287,7 @@ pub fn draw_fullscreen_multi_ui(
         ctx,
     );
 
-    render_fullscreen_overlays(f, area, states, ctx, sort_mode_changed, fit.space_hidden);
+    render_fullscreen_overlays(f, area, states, ctx, ctx.sort_indicator(), fit.space_hidden);
 }
 
 /// One header-and-stats row per target, in sort order, into `row_areas`.
@@ -303,7 +303,6 @@ pub(in crate::ui) fn render_multi_header_rows(
         mode_labels,
         log_fmt,
         sort_order,
-        sort_arrows,
         ..
     } = ctx;
     let n = states.len();
@@ -315,27 +314,19 @@ pub(in crate::ui) fn render_multi_header_rows(
         let (cr, cg, cb) = args.theme.target_color(slot);
         let color = Color::Rgb(cr, cg, cb);
 
-        let sort_arrow = crate::ui::active_sort_arrow(sort_arrows, slot);
         let log_fmt = if display_pos == 0 { log_fmt } else { "" };
-        let line = fit_row_line(
-            state,
-            &mode_labels[slot],
-            color,
-            sort_arrow,
-            ctx,
-            fit,
-            log_fmt,
-        );
+        let line = fit_row_line(state, &mode_labels[slot], color, ctx, fit, log_fmt);
         let row_chunk = row_areas[display_pos];
         let content_area = row_chunk;
         let chunk_w = content_area.width as usize;
         let spans = if n > 1 {
-            crate::ui::tag_row_spans(line.spans, slot, args)
+            crate::ui::lead_row_spans(line.spans, slot, ctx, true)
         } else {
             line.spans
         };
         f.render_widget(
-            Paragraph::new(truncate_line(Line::from(spans), chunk_w)),
+            Paragraph::new(truncate_line(Line::from(spans), chunk_w))
+                .style(crate::ui::target_row_style(slot, ctx)),
             content_area,
         );
     }
@@ -614,18 +605,35 @@ mod xaxis_tests {
 mod target_key_tests {
     use super::*;
     use crate::cli::Args;
+    use crate::time::Instant;
     use clap::Parser;
     use ratatui::{backend::TestBackend, Terminal};
 
     const HOSTS: [&str; 3] = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
 
-    /// Renders the multi-target graph view with the given display order and returns its text lines.
+    /// The multi-target graph view's text lines, with the given display order.
     fn render_graph(
         show_headers: bool,
         show_col_keys: bool,
         sort_order: &[usize],
-        sort_arrows: &[Option<(Instant, bool)>],
+        sort_arrows: &[Option<crate::ui::SortArrow>],
     ) -> Vec<String> {
+        let buf = render_graph_buffer(show_headers, show_col_keys, sort_order, sort_arrows);
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn render_graph_buffer(
+        show_headers: bool,
+        show_col_keys: bool,
+        sort_order: &[usize],
+        sort_arrows: &[Option<crate::ui::SortArrow>],
+    ) -> ratatui::buffer::Buffer {
         let mut argv = vec!["vlat"];
         argv.extend_from_slice(&HOSTS);
         let mut args = Args::parse_from(argv);
@@ -669,6 +677,7 @@ mod target_key_tests {
             sort_arrows,
             sort_mode: &args.sort,
             sort_mode_changed: None,
+            sort_gliding: false,
             frozen: false,
             show_headers,
             show_col_keys,
@@ -678,23 +687,16 @@ mod target_key_tests {
         terminal
             .draw(|f| draw_fullscreen_multi_ui(f, &states, &ctx, None))
             .unwrap();
-        let buf = terminal.backend().buffer().clone();
-        (0..buf.area.height)
-            .map(|y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect()
+        terminal.backend().buffer().clone()
     }
 
     #[test]
     fn target_rows_lead_with_slot_letters_and_no_key_row() {
         let lines = render_graph(true, false, &[2, 0, 1], &[None, None, None]);
         // Tags follow the slot, not the display position.
-        assert!(lines[0].starts_with("C 9.9.9.9"), "{:?}", lines[0]);
-        assert!(lines[1].starts_with("A 1.1.1.1"), "{:?}", lines[1]);
-        assert!(lines[2].starts_with("B 8.8.8.8"), "{:?}", lines[2]);
+        assert!(lines[0].starts_with(" C 9.9.9.9"), "{:?}", lines[0]);
+        assert!(lines[1].starts_with(" A 1.1.1.1"), "{:?}", lines[1]);
+        assert!(lines[2].starts_with(" B 8.8.8.8"), "{:?}", lines[2]);
         let last = lines.last().unwrap();
         assert!(
             !last.contains("9.9.9.9") && !last.contains("1.1.1.1"),
@@ -703,11 +705,49 @@ mod target_key_tests {
     }
 
     #[test]
-    fn sort_arrow_moves_beside_the_tag() {
-        let arrows = [None, Some((Instant::now(), true)), None];
+    fn a_row_that_just_moved_has_an_arrow_before_its_tag() {
+        let now = Instant::now();
+        let soon = now + std::time::Duration::from_secs(60);
+        let arrow = |until, up| {
+            Some(crate::ui::SortArrow {
+                since: now,
+                until,
+                up,
+            })
+        };
+        let arrows = [arrow(now, true), arrow(soon, true), arrow(soon, false)];
         let lines = render_graph(true, false, &[1, 0, 2], &arrows);
-        assert!(lines[0].starts_with("B▲8.8.8.8"), "{:?}", lines[0]);
-        assert!(lines[1].starts_with("A 1.1.1.1"), "{:?}", lines[1]);
+        // Either frame, in case drawing is slow.
+        let starts = |line: &str, a: &str, b: &str| line.starts_with(a) || line.starts_with(b);
+        assert!(
+            starts(&lines[0], "↑B 8.8.8.8", "⇡B 8.8.8.8"),
+            "{:?}",
+            lines[0]
+        );
+        assert!(lines[1].starts_with(" A 1.1.1.1"), "{:?}", lines[1]);
+        assert!(
+            starts(&lines[2], "↓C 9.9.9.9", "⇣C 9.9.9.9"),
+            "{:?}",
+            lines[2]
+        );
+    }
+
+    #[test]
+    fn a_row_with_an_arrow_is_highlighted_across() {
+        let now = Instant::now();
+        let soon = now + std::time::Duration::from_secs(60);
+        let lit = Some(crate::ui::SortArrow {
+            since: now,
+            until: soon,
+            up: true,
+        });
+        let buf = render_graph_buffer(true, false, &[1, 0, 2], &[None, lit, None]);
+        let lit = |y: u16| {
+            let cells = (0..buf.area.width).map(|x| buf[(x, y)].bg);
+            cells.filter(|&bg| bg != Color::Reset).count()
+        };
+        assert_eq!(lit(0), buf.area.width as usize);
+        assert_eq!((lit(1), lit(2)), (0, 0));
     }
 
     #[test]
@@ -728,6 +768,6 @@ mod target_key_tests {
     fn column_keys_show_with_target_rows() {
         let lines = render_graph(true, true, &[0, 1, 2], &[None, None, None]);
         assert!(lines[0].contains("addr"), "{lines:#?}");
-        assert!(lines[2].starts_with("A 1.1.1.1"), "{lines:#?}");
+        assert!(lines[2].starts_with(" A 1.1.1.1"), "{lines:#?}");
     }
 }
