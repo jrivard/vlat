@@ -32,7 +32,8 @@ const EXPLAIN_MIN_ROWS: u16 = 6;
 pub fn explain_max_scroll(ascii: bool, terminal_height: u16) -> u16 {
     let dialog_h = terminal_height.saturating_sub(2).max(1);
     let visible_rows = dialog_h.saturating_sub(2);
-    let total = explain_content_lines(ascii).len() as u16;
+    // Any theme: they only change the colors.
+    let total = explain_content_lines(ascii, &Theme::default()).len() as u16;
     total.saturating_sub(visible_rows)
 }
 
@@ -139,44 +140,39 @@ struct ExplainStyles {
     hdr: Style,
     bld: Style,
     pub(super) dim: Style,
-    grn: Style,
-    yel: Style,
-    red: Style,
-    mag: Style,
-    red_bg: Style,
+    good: Style,
+    normal: Style,
+    warn: Style,
+    bad: Style,
+    /// The timeline's, from low to high, and its drops.
+    low: Style,
+    mid: Style,
+    high: Style,
+    drop: Style,
 }
 
 impl ExplainStyles {
-    pub(super) fn new() -> Self {
-        let hdr = Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD);
-        let bld = Style::default().add_modifier(Modifier::BOLD);
-        let dim = Style::default().add_modifier(Modifier::DIM);
-        let grn = Style::default().fg(Color::Green);
-        let yel = Style::default().fg(Color::Yellow);
-        let red = Style::default().fg(Color::Red);
-        let mag = Style::default().fg(Color::Magenta);
-        let red_bg = Style::default()
-            .fg(Color::White)
-            .bg(Color::Red)
-            .add_modifier(Modifier::BOLD);
-
+    /// The colors `theme` draws the things explained in.
+    pub(super) fn new(theme: &Theme) -> Self {
+        let fg = |c: Color| Style::default().fg(c);
         ExplainStyles {
-            hdr,
-            bld,
-            dim,
-            grn,
-            yel,
-            red,
-            mag,
-            red_bg,
+            hdr: fg(theme.dlg_help_title).add_modifier(Modifier::BOLD),
+            bld: Style::default().add_modifier(Modifier::BOLD),
+            dim: Style::default().add_modifier(Modifier::DIM),
+            good: fg(theme.rtt_good),
+            normal: fg(theme.rtt_normal),
+            warn: fg(theme.rtt_warn),
+            bad: fg(theme.drop_color),
+            low: fg(theme.c(theme.grad_low)),
+            mid: fg(theme.c(theme.grad_mid)),
+            high: fg(theme.c(theme.grad_high)),
+            drop: fg(theme.c(theme.drop_sparkline)),
         }
     }
 }
 
-pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
-    let st = ExplainStyles::new();
+pub fn explain_content_lines(ascii: bool, theme: &Theme) -> Vec<Line<'static>> {
+    let st = ExplainStyles::new(theme);
     // ── OUTPUT LEGEND ────────────────────────────────────────────────────────
     let mut lines: Vec<Line<'static>> =
         vec![Line::from(""), Line::from(span("OUTPUT LEGEND", st.hdr))];
@@ -190,7 +186,7 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
     explain_timeline(&mut lines, ascii, st);
     explain_view_switching(&mut lines, st);
     explain_rolling_window(&mut lines, st);
-    explain_sorting(&mut lines, st);
+    explain_sorting(&mut lines, ascii, st);
     explain_exit_summary(&mut lines, st);
     explain_probe_modes(&mut lines, st);
     lines
@@ -198,23 +194,29 @@ pub fn explain_content_lines(ascii: bool) -> Vec<Line<'static>> {
 
 /// Numerical stats: the stats line and its symbols.
 fn explain_numerical_stats(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
-    let ExplainStyles { hdr, bld, grn, .. } = st;
+    let ExplainStyles {
+        hdr,
+        bld,
+        good,
+        dim,
+        ..
+    } = st;
     // ── NUMERICAL STATS (first) ───────────────────────────────────────────────
     lines.push(Line::from(""));
     lines.push(Line::from(span("Numerical stats:", hdr)));
     if ascii {
         lines.push(Line::from(vec![
             raw("  "),
-            span("23.3ms", grn),
+            span("23.3ms", good),
             raw("  ~ 27.5ms  r 21ms<>34ms  j 2.1ms  "),
-            span("v 0 0.0%", grn),
+            span("v 0 0.0%", dim),
         ]));
     } else {
         lines.push(Line::from(vec![
             raw("  "),
-            span("23.3ms", grn),
+            span("23.3ms", good),
             raw("  \u{2248} 27.5ms  \u{21D5} 21ms-34ms  \u{03b4} 2.1ms  "),
-            span("\u{21e3} 0 0.0%", grn),
+            span("\u{21e3} 0 0.0%", dim),
         ]));
     }
     lines.push(Line::from(""));
@@ -228,7 +230,7 @@ fn explain_numerical_stats(lines: &mut Vec<Line<'static>>, ascii: bool, st: Expl
             ),
             (
                 "v",
-                "drop count and loss %  (green = none  red = drops present)",
+                "drop count and loss %  (dim = none, colored by how many otherwise)",
             ),
             ("+", "duplicate count and %  (shown only when non-zero)"),
         ] {
@@ -252,7 +254,7 @@ fn explain_numerical_stats(lines: &mut Vec<Line<'static>>, ascii: bool, st: Expl
             ),
             (
                 "\u{21e3}",
-                "drop count and loss %  (green = none  red = drops present)",
+                "drop count and loss %  (dim = none, colored by how many otherwise)",
             ),
             (
                 "\u{2295}",
@@ -336,13 +338,13 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
     }
 }
 
-/// Identity columns, `--columns` shorthands and the current-RTT colours.
+/// Identity columns, `--columns` shorthands and the current-RTT colors.
 fn explain_identity_columns(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
     let ExplainStyles {
         bld,
-        grn,
-        red,
-        red_bg,
+        good,
+        normal,
+        bad,
         ..
     } = st;
     lines.push(Line::from(""));
@@ -393,18 +395,24 @@ fn explain_identity_columns(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         raw("  Current RTT: "),
-        span("green", grn),
-        raw(" stable   "),
-        span("red text", red),
-        raw(" elevated   "),
-        span(" red bg ", red_bg),
-        raw(" sustained spike (3+ in a row)"),
+        span("fast", good),
+        raw("   "),
+        span("normal", normal),
+        raw("   "),
+        span("elevated", bad),
     ]));
 }
 
 /// Trend indicators: the MTR direction arrows.
 fn explain_trend_direction(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
-    let ExplainStyles { hdr, dim, .. } = st;
+    let ExplainStyles {
+        hdr,
+        dim,
+        good,
+        warn,
+        bad,
+        ..
+    } = st;
     // ── TREND INDICATORS ─────────────────────────────────────────────────────
     lines.push(Line::from(""));
     lines.push(Line::from(span("Trend indicators:", hdr)));
@@ -415,26 +423,14 @@ fn explain_trend_direction(lines: &mut Vec<Line<'static>>, ascii: bool, st: Expl
     lines.push(Line::from(""));
     if ascii {
         for (sym, style, desc) in [
-            (
-                "^",
-                Style::default()
-                    .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD),
-                "improving steeply",
-            ),
-            ("^", Style::default().fg(Color::Green), "improving gently"),
+            ("^", good.add_modifier(Modifier::BOLD), "improving steeply"),
+            ("^", good, "improving gently"),
             ("-", dim, "stable"),
-            ("v", Style::default().fg(Color::Yellow), "degrading gently"),
-            (
-                "v",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-                "degrading steeply",
-            ),
+            ("v", warn, "degrading gently"),
+            ("v", warn.add_modifier(Modifier::BOLD), "degrading steeply"),
             (
                 "x",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                bad.add_modifier(Modifier::BOLD),
                 "all recent probes dropped",
             ),
         ] {
@@ -449,32 +445,20 @@ fn explain_trend_direction(lines: &mut Vec<Line<'static>>, ascii: bool, st: Expl
         for (sym, style, desc) in [
             (
                 "\u{2191}",
-                Style::default()
-                    .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD),
+                good.add_modifier(Modifier::BOLD),
                 "improving steeply",
             ),
-            (
-                "\u{2197}",
-                Style::default().fg(Color::Green),
-                "improving gently",
-            ),
+            ("\u{2197}", good, "improving gently"),
             ("\u{2192}", dim, "stable"),
-            (
-                "\u{2198}",
-                Style::default().fg(Color::Yellow),
-                "degrading gently",
-            ),
+            ("\u{2198}", warn, "degrading gently"),
             (
                 "\u{2193}",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
+                warn.add_modifier(Modifier::BOLD),
                 "degrading steeply",
             ),
             (
                 "\u{2715}",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                bad.add_modifier(Modifier::BOLD),
                 "all recent probes dropped",
             ),
         ] {
@@ -545,14 +529,18 @@ fn explain_response_history(lines: &mut Vec<Line<'static>>, ascii: bool, st: Exp
     lines.push(Line::from(""));
     lines.push(Line::from(raw("  Baseline = recent p95 RTT.  fast and normal both use \u{25CB} \u{2014} normal is dimmer.")));
     lines.push(Line::from(raw(
-        "  All three speed levels use shades of the theme green \u{2014} no red circles.",
+        "  All three speed levels use shades of the theme\u{2019}s color for low RTTs.",
     )));
 }
 
 /// Range bar.
 fn explain_range_bar(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
     let ExplainStyles {
-        hdr, dim, grn, yel, ..
+        hdr,
+        dim,
+        good,
+        warn,
+        ..
     } = st;
     // Range bar
     lines.push(Line::from(""));
@@ -561,18 +549,18 @@ fn explain_range_bar(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainSty
         lines.push(Line::from(vec![
             raw("  "),
             span("range  0ms [----", dim),
-            span("|", grn),
+            span("|", good),
             span("------", dim),
-            span("o", yel),
+            span("o", warn),
             span("----*..----------------]  100ms", dim),
         ]));
     } else {
         lines.push(Line::from(vec![
             raw("  "),
             span("range  0ms [\u{2500}\u{2500}\u{2500}\u{2500}", dim),
-            span("\u{2577}", grn),
+            span("\u{2577}", good),
             span("\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}", dim),
-            span("\u{25cf}", yel),
+            span("\u{25cf}", warn),
             span("\u{2500}\u{2500}\u{2500}\u{2500}\u{2022}\u{00b7}\u{00b7}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}]  100ms", dim),
         ]));
     }
@@ -580,16 +568,16 @@ fn explain_range_bar(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainSty
     if ascii {
         lines.push(Line::from(vec![
             raw("  "),
-            span("|", grn),
+            span("|", good),
             raw("  window minimum \u{2014} best RTT in the rolling window"),
         ]));
         lines.push(Line::from(vec![
             raw("  "),
-            span("o", yel),
+            span("o", warn),
             raw("  current RTT position  ("),
-            span("^ rising", yel),
+            span("^ rising", warn),
             raw("  "),
-            span("v falling", yel),
+            span("v falling", warn),
             raw(")"),
         ]));
         lines.push(Line::from(vec![
@@ -600,16 +588,16 @@ fn explain_range_bar(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainSty
     } else {
         lines.push(Line::from(vec![
             raw("  "),
-            span("\u{2577}", grn),
+            span("\u{2577}", good),
             raw("  window minimum \u{2014} best RTT in the rolling window"),
         ]));
         lines.push(Line::from(vec![
             raw("  "),
-            span("\u{25cf}", yel),
+            span("\u{25cf}", warn),
             raw("  current RTT position  ("),
-            span("\u{2197} rising", yel),
+            span("\u{2197} rising", warn),
             raw("  "),
-            span("\u{2198} falling", yel),
+            span("\u{2198} falling", warn),
             raw(")"),
         ]));
         lines.push(Line::from(vec![
@@ -626,10 +614,10 @@ fn explain_timeline(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyl
     let ExplainStyles {
         hdr,
         dim,
-        grn,
-        yel,
-        red,
-        mag,
+        low,
+        mid,
+        high,
+        drop,
         ..
     } = st;
     // Timeline
@@ -639,24 +627,24 @@ fn explain_timeline(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyl
         lines.push(Line::from(vec![
             raw("  "),
             span("timeline  now ", dim),
-            span("____##", grn),
-            span("@@@@", yel),
-            span("***", red),
-            span("@", mag),
-            span("@@##", yel),
-            span("____", grn),
+            span("____##", low),
+            span("@@@@", mid),
+            span("***", high),
+            span("@", drop),
+            span("@@##", mid),
+            span("____", low),
             raw("  30s"),
         ]));
     } else {
         lines.push(Line::from(vec![
             raw("  "),
             span("timeline  now ", dim),
-            span("\u{28c0}\u{28c0}\u{28c0}\u{28c4}\u{28c4}", grn),
-            span("\u{28f6}\u{28f6}\u{28f7}\u{28f7}", yel),
-            span("\u{28ff}\u{28ff}\u{28ff}", red),
-            span("\u{28f7}", mag),
-            span("\u{28f6}\u{28c4}", yel),
-            span("\u{28c0}\u{28c0}\u{28c0}\u{28c0}", grn),
+            span("\u{28c0}\u{28c0}\u{28c0}\u{28c4}\u{28c4}", low),
+            span("\u{28f6}\u{28f6}\u{28f7}\u{28f7}", mid),
+            span("\u{28ff}\u{28ff}\u{28ff}", high),
+            span("\u{28f7}", drop),
+            span("\u{28f6}\u{28c4}", mid),
+            span("\u{28c0}\u{28c0}\u{28c0}\u{28c0}", low),
             raw("  30s"),
         ]));
     }
@@ -675,14 +663,13 @@ fn explain_timeline(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyl
     }
     lines.push(Line::from(vec![
         raw("  "),
-        span("green (low)", grn),
+        span("low", low),
         raw("  "),
-        span("yellow (mid)", yel),
+        span("mid", mid),
         raw("  "),
-        span("red (high)", red),
+        span("high", high),
         raw("  "),
-        span("magenta", mag),
-        raw(" = drop or no data"),
+        span("drop", drop),
     ]));
     if ascii {
         lines.push(Line::from(
@@ -775,7 +762,7 @@ fn explain_rolling_window(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
         ("drp", "drops and loss % in the window"),
         (
             "RTT color",
-            "green/red trend is relative to the window average",
+            "fast or elevated is relative to the recent baseline",
         ),
     ] {
         lines.push(Line::from(vec![
@@ -811,7 +798,12 @@ fn explain_rolling_window(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
 }
 
 /// Sorting.
-fn explain_sorting(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
+fn explain_sorting(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
+    let (up, down) = if ascii {
+        ("^", "v")
+    } else {
+        ("\u{2191}", "\u{2193}")
+    };
     let ExplainStyles { hdr, bld, .. } = st;
     // Sorting
     lines.push(Line::from(""));
@@ -855,13 +847,11 @@ fn explain_sorting(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
-        raw("  In "),
-        span("mtr", bld),
-        raw(" mode a "),
-        span("\u{25b2}", Style::default().fg(Color::Green)),
+        raw("  A target that moves gets an arrow ("),
+        span(up, bld),
         raw(" or "),
-        span("\u{25bc}", Style::default().fg(Color::Red)),
-        raw(" arrow appears next to a target\u{2019}s label when it moves up or down."),
+        span(down, bld),
+        raw(") and a highlight for a few seconds."),
     ]));
     lines.push(Line::from(vec![
         raw("  mtr sort key: "),
@@ -1019,7 +1009,7 @@ pub fn draw_explain_dialog(f: &mut Frame, area: Rect, scroll: u16, ascii: bool, 
         return;
     }
 
-    let lines = explain_content_lines(ascii);
+    let lines = explain_content_lines(ascii, theme);
     let total = lines.len() as u16;
     let max_scroll = total.saturating_sub(visible_rows);
     let scroll = scroll.min(max_scroll);
@@ -1055,4 +1045,53 @@ pub fn draw_explain_dialog(f: &mut Frame, area: Rect, scroll: u16, ascii: bool, 
         dialog_area,
         &mut sb_state,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_legend_is_drawn_in_the_themes_colors() {
+        for theme in [Theme::default(), Theme::okabe()] {
+            let used = |ascii: bool| -> Vec<Color> {
+                explain_content_lines(ascii, &theme)
+                    .iter()
+                    .flat_map(|line| line.spans.iter())
+                    .flat_map(|span| [span.style.fg, span.style.bg])
+                    .flatten()
+                    .collect()
+            };
+            let allowed = [
+                theme.dlg_help_title,
+                theme.rtt_good,
+                theme.rtt_normal,
+                theme.rtt_warn,
+                theme.drop_color,
+                theme.c(theme.grad_low),
+                theme.c(theme.grad_mid),
+                theme.c(theme.grad_high),
+                theme.c(theme.drop_sparkline),
+            ];
+            for color in used(false).into_iter().chain(used(true)) {
+                assert!(allowed.contains(&color), "{}: {color:?}", theme.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_legend_does_not_name_colors_that_depend_on_the_theme() {
+        for ascii in [false, true] {
+            let text: String = explain_content_lines(ascii, &Theme::default())
+                .iter()
+                .map(|line| format!("{line} ").to_lowercase())
+                .collect();
+            for word in text.split(|c: char| !c.is_alphabetic()) {
+                assert!(
+                    !["green", "red", "yellow", "magenta"].contains(&word),
+                    "{word}"
+                );
+            }
+        }
+    }
 }

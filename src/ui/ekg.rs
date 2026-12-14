@@ -511,6 +511,7 @@ fn draw_ekg_bands(
                 &points,
                 render_scale,
                 (tr, tg, tb),
+                args.theme.drop_color,
             );
         } else {
             draw_trace_braille(
@@ -520,6 +521,7 @@ fn draw_ekg_bands(
                 &points,
                 render_scale,
                 (tr, tg, tb),
+                args.theme.drop_color,
             );
         }
 
@@ -551,6 +553,7 @@ fn draw_trace_ascii(
     points: &[Point],
     render_scale: f64,
     (tr, tg, tb): (u8, u8, u8),
+    drop_color: Color,
 ) {
     let trace_w = ekg_area.width as usize;
     let newest = points.last().and_then(|p| p.rtt);
@@ -599,11 +602,7 @@ fn draw_trace_ascii(
         if point.drop {
             let cell = &mut buf[(cx, band_top + draw_h / 2)];
             cell.set_symbol("×");
-            cell.set_style(
-                Style::default()
-                    .fg(Color::Rgb(200, 50, 50))
-                    .add_modifier(Modifier::BOLD),
-            );
+            cell.set_style(Style::default().fg(drop_color).add_modifier(Modifier::BOLD));
         }
     }
 
@@ -637,6 +636,7 @@ fn draw_trace_braille(
     points: &[Point],
     render_scale: f64,
     (tr, tg, tb): (u8, u8, u8),
+    drop_color: Color,
 ) {
     let trace_w = ekg_area.width as usize;
     let newest = points.last().and_then(|p| p.rtt);
@@ -720,11 +720,7 @@ fn draw_trace_braille(
         if cx < ekg_area.x + ekg_area.width && cy < band_top + draw_h {
             let cell = &mut buf[(cx, cy)];
             cell.set_symbol("×");
-            cell.set_style(
-                Style::default()
-                    .fg(Color::Rgb(200, 50, 50))
-                    .add_modifier(Modifier::BOLD),
-            );
+            cell.set_style(Style::default().fg(drop_color).add_modifier(Modifier::BOLD));
         }
     }
 

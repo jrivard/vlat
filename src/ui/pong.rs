@@ -624,7 +624,7 @@ fn draw_ball_brick(
             cell.set_symbol(if dx == BRICK_W / 2 { "×" } else { "▓" });
             cell.set_style(
                 Style::default()
-                    .fg(Color::Rgb(220, 50, 50))
+                    .fg(args.theme.drop_color)
                     .add_modifier(Modifier::BOLD),
             );
         } else {

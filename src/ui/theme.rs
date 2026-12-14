@@ -40,7 +40,7 @@ pub struct Theme {
 
     // ── Drop indicators ───────────────────────────────────────────────────────
     pub drop_color: Color,             // range bar X, stat-line DROP background
-    pub drop_bar_dim: (u8, u8, u8),    // dim dashes between X marks in range bar
+    pub drop_bar_dim: (u8, u8, u8),    // range bar after a drop (half as bright once down)
     pub drop_marker: (u8, u8, u8),     // ✕ in fullscreen graph
     pub drop_bg_ascii: (u8, u8, u8),   // drop column shading (ASCII mode)
     pub drop_bg_unicode: (u8, u8, u8), // drop column shading (unicode mode)
@@ -88,7 +88,7 @@ pub struct Theme {
     // ── Chrome ────────────────────────────────────────────────────────────────
     pub uptime: (u8, u8, u8),       // corner uptime overlay
     pub col_key_rule: (u8, u8, u8), // separator line under column-key names
-    pub xaxis_dim: (u8, u8, u8),    // dim X-axis time labels
+    pub xaxis_dim: (u8, u8, u8),    // dim X-axis time labels, history-keys hint
     pub status_sep: (u8, u8, u8),   // dim · separators in the probe-status text
     pub xaxis_now: Color,           // "now" X-axis label
     pub small_term: (u8, u8, u8),   // "terminal too small" message

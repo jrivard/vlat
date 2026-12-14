@@ -24,7 +24,7 @@ use crate::ui::ViewCtx;
 use crate::ui::{
     show_dups_any,
     widgets::{
-        build_header_line, build_stats_line, build_status_badge_spans,
+        build_events_lead_spans, build_header_line, build_stats_line, build_status_badge_spans,
         build_target_sparkline_spans, SINGLE_RECENT_MAX_W, TARGET_SPARK_MIN,
     },
 };
@@ -99,7 +99,13 @@ fn compute_single_layout(
     // slot it doesn't render itself (the avg column reuses cw.rtt's width, so that
     // width has to be settled before the status line below can borrow it).
     let stats_budget = content_w2 + crate::ui::STATUS_BADGE_W + col_widths.rtt.active_w();
-    let effective_cw = col_widths.with_budget(stats_budget, show_drp, show_dup);
+    // Events are drawn on the header line (see `push_events_and_status`), so they
+    // take no room here.
+    let stats_cw = crate::ui::ColWidths {
+        events: None,
+        ..col_widths.clone()
+    };
+    let effective_cw = stats_cw.with_budget(stats_budget, show_drp, show_dup);
     let gap = if effective_cw.stats_width_with_gap(2, show_drp, show_dup) <= content_w2 {
         2
     } else {
@@ -123,14 +129,15 @@ fn compute_single_layout(
     if show_dup {
         stat_items.push(StatItem::Dup);
     }
-    // Status is drawn on the header line (see render), not as a stat-row item.
-    for stat in effective_cw
+    // Status and events are drawn on the header line, not as stat-row items.
+    // Quality, the one word among the numbers, goes last.
+    let (quality, numbers): (Vec<_>, Vec<_>) = effective_cw
         .stat_order
         .iter()
-        .filter(|s| **s != ExtraStat::Status)
-    {
-        stat_items.push(StatItem::Extra(stat.clone()));
-    }
+        .filter(|s| !matches!(s, ExtraStat::Status | ExtraStat::Events))
+        .cloned()
+        .partition(|s| *s == ExtraStat::Quality);
+    stat_items.extend(numbers.into_iter().chain(quality).map(StatItem::Extra));
     let stat_pages = pack_stat_pages(stat_items, content_w2, |item| {
         single_stat_item_w(item, &effective_cw, gap)
     });
@@ -187,7 +194,6 @@ fn single_stat_item_w(item: &StatItem, cw: &crate::ui::ColWidths, gap: usize) ->
         StatItem::Extra(ExtraStat::Quality) => (8, cw.quality.map_or(0, |w| w + 1)), // "quality " + padded word
         StatItem::Extra(ExtraStat::Jitpct) => (5, cw.jitpct.unwrap_or(0)),           // "jit% "
         StatItem::Extra(ExtraStat::Loss) => (6, cw.loss.unwrap_or(0)),               // "loss% "
-        StatItem::Extra(ExtraStat::Events) => (7, cw.events.map_or(0, |w| w + 1)), // "events " + padded text
         StatItem::Extra(_) => (0, 0),
     };
     if label_w == 0 && val_w == 0 {
@@ -343,6 +349,7 @@ fn render_single_waiting(
                     .fg(args.theme.drop_color)
                     .add_modifier(Modifier::BOLD),
             ));
+            push_events_and_status(&mut line, state, ctx);
         } else {
             let spin_tick = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -371,11 +378,10 @@ fn render_single_waiting(
             };
             line.spans
                 .push(Span::styled(frame_str, Style::default().fg(Color::Gray)));
-        }
-
-        if args.single_status {
-            line.spans.push(Span::raw("  "));
-            line.spans.extend(single_status_spans(state, args));
+            if args.single_status {
+                line.spans.push(Span::raw("  "));
+                line.spans.extend(single_status_spans(state, args));
+            }
         }
     }
 
@@ -511,7 +517,13 @@ fn render_single_nominal(
             Vec::new()
         };
         if ctx.history_hint {
-            overlay_history_hint(&mut spans, args.ascii, recent_w);
+            // Without color, dimming is all that can set it back.
+            let style = if args.theme.plain {
+                Style::default().add_modifier(Modifier::DIM)
+            } else {
+                Style::default().fg(args.theme.c(args.theme.xaxis_dim))
+            };
+            overlay_history_hint(&mut spans, args.ascii, recent_w, style);
         }
         let w = content_area.width as usize;
         f.render_widget(
@@ -535,8 +547,35 @@ fn single_status_spans(state: &TargetState, args: &crate::cli::Args) -> Vec<Span
     crate::ui::probe_status_spans(&summary, args.ascii, &args.theme, Style::default())
 }
 
+/// Ends the header line, after the up/down badge: the unlabelled events cell,
+/// then the probe summary, each only if its column is on (the column dialog's
+/// 'status' row controls the summary here, via `args.single_status`). The cell
+/// is padded to a fixed width, so the summary holds still.
+fn push_events_and_status(line: &mut Line<'static>, state: &TargetState, ctx: &ViewCtx) {
+    let args = ctx.args;
+    let events = build_events_lead_spans(
+        state,
+        ctx.col_widths,
+        args.ascii,
+        &args.theme,
+        args.graph_interval,
+    );
+    if events.is_empty() {
+        line.spans.push(Span::raw("  "));
+    } else {
+        // The UP badge ends with a space of its own.
+        if state.is_currently_down() {
+            line.spans.push(Span::raw(" "));
+        }
+        line.spans.extend(events);
+    }
+    if args.single_status {
+        line.spans.extend(single_status_spans(state, args));
+    }
+}
+
 /// The status line under the history rows: name/address, then the up/down
-/// badge (or DOWN) and, when enabled, the probe summary.
+/// badge (or DOWN) and, when enabled, the events and the probe summary.
 fn single_status_line(
     state: &TargetState,
     mode_label: &str,
@@ -565,12 +604,7 @@ fn single_status_line(
             args.ascii,
         ));
     }
-    // The column dialog's 'status' row controls this text in the single view (via
-    // args.single_status) - it lives here on the header line, not in the stat rows below.
-    if args.single_status {
-        line.spans.push(Span::raw("  "));
-        line.spans.extend(single_status_spans(state, args));
-    }
+    push_events_and_status(&mut line, state, ctx);
     line
 }
 
@@ -579,11 +613,11 @@ fn single_status_line(
 /// gets there before the hint is due to go (`HISTORY_HINT_SECS`).
 const HISTORY_HINT_COL: usize = 24;
 
-/// Writes the dim Up/Down history hint into the blank, not-yet-filled part of
+/// Writes the Up/Down history hint, in `style`, into the blank, not-yet-filled part of
 /// the recent-trend bar's `spans` (one per cell, `width` cells). Cells the bar
 /// has already painted stay as they are, so the bar overwrites the hint as it
 /// grows. Left off entirely if the bar is too narrow to hold it.
-fn overlay_history_hint(spans: &mut Vec<Span<'static>>, ascii: bool, width: usize) {
+fn overlay_history_hint(spans: &mut Vec<Span<'static>>, ascii: bool, width: usize, style: Style) {
     let hint = if ascii {
         "up/down keys: history rows"
     } else {
@@ -595,11 +629,10 @@ fn overlay_history_hint(spans: &mut Vec<Span<'static>>, ascii: bool, width: usiz
     if spans.len() < width {
         spans.resize(width, Span::raw(" "));
     }
-    let dim = Style::default().add_modifier(Modifier::DIM);
     for (i, ch) in hint.chars().enumerate() {
         let cell = &mut spans[HISTORY_HINT_COL + i];
         if cell.content == " " {
-            *cell = Span::styled(ch.to_string(), dim);
+            *cell = Span::styled(ch.to_string(), style);
         }
     }
 }
@@ -845,6 +878,38 @@ mod single_view_layout_tests {
             "should not claim DOWN before any probe has timed out: {:?}",
             non_blank[0]
         );
+    }
+
+    #[test]
+    fn events_sit_between_the_badge_and_the_status_text() {
+        let state = |results: &[bool]| {
+            let mut state = TargetState::new("127.0.0.1".to_string());
+            state.current_ip = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
+            for (seq, up) in results.iter().enumerate() {
+                state.record_sent(seq);
+                state.record_result(seq, if *up { Ok(12.3) } else { Err(()) }, 0, false);
+            }
+            state
+        };
+        // What follows the badge on its line; no other line has any events.
+        let after = |badge: &str, extra: &[&str], results: &[bool]| {
+            let out = render_single_state(120, 20, extra, state(results));
+            assert!(!out.contains("events"), "no label: {out}");
+            let line = out.lines().find(|l| l.contains(badge)).expect("a badge");
+            let (_, rest) = line.split_once(badge).unwrap();
+            rest.trim_end().to_string()
+        };
+        let up = after("UP", &[], &[true, true, true]);
+        assert!(up.starts_with(" \u{b7}   ok"), "{up:?}");
+        let dropped = after("UP", &[], &[true, false, true]);
+        assert!(dropped.starts_with(" \u{2715}   "), "{dropped:?}");
+        let down = after("DOWN", &[], &[true, true, false]);
+        assert!(down.starts_with(" \u{2715}   "), "{down:?}");
+        let never_up = after("DOWN", &[], &[false]);
+        assert!(never_up.starts_with(" \u{2715}   "), "{never_up:?}");
+        // Nothing there with the column off.
+        let off = after("UP", &["--columns", "status,p95"], &[true, false, true]);
+        assert!(off.starts_with("   recovering"), "{off:?}");
     }
 
     #[test]
@@ -1118,7 +1183,7 @@ mod single_view_layout_tests {
 
         // An empty bar: the hint starts at its column.
         let mut spans = Vec::new();
-        overlay_history_hint(&mut spans, false, 60);
+        overlay_history_hint(&mut spans, false, 60, Style::default());
         assert_eq!(spans.len(), 60);
         assert_eq!(text(&spans).trim(), hint);
         assert!(text(&spans).starts_with(&" ".repeat(HISTORY_HINT_COL)));
@@ -1127,7 +1192,7 @@ mod single_view_layout_tests {
         let mut spans: Vec<Span> = (0..HISTORY_HINT_COL + 2)
             .map(|_| Span::raw("\u{2585}"))
             .collect();
-        overlay_history_hint(&mut spans, false, 60);
+        overlay_history_hint(&mut spans, false, 60, Style::default());
         let shown = text(&spans);
         assert!(
             shown.contains(&hint[hint.char_indices().nth(2).unwrap().0..]),
@@ -1136,12 +1201,12 @@ mod single_view_layout_tests {
         assert!(!shown.contains(hint), "{shown:?}");
 
         let mut spans = Vec::new();
-        overlay_history_hint(&mut spans, true, 60);
+        overlay_history_hint(&mut spans, true, 60, Style::default());
         assert_eq!(text(&spans).trim(), "up/down keys: history rows");
 
         // Too narrow to hold it: left off.
         let mut spans = Vec::new();
-        overlay_history_hint(&mut spans, false, HISTORY_HINT_COL + 5);
+        overlay_history_hint(&mut spans, false, HISTORY_HINT_COL + 5, Style::default());
         assert!(spans.is_empty());
     }
 

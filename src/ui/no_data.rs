@@ -151,10 +151,7 @@ pub fn render_no_data_row(
     let (items, hidden) = fit_items(&names, budget, !args.no_condense_labels);
 
     let theme = &args.theme;
-    let drop_rgb = match theme.drop_color {
-        Color::Rgb(r, g, b) => (r, g, b),
-        _ => (255, 60, 60),
-    };
+    let drop_rgb = theme.drop_color_rgb();
     let t = pulse_t(tick);
     let dim = Style::default().fg(theme.c(theme.uptime));
     let mark = if args.ascii { "x" } else { "\u{2715}" };

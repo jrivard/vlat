@@ -100,14 +100,6 @@ impl ExplainStyle {
     fn mag(self, s: &str) -> String {
         self.wrap("35", s)
     }
-
-    fn red_bg(self, s: &str) -> String {
-        if self.color {
-            format!("\x1b[41;1m{}\x1b[0m", s)
-        } else {
-            format!("[{}]", s)
-        }
-    }
 }
 
 fn print_explain() {
@@ -256,10 +248,9 @@ fn explain_columns(st: ExplainStyle) {
     );
     println!();
     println!(
-        "  Current RTT: {} stable   {} elevated   {} sustained spike (3+ in a row)",
-        st.grn("green"),
-        st.red("red text"),
-        st.red_bg(" red bg ")
+        "  Current RTT: {}   normal   {}",
+        st.grn("fast"),
+        st.red("elevated")
     );
 }
 
@@ -442,7 +433,7 @@ fn explain_window(st: ExplainStyle) {
         ("drp      ", "drops and loss % in the window"),
         (
             "RTT color",
-            "green/red trend is relative to the window average",
+            "fast or elevated is relative to the recent baseline",
         ),
     ] {
         println!("    {}  {}", st.bld(name), what);
@@ -515,10 +506,9 @@ fn explain_sorting(st: ExplainStyle) {
     }
     println!();
     println!(
-        "  In {} mode a {} or {} arrow appears next to a target's label when it moves up or down.",
-        st.bld("mtr"),
-        st.grn("▲"),
-        st.red("▼")
+        "  A target that moves gets an arrow ({} or {}) and a highlight for a few seconds.",
+        st.bld("↑"),
+        st.bld("↓")
     );
     println!(
         "  mtr sort key: {} - penalises both high latency and packet loss.",
@@ -932,7 +922,8 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     );
     let colorless = starts_colorless(&args, &matches);
     finish_args(&mut args, colorless)?;
-    // The single view shows its status text by default; an explicit --columns decides it.
+    // The single view has its own flag for the status text, off by default; an
+    // explicit --columns decides it.
     if user_set_columns {
         args.single_status = args.extra_stats.contains(&cli::ExtraStat::Status);
     }

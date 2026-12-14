@@ -287,7 +287,6 @@ pub fn build_stats_line<'a>(s: &TargetState, opts: &StatsLineOpts) -> Line<'a> {
         verbose_labels,
         gap,
         interval_ms,
-        graph_interval_ms,
         dim: Style::default().add_modifier(Modifier::DIM),
         mid: Style::default().fg(Color::Gray),
         bright: Style::default().fg(Color::White),
@@ -298,7 +297,7 @@ pub fn build_stats_line<'a>(s: &TargetState, opts: &StatsLineOpts) -> Line<'a> {
         spans.extend(build_status_badge_spans(s, tick, theme, ascii));
     }
     // Compact rows draw `evt` ahead of the current RTT (see build_events_lead_spans);
-    // only the verbose paged view keeps it among the extras.
+    // the single view draws it on its header line.
     if show_current_rtt && !verbose_labels {
         spans.extend(build_events_lead_spans(
             s,
@@ -514,7 +513,6 @@ struct StatsLine<'a> {
     pub(super) verbose_labels: bool,
     pub(super) gap: usize,
     pub(super) interval_ms: u64,
-    pub(super) graph_interval_ms: u64,
     pub(super) dim: Style,
     pub(super) mid: Style,
     pub(super) bright: Style,
@@ -588,7 +586,7 @@ impl StatsLine<'_> {
             let label = extra_label(stat);
             match extra_col(cw, stat) {
                 None => {}
-                Some(ExtraCol::Text(_)) if *stat == ExtraStat::Events && !self.verbose_labels => {}
+                Some(ExtraCol::Text(_)) if *stat == ExtraStat::Events => {}
                 Some(ExtraCol::Text(w)) => {
                     self.push_gap(spans);
                     if self.verbose_labels {
@@ -811,13 +809,11 @@ impl StatsLine<'_> {
             ExtraStat::Quality => self.push_quality(spans),
             ExtraStat::Jitpct => self.push_jitpct(spans),
             ExtraStat::Loss => self.push_loss_pct(spans),
-            ExtraStat::Events if !self.verbose_labels => {
-                spans.pop();
-            } // drawn ahead of the rtt column instead
-            ExtraStat::Events => self.push_events(spans),
+            // Remove the gap we pushed: events are drawn right after the up/down
+            // badge instead, and the rest aren't text columns.
             _ => {
                 spans.pop();
-            } // remove the gap we pushed for unrecognised/pseudo variants
+            }
         }
     }
 
@@ -958,25 +954,6 @@ impl StatsLine<'_> {
             format!("{:>w$}", fmt_loss_col(pct), w = ls_w),
             style,
         ));
-    }
-
-    fn push_events(&self, spans: &mut Vec<Span<'static>>) {
-        let Some(st_w) = self.cw.events else { return };
-        // No column glyph (like status/quality); left-aligned. Each event
-        // glyph is its own span so it fades on its own clock.
-        if self.verbose_labels {
-            spans.push(Span::styled("events ", self.dim));
-        }
-        let cell = crate::ui::events_cell::events_cell(
-            self.s,
-            Instant::now(),
-            self.s.mtr_trend(self.graph_interval_ms),
-            self.ascii,
-        );
-        let text_w = cell.parts.len(); // every glyph is one column
-        spans.extend(cell.spans(self.theme));
-        spans.push(Span::raw(" ".repeat((st_w + 1).saturating_sub(text_w))));
-        // +1: see status
     }
 }
 

@@ -481,7 +481,7 @@ fn worm_frame(
 }
 
 /// Every worm's body, tail-first so the head renders on top when worms
-/// overlap; recently dropped segments blink as a red X.
+/// overlap; recently dropped segments blink as an X in the drop color.
 fn draw_worm_bodies(
     buf: &mut ratatui::buffer::Buffer,
     worm_area: Rect,
@@ -513,7 +513,10 @@ fn draw_worm_bodies(
             }
 
             let (ch, style) = if n < drop_segs && blink_x {
-                ("X", Style::default().fg(Color::Red).bg(Color::Black))
+                (
+                    "X",
+                    Style::default().fg(args.theme.drop_color).bg(Color::Black),
+                )
             } else {
                 (
                     WORM_CHARS[char_index(n, length)],
@@ -759,7 +762,7 @@ fn draw_worm_labels(
         let worm = &nw.worms[i];
         let blink_x = ((now_ms + worm.flash_offset_ms) / 1000).is_multiple_of(4);
         let bg = if states[i].drop_flash > 0 && blink_x {
-            Color::Red
+            args.theme.drop_color
         } else {
             let (r, g, b) = args.theme.target_color(i);
             Color::Rgb(r, g, b)

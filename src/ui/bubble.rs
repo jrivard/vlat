@@ -984,14 +984,7 @@ fn draw_bubble_ovals(
         .fold(0.0f64, f64::max)
         .max(1.0);
 
-    let drop_rgb = {
-        let c = args.theme.drop_color;
-        if let Color::Rgb(r, g, b) = c {
-            (r, g, b)
-        } else {
-            (255, 60, 60)
-        }
-    };
+    let drop_rgb = args.theme.drop_color_rgb();
 
     // Render all bubbles — no specific z-ordering needed. Waiting and no-data
     // targets have no meaningful RTT/loss to size or color a bubble by

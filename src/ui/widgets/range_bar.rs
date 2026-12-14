@@ -57,7 +57,7 @@ pub fn build_range_bar_spans(
     let dim = Style::default().add_modifier(Modifier::DIM);
     let bright = Style::default().fg(Color::White);
 
-    // "Never responded" and "sustained drop after alarm flash" show a blank dark-red bar.
+    // "Never responded" and "sustained drop after alarm flash" show a blank, dark bar.
     // last_rtt/bar_ema are only set on successful probes, so both <= 0 means no hit ever.
     // For the drop check we find the last *resolved* (non-pending) probe to avoid the
     // in-flight Pending entry masking the true current state.
@@ -70,7 +70,7 @@ pub fn build_range_bar_spans(
         .map(|h| matches!(h, Sample::Drop))
         .unwrap_or(false);
     if never_responded || (last_resolved_drop && s.drop_flash == 0) {
-        return dead_range_bar(ascii, scale_max, bar_width);
+        return dead_range_bar(ascii, scale_max, theme, bar_width);
     }
 
     let mut spans = vec![
@@ -122,11 +122,16 @@ pub fn build_range_bar_spans(
     spans
 }
 
-/// The blank dark-red bar of a target that never responded, or is down after
+/// The blank bar, in a dark shade of the drop color, of a target that never responded, or is down after
 /// its drop flash.
-fn dead_range_bar(ascii: bool, scale_max: f64, bar_width: usize) -> Vec<Span<'static>> {
-    let dark_red = Color::Rgb(50, 10, 10);
-    let style = Style::default().fg(dark_red);
+fn dead_range_bar(
+    ascii: bool,
+    scale_max: f64,
+    theme: &Theme,
+    bar_width: usize,
+) -> Vec<Span<'static>> {
+    let (r, g, b) = theme.drop_bar_dim;
+    let style = Style::default().fg(Color::Rgb(r / 2, g / 2, b / 2));
     let ch = if ascii { "-" } else { "\u{2500}" };
     vec![
         Span::styled("range", style),
@@ -205,7 +210,7 @@ impl<'a> RangeBarCells<'a> {
             return if pos.is_multiple_of(2) {
                 Span::styled(
                     if ascii { "." } else { "\u{00b7}" },
-                    Style::default().fg(Color::Rgb(110, 22, 22)),
+                    Style::default().fg(theme.c(theme.drop_bar_dim)),
                 )
             } else {
                 Span::raw(" ")

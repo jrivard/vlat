@@ -439,7 +439,7 @@ impl App {
             && !self.fullscreen_all
             && self.fullscreen_target.is_none();
         if *stat == ExtraStat::Status && single_shown {
-            // Single view has its own status flag (on by default), so that
+            // Single view has its own status flag, so that
             // this doesn't add a status column to the list view.
             self.args.single_status = !self.args.single_status;
         } else if toggle(&mut self.args.extra_stats, stat) {
