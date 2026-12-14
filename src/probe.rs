@@ -1043,14 +1043,14 @@ fn build_tls_connector(config: &TlsConfig) -> Result<tokio_rustls::TlsConnector,
                 .with_no_client_auth()
         }
         TlsVerify::Cert(path) => {
+            use rustls::pki_types::{pem::PemObject, CertificateDer};
             let pem = std::fs::read(path).map_err(|e| {
                 crate::logfile::write(&format!(
                     "tls: cannot read certificate file '{}': {}",
                     path, e
                 ));
             })?;
-            let mut cursor = std::io::Cursor::new(pem);
-            let certs: Vec<_> = rustls_pemfile::certs(&mut cursor)
+            let certs: Vec<_> = CertificateDer::pem_slice_iter(&pem)
                 .filter_map(|r| r.ok())
                 .collect();
             if certs.is_empty() {
