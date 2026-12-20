@@ -26,7 +26,7 @@ use ratatui::{
 };
 
 /// Number of items in the column toggle dialog (5 identity + 4 base + 18 extra).
-pub const STAT_TOGGLE_COUNT: usize = 27;
+pub const STAT_TOGGLE_COUNT: usize = 28;
 
 /// Full rendered height of the column toggle dialog: 3 header lines, the items,
 /// one separator per section, 1 trailing blank, plus 2 border rows.
@@ -42,13 +42,13 @@ pub const STAT_TOGGLE_EVENTS_ROW: usize = 26;
 
 /// Dialog row order, as column ids. Ids are stable (they index the masks,
 /// `symbols`/`rows` below and `EXTRA_STAT_ALL`: 0-4 identity, 5-8 base stats,
-/// 9-26 extras); this table only decides where each one is drawn. Rows follow
+/// 9-27 extras); this table only decides where each one is drawn. Rows follow
 /// a target row left to right, and the extras follow `EXTRA_STAT_DISPLAY_ORDER`,
 /// so a lower row is dropped sooner on a narrow terminal.
 pub const STAT_TOGGLE_ROW_ORDER: [usize; STAT_TOGGLE_COUNT] = [
     0, 1, 2, 3, 4, // identity: mode name port addr res
     26, 20, 21, 5, 6, 7, 8, // row: events recent bar avg range jitter drops
-    25, 23, // extras: loss quality
+    25, 27, 23, // extras: loss lately quality
     11, 12, 13, 14, 15, //   p01 p10 p50 p95 p99
     9, 17, //   mtr srtt
     10, 16, 24, //   std cv jitpct
@@ -109,13 +109,13 @@ pub(super) fn dialog_section_sep(label: &str, ascii: bool, theme: &Theme) -> Lin
 /// single-char key symbol.
 const STAT_TOGGLE_SYMBOLS_ASCII: [&str; STAT_TOGGLE_COUNT] = [
     " ", " ", ":", " ", " ", "~", "r", "j", "v", "w", "s", "0", "1", "p", "5", "9", "%", "t", "u",
-    "d", "o", "|", "i", "q", "J", "L", "e",
+    "d", "o", "|", "i", "q", "J", "L", "e", "l",
 ];
 const STAT_TOGGLE_SYMBOLS: [&str; STAT_TOGGLE_COUNT] = [
     " ", " ", ":", " ", "\u{21bb}", "\u{2248}", "\u{21d5}", "\u{03b4}", "\u{21e3}", "\u{03a9}",
     "\u{00b1}", "\u{2080}", "\u{2081}", "\u{00bd}", "\u{2085}", "\u{2089}", "%", "\u{03c4}",
     "\u{2191}", "\u{2193}", "\u{25cb}", "\u{258f}", "\u{2139}", "\u{25c7}", "\u{0394}", "\u{2113}",
-    "\u{2301}",
+    "\u{2301}", "\u{25c6}",
 ];
 
 /// (name, description) of each column dialog row, indexed by column id (not
@@ -144,16 +144,17 @@ const STAT_TOGGLE_LABELS: [(&str, &str); STAT_TOGGLE_COUNT] = [
     ("recent", "per-probe sparkline on target row"),
     ("bar   ", "inline range bar on target row"),
     ("status", "verdict \u{00b7} loss record \u{00b7} coverage"),
-    ("quality", "how well it answers, e.g. jittery, lossy"),
+    ("quality", "how well it answered over the window"),
     ("jitpct", "relative jitter: median jitter / median RTT"),
     ("loss  ", "packet loss %"),
     ("events", "recent drops / recovery / new IP, or trend"),
+    ("lately", "how well it answers now, e.g. jittery, lossy"),
 ];
 
 /// Whether column `id` is on:
 /// Ids 0-4:  identity columns (effective state from `identity`)
 /// Ids 5-8:  base stats (NOT in hidden_base)
-/// Ids 9-26: extra stats (in extra_stats; EXTRA_STAT_ALL order)
+/// Ids 9-27: extra stats (in extra_stats; EXTRA_STAT_ALL order)
 fn stat_toggle_enabled(
     id: usize,
     identity: &[bool; 5],
@@ -443,7 +444,7 @@ mod stat_toggle_order_tests {
 
     #[test]
     fn extras_rows_follow_the_display_order() {
-        // Dialog ids 9-26 are EXTRA_STAT_ALL positions; the extras section must
+        // Dialog ids 9-27 are EXTRA_STAT_ALL positions; the extras section must
         // list them in EXTRA_STAT_DISPLAY_ORDER (minus the fixed-slot ones in "row").
         let extras: Vec<_> = STAT_TOGGLE_ROW_ORDER[STAT_TOGGLE_SECTIONS[2].0..]
             .iter()
@@ -541,8 +542,8 @@ mod stat_toggle_order_tests {
         // Match the name column ("] name    ") so words in descriptions don't hit.
         let order: Vec<String> = [
             "mode", "res", "", "events", "recent", "bar", "avg", "range", "jitter", "drops", "",
-            "loss", "quality", "p01", "p99", "mtr", "srtt", "std", "jitpct", "seen", "lost",
-            "status",
+            "loss", "lately", "quality", "p01", "p99", "mtr", "srtt", "std", "jitpct", "seen",
+            "lost", "status",
         ]
         .iter()
         .enumerate()

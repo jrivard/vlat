@@ -784,7 +784,7 @@ pub struct Args {
     pub timeout: f64,
 
     /// Time period used to calculate stats like avg, loss, and jitter (0 = lifetime; see TIME FORMAT).
-    /// The text columns (status, quality) describe recent behaviour: the last 2m, or 25 probes
+    /// The status and lately columns describe recent behaviour: the last 2m, or 25 probes
     /// if that takes longer (at most the window)
     #[arg(short, long, default_value = "1h", value_parser = parse_window_secs)]
     pub window: u64,
@@ -865,9 +865,9 @@ pub struct Args {
     pub no_condense_labels: bool,
 
     /// Columns and visual elements to display. Default set: recent sparkline, range bar,
-    /// events, p95 and quality (p95 in the single view only if named); other extras are off
+    /// events, p95 and lately (p95 in the single view only if named); other extras are off
     /// by default. Stat values: mtr std p01 p10
-    /// p50 p95 p99 cv srtt seen lost recent bar status quality jitpct loss events.
+    /// p50 p95 p99 cv srtt seen lost recent bar status lately quality jitpct loss events.
     /// Identity values (auto-shown unless overridden): mode name port addr resolve.
     /// Pseudo-values: all (all columns), none (reset to empty), default (default set).
     /// 'none' may be combined: --columns none,mtr shows only mtr; 'all' is exclusive.
@@ -1315,15 +1315,19 @@ pub enum ExtraStat {
     /// badge itself. Judges the last 2m, or 25 probes if longer (at most the window); the
     /// loss count and % cover the window (or the whole run with -w 0).
     Status,
-    /// How well it answers when it does: slow, degraded, jittery, spiky, or
+    /// How well it answers when it does, lately: slow, degraded, jittery, spiky, or
     /// "good"; "lossy" instead of "good" from 5% loss, "struggling" instead of
     /// any of them from 25%; "no reply" if nothing in the window answered; "~"
     /// until there's enough to judge. Judges the last 2m, or 25 probes if longer
     /// (at most the window)
+    Lately,
+    /// The same verdict over the whole stats window, or the whole run with -w 0,
+    /// like the number columns. Never "degraded", which needs a recent span to
+    /// compare with the target's usual RTT
     Quality,
     /// Relative jitter: median probe-to-probe jitter / median RTT, as a
     /// percentage, over the window or lifetime like the other numbers. The
-    /// "jittery" quality word applies the same test to the last 2m or 25 probes  (Δ / J)
+    /// "jittery" word in lately applies the same test to the last 2m or 25 probes  (Δ / J)
     Jitpct,
     /// Packet loss as a percentage, over the window or lifetime like the other
     /// numbers; finer precision than the status text, e.g. "0.25%"  (ℓ / L)
@@ -1382,6 +1386,7 @@ impl ExtraStat {
             Self::Recent => "recent",
             Self::Bar => "bar",
             Self::Status => "status",
+            Self::Lately => "lately",
             Self::Quality => "quality",
             Self::Jitpct => "jitpct",
             Self::Loss => "loss",
@@ -1423,6 +1428,7 @@ pub const EXTRA_STAT_ALL: &[ExtraStat] = &[
     ExtraStat::Jitpct,
     ExtraStat::Loss,
     ExtraStat::Events,
+    ExtraStat::Lately,
 ];
 
 /// Left-to-right display order of the extra columns, independent of how they
@@ -1436,6 +1442,7 @@ pub const EXTRA_STAT_ALL: &[ExtraStat] = &[
 /// space-hidden / no-data bits, so it must not be reordered to match this.
 pub const EXTRA_STAT_DISPLAY_ORDER: &[ExtraStat] = &[
     ExtraStat::Loss,
+    ExtraStat::Lately,
     ExtraStat::Quality,
     ExtraStat::P01,
     ExtraStat::P10,
@@ -1465,14 +1472,14 @@ pub fn sort_extra_stats(stats: &mut [ExtraStat]) {
     });
 }
 
-/// The default set: sparkline, range bar, recent events, quality and p95.
+/// The default set: sparkline, range bar, recent events, lately and p95.
 /// Other extras are opt-in. On narrow rows the extras give way right-to-left.
 pub fn default_extra_stats() -> Vec<ExtraStat> {
     let mut v = vec![
         ExtraStat::Recent,
         ExtraStat::Bar,
         ExtraStat::Events,
-        ExtraStat::Quality,
+        ExtraStat::Lately,
         ExtraStat::P95,
     ];
     sort_extra_stats(&mut v);
@@ -1890,7 +1897,7 @@ mod tests {
             extras,
             vec![
                 ExtraStat::Loss,
-                ExtraStat::Quality,
+                ExtraStat::Lately,
                 ExtraStat::P95,
                 ExtraStat::Mtr
             ]

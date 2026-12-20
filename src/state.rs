@@ -313,6 +313,10 @@ pub struct TargetState {
     /// Loss and quality grades for the status text, re-graded (with
     /// hysteresis) whenever a probe resolves or the window changes.
     pub grade: StatusGrade,
+    /// The same grades over the whole stats window and the whole run, for the
+    /// `quality` column.
+    pub window_grade: SpanGrade,
+    pub life_grade: SpanGrade,
     /// Medians of the whole stats window (the jitpct column; see `WindowMedians`).
     pub medians: WindowMedians,
     /// The same over the grading span (see `grade_span_secs`) - what the
@@ -329,7 +333,7 @@ pub struct TargetState {
     pub life_jitter_hist: LogHistogram,
 }
 
-/// How far back the status and quality grades look for a target probed every
+/// How far back the status and lately grades look for a target probed every
 /// `interval_ms` (0 = unknown): `GRADE_SPAN_SECS`, or `GRADE_SPAN_PROBES`
 /// intervals if that's longer, rounded up to a whole minute. The stats window
 /// still limits it.
@@ -340,7 +344,7 @@ pub fn grade_span_secs(interval_ms: u64) -> u64 {
 }
 
 /// How much of each windowed collection falls in the grading span (see
-/// `grade_span_secs`). The status text and quality column read these rather
+/// `grade_span_secs`). The status text and lately column read these rather
 /// than the whole stats window, so they stay about recent behaviour even with
 /// a long `--window`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -453,6 +457,106 @@ pub struct StatusGrade {
     pub loss_trend: Option<Trend>,
     /// Median RTT: recent vs the rest of the window.
     pub latency_trend: Option<Trend>,
+}
+
+/// The loss and quality grades of one span of results.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpanGrade {
+    pub loss: LossGrade,
+    pub quality: QualityFlags,
+}
+
+/// What grading a span of results needs to know about it.
+#[derive(Clone, Copy, Debug)]
+pub struct SpanStats {
+    pub medians: WindowMedians,
+    pub replies: usize,
+    pub drops: usize,
+}
+
+impl SpanStats {
+    /// Grades the span, whichever it is: the recent one (`lately`, the status
+    /// text), the stats window or the whole run (`quality`, the exit summary).
+    ///
+    /// `prev` is its last grade, which each word holds on to until its (lower)
+    /// STAY threshold is crossed; pass the default to judge it afresh.
+    /// `baseline` is the target's usual RTT, for `degraded`; `None` never
+    /// gives that grade.
+    pub fn grade(
+        &self,
+        prev: SpanGrade,
+        warn_rtt: Option<f64>,
+        baseline: Option<f64>,
+    ) -> SpanGrade {
+        use crate::constants::*;
+        let resolved = self.replies + self.drops;
+        let pct = if resolved == 0 {
+            0.0
+        } else {
+            self.drops as f64 / resolved as f64 * 100.0
+        };
+        let struggling = prev.loss == LossGrade::Struggling;
+        let lossy_or_worse = prev.loss != LossGrade::Normal;
+        let loss = if resolved < GRADE_LOSS_MIN_SAMPLES {
+            // Too few for the usual thresholds, but not to see most probes failing.
+            if resolved >= GRADE_EARLY_LOSS_MIN_SAMPLES
+                && hyst(
+                    struggling,
+                    pct >= GRADE_EARLY_STRUGGLING_PCT,
+                    pct >= GRADE_STRUGGLING_STAY_PCT,
+                )
+            {
+                LossGrade::Struggling
+            } else {
+                LossGrade::Normal
+            }
+        } else if hyst(
+            struggling,
+            pct >= GRADE_STRUGGLING_ENTER_PCT,
+            pct >= GRADE_STRUGGLING_STAY_PCT,
+        ) {
+            LossGrade::Struggling
+        } else if hyst(
+            lossy_or_worse,
+            pct >= GRADE_LOSSY_ENTER_PCT,
+            pct >= GRADE_LOSSY_STAY_PCT,
+        ) {
+            LossGrade::Lossy
+        } else {
+            LossGrade::Normal
+        };
+
+        let WindowMedians { n, med, p99, jmed } = self.medians;
+        let quality = if n < GRADE_QUALITY_MIN_SAMPLES {
+            QualityFlags::default()
+        } else {
+            let q = prev.quality;
+            QualityFlags {
+                slow: warn_rtt
+                    .is_some_and(|w| hyst(q.slow, med >= w, med >= w * GRADE_SLOW_STAY_FRAC)),
+                degraded: baseline.is_some_and(|base| {
+                    hyst(
+                        q.degraded,
+                        med >= base * GRADE_DEGRADED_ENTER_RATIO
+                            && med - base >= GRADE_DEGRADED_ENTER_MS,
+                        med >= base * GRADE_DEGRADED_STAY_RATIO
+                            && med - base >= GRADE_DEGRADED_STAY_MS,
+                    )
+                }),
+                jittery: hyst(
+                    q.jittery,
+                    jmed >= med * GRADE_JITTERY_ENTER_RATIO && jmed >= GRADE_JITTERY_ENTER_MS,
+                    jmed >= med * GRADE_JITTERY_STAY_RATIO && jmed >= GRADE_JITTERY_STAY_MS,
+                ),
+                spiky: hyst(
+                    q.spiky,
+                    p99 >= med * GRADE_SPIKY_ENTER_RATIO && p99 - med >= GRADE_SPIKY_ENTER_MS,
+                    p99 >= med * GRADE_SPIKY_STAY_RATIO && p99 - med >= GRADE_SPIKY_STAY_MS,
+                ),
+            }
+        };
+        SpanGrade { loss, quality }
+    }
 }
 
 /// Next trend with hysteresis: keep the current direction while its STAY test
@@ -581,6 +685,8 @@ impl TargetState {
             baseline_at: None,
             baseline_since: None,
             grade: StatusGrade::default(),
+            window_grade: SpanGrade::default(),
+            life_grade: SpanGrade::default(),
             medians: WindowMedians::default(),
             grade_medians: WindowMedians::default(),
             grade_medians_at: None,
@@ -1077,7 +1183,25 @@ impl TargetState {
             && m.jmed >= GRADE_JITTERY_ENTER_MS
     }
 
-    /// Recomputes `grade` from the window, keeping each grade on until its
+    /// The whole stats window, for grading.
+    pub fn window_stats(&self) -> SpanStats {
+        SpanStats {
+            medians: self.medians,
+            replies: self.window.len(),
+            drops: self.win_drops as usize,
+        }
+    }
+
+    /// The whole run, for grading. Works for saved sessions too.
+    pub fn life_stats(&self) -> SpanStats {
+        SpanStats {
+            medians: self.life_medians(),
+            replies: self.life_replies() as usize,
+            drops: self.drops as usize,
+        }
+    }
+
+    /// Recomputes the grades from the window and the run, keeping each grade on until its
     /// (lower) STAY threshold is crossed. Thresholds are in `constants.rs`.
     pub fn regrade(&mut self) {
         self.regrade_at(Instant::now());
@@ -1091,82 +1215,35 @@ impl TargetState {
 
     /// `regrade_at` with `medians` already refreshed for this update.
     fn regrade_fresh(&mut self, now: Instant) {
-        use crate::constants::*;
+        use crate::constants::GRADE_BASELINE_WARMUP_SECS;
         let prev = self.grade;
 
         let st = self.span_starts(now);
         self.span = self.span_counts(st);
-        let resolved = self.span.replies + self.span.drops;
-        let pct = if resolved == 0 {
-            0.0
-        } else {
-            self.span.drops as f64 / resolved as f64 * 100.0
+        // No baseline to compare to until it has warmed up.
+        let warm = self.baseline_since.is_some_and(|t| {
+            now.saturating_duration_since(t).as_secs_f64() >= GRADE_BASELINE_WARMUP_SECS
+        });
+        let baseline = (warm && self.baseline_rtt > 0.0).then_some(self.baseline_rtt);
+        let lately = SpanStats {
+            medians: self.grade_medians,
+            replies: self.span.replies,
+            drops: self.span.drops,
         };
-        let struggling = prev.loss == LossGrade::Struggling;
-        let lossy_or_worse = prev.loss != LossGrade::Normal;
-        let loss = if resolved < GRADE_LOSS_MIN_SAMPLES {
-            // Too few for the usual thresholds, but not to see most probes failing.
-            if resolved >= GRADE_EARLY_LOSS_MIN_SAMPLES
-                && hyst(
-                    struggling,
-                    pct >= GRADE_EARLY_STRUGGLING_PCT,
-                    pct >= GRADE_STRUGGLING_STAY_PCT,
-                )
-            {
-                LossGrade::Struggling
-            } else {
-                LossGrade::Normal
-            }
-        } else if hyst(
-            struggling,
-            pct >= GRADE_STRUGGLING_ENTER_PCT,
-            pct >= GRADE_STRUGGLING_STAY_PCT,
-        ) {
-            LossGrade::Struggling
-        } else if hyst(
-            lossy_or_worse,
-            pct >= GRADE_LOSSY_ENTER_PCT,
-            pct >= GRADE_LOSSY_STAY_PCT,
-        ) {
-            LossGrade::Lossy
-        } else {
-            LossGrade::Normal
-        };
-
-        let WindowMedians { n, med, p99, jmed } = self.grade_medians;
-        let quality = if n < GRADE_QUALITY_MIN_SAMPLES {
-            QualityFlags::default()
-        } else {
-            // No baseline to compare to until it has warmed up.
-            let warm = self.baseline_since.is_some_and(|t| {
-                now.saturating_duration_since(t).as_secs_f64() >= GRADE_BASELINE_WARMUP_SECS
-            });
-            let base = if warm { self.baseline_rtt } else { 0.0 };
-            let q = prev.quality;
-            QualityFlags {
-                slow: self
-                    .warn_rtt
-                    .is_some_and(|w| hyst(q.slow, med >= w, med >= w * GRADE_SLOW_STAY_FRAC)),
-                degraded: base > 0.0
-                    && hyst(
-                        q.degraded,
-                        med >= base * GRADE_DEGRADED_ENTER_RATIO
-                            && med - base >= GRADE_DEGRADED_ENTER_MS,
-                        med >= base * GRADE_DEGRADED_STAY_RATIO
-                            && med - base >= GRADE_DEGRADED_STAY_MS,
-                    ),
-                jittery: hyst(
-                    q.jittery,
-                    jmed >= med * GRADE_JITTERY_ENTER_RATIO && jmed >= GRADE_JITTERY_ENTER_MS,
-                    jmed >= med * GRADE_JITTERY_STAY_RATIO && jmed >= GRADE_JITTERY_STAY_MS,
-                ),
-                spiky: hyst(
-                    q.spiky,
-                    p99 >= med * GRADE_SPIKY_ENTER_RATIO && p99 - med >= GRADE_SPIKY_ENTER_MS,
-                    p99 >= med * GRADE_SPIKY_STAY_RATIO && p99 - med >= GRADE_SPIKY_STAY_MS,
-                ),
-            }
-        };
+        let SpanGrade { loss, quality } = lately.grade(
+            SpanGrade {
+                loss: prev.loss,
+                quality: prev.quality,
+            },
+            self.warn_rtt,
+            baseline,
+        );
+        self.window_grade = self
+            .window_stats()
+            .grade(self.window_grade, self.warn_rtt, None);
+        self.life_grade = self
+            .life_stats()
+            .grade(self.life_grade, self.warn_rtt, None);
         let (loss_trend, latency_trend) = self.trends(now, prev, st);
         self.grade = StatusGrade {
             loss,
@@ -1611,6 +1688,7 @@ impl TargetState {
         let now = Instant::now();
         self.expire_window(now, new_window_secs);
         self.medians_at = None; // a new span: recompute even a long window now
+        self.window_grade = SpanGrade::default(); // and judge it afresh
         self.regrade_at(now);
 
         if self.graph_history.len() > graph_max_entries {
@@ -2581,6 +2659,66 @@ mod window_tests {
         assert_eq!(f.s.window.len(), 10);
         assert_eq!(f.s.jitter_window.len(), 9);
         assert_eq!(f.s.win_jitter_avg(), 0.0);
+    }
+
+    #[test]
+    fn quality_judges_the_window_and_lately_the_grading_span() {
+        use crate::ui::{probe_quality_cell, quality_cell, Quality, QualityCell};
+        let t0 = Instant::now();
+        let mut s = TargetState::new("t".into());
+        // Ten jittery minutes, then four steady ones.
+        for i in 0..840usize {
+            let t = t0 + Duration::from_secs(i as u64);
+            let rtt = match i {
+                600.. => 20.0,
+                _ if i % 2 == 0 => 10.0,
+                _ => 30.0,
+            };
+            s.record_sent_at(t, i);
+            s.record_result_at(t, i, Ok(rtt), 3_600, false);
+        }
+        let jittery = QualityCell::Word(Quality::Jittery, None);
+        assert_eq!(probe_quality_cell(&s), QualityCell::Good);
+        assert_eq!(quality_cell(&s, true), jittery);
+        assert_eq!(quality_cell(&s, false), jittery, "and over the whole run");
+        // Once the window has moved past the bad stretch, so has its verdict.
+        s.expire_window_and_regrade(t0 + Duration::from_secs(840), 200);
+        assert_eq!(quality_cell(&s, true), QualityCell::Good);
+        assert_eq!(quality_cell(&s, false), jittery);
+    }
+
+    #[test]
+    fn quality_holds_its_word_until_the_stay_threshold_like_lately() {
+        use crate::ui::{probe_quality_cell, quality_cell, run_quality_cell, QualityCell};
+        let t0 = Instant::now();
+        let mut s = TargetState::new("t".into());
+        let mut feed = |range: std::ops::Range<usize>, lost: usize| {
+            for i in range.clone() {
+                let t = t0 + Duration::from_secs(i as u64);
+                let reply = if i < range.start + lost {
+                    Err(())
+                } else {
+                    Ok(20.0)
+                };
+                s.record_sent_at(t, i);
+                s.record_result_at(t, i, reply, 3_600, false);
+            }
+            let live = [
+                probe_quality_cell(&s),
+                quality_cell(&s, true),
+                quality_cell(&s, false),
+            ];
+            (live, run_quality_cell(&s, None))
+        };
+        use QualityCell::{Good, Lossy};
+        feed(0..50, 0);
+        assert_eq!(feed(50..80, 4), ([Lossy; 3], Lossy), "5% of 80");
+        // 4%: below what turns it on, above what turns it off. The exit
+        // summary has no earlier verdict to hold.
+        assert_eq!(feed(80..100, 0), ([Lossy; 3], Good));
+        assert_eq!(feed(100..119, 0).0, [Lossy; 3]);
+        // 2.5% of the run and window; lately has aged some of it out too.
+        assert_eq!(feed(119..160, 0).0[1..], [Good; 2]);
     }
 
     #[test]

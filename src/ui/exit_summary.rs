@@ -28,8 +28,8 @@
 //!   run is over.
 //! - Line 2 is the single view's stats line, word labels and all, over the
 //!   whole run: the base stats not hidden with `x`, then whichever numeric
-//!   columns are on (p95 by default) and the quality word (on by default),
-//!   graded over the whole run rather than the live column's last 2 minutes
+//!   columns are on (p95 by default) and the quality word (if `lately`, on by
+//!   default, or `quality` is on), graded over the whole run
 //!   (`run_quality_cell`). Widgets (recent, bar, events), the live status text
 //!   and ages (seen, lost) are left out. It wraps between label/value pairs
 //!   only when the terminal is too narrow.
@@ -273,7 +273,9 @@ fn exit_head_line(
 fn exit_extra_item(stat: &ExtraStat, state: &TargetState, args: &Args) -> Option<Item> {
     let theme = &args.theme;
     let dim = Style::default().add_modifier(Modifier::DIM);
-    if *stat == ExtraStat::Quality {
+    // One word for both columns: after the run there's no `lately`.
+    let both = args.extra_stats.contains(&ExtraStat::Lately);
+    if *stat == ExtraStat::Lately || (*stat == ExtraStat::Quality && !both) {
         // Styled like the single view's quality cell.
         let cell = run_quality_cell(state, args.warn_rtt);
         let style = match cell {
@@ -586,6 +588,19 @@ mod tests {
             .collect();
         rtts.extend(std::iter::repeat_n(20.0, 150));
         assert_eq!(quality_of(&run_of(rtts), &[]), "jittery");
+        // Loss counts, however steady the replies are.
+        let lossy = |every: usize| {
+            let mut s = TargetState::new("example.org".to_string());
+            for i in 0..100 {
+                s.record_sent(i);
+                let reply = if i % every == 0 { Err(()) } else { Ok(20.0) };
+                s.record_result(i, reply, 0, false);
+            }
+            quality_of(&s, &[])
+        };
+        assert_eq!(lossy(3), "struggling");
+        assert_eq!(lossy(10), "lossy");
+        assert_eq!(lossy(50), "good");
         // Too short to judge.
         assert_eq!(quality_of(&run_of([20.0, 21.0, 19.0]), &[]), "~");
     }
@@ -601,6 +616,16 @@ mod tests {
             200,
         ));
         assert!(!t[1].contains("quality"), "{t:?}");
+    }
+
+    #[test]
+    fn lately_and_quality_print_one_word() {
+        let s = run_of(std::iter::repeat_n(20.0, 60));
+        for columns in ["none,lately", "none,quality", "none,lately,quality"] {
+            let a = args(&["--columns", columns]);
+            let t = text(&single_exit_lines(&s, "icmp", &a, "1m", 200));
+            assert_eq!(t[1].matches("quality good").count(), 1, "{columns}: {t:?}");
+        }
     }
 
     #[test]

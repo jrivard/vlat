@@ -42,7 +42,7 @@
 //!   the target's own hour-scale baseline, after a 2-minute warm-up), `jittery` (median jitter >= 0.3x
 //!   the median), `spiky` (p99 >= 4x median). E.g. `ok, jittery`. It's left
 //!   off worse verdicts, where it would add nothing, and off entirely wherever
-//!   the quality column is on (it already shows the word, with its trend
+//!   the `lately` column is on (it already shows the word, with its trend
 //!   arrow), so the same quality word never shows twice on screen. (The loss
 //!   words `lossy` and `struggling` can: the column shows them too, since
 //!   grading only the replies would call a mostly-lost target `good`.)
@@ -79,7 +79,7 @@
 use super::{fmt_count, fmt_loss, Theme};
 use crate::constants::STATUS_ALL_CLEAR_SECS as ALL_CLEAR_SECS;
 pub use crate::state::Trend;
-use crate::state::{LossGrade, TargetState};
+use crate::state::{LossGrade, QualityFlags, SpanGrade, SpanStats, TargetState};
 use crate::time::Instant;
 use ratatui::{style::Style, text::Span};
 
@@ -196,7 +196,11 @@ impl Quality {
 /// only shows it after `ok`, `ok now` or `recovering`. It reads the grade kept
 /// by `TargetState::regrade`, so it's cheap to call every frame.
 pub fn probe_quality(state: &TargetState) -> Option<Quality> {
-    let q = state.grade.quality;
+    quality_word(state.grade.quality)
+}
+
+/// The first quality word that is on.
+fn quality_word(q: QualityFlags) -> Option<Quality> {
     [
         (q.slow, Quality::Slow),
         (q.degraded, Quality::Degraded),
@@ -226,7 +230,7 @@ impl Trend {
     }
 }
 
-/// What the `quality` column shows for a target.
+/// What the `lately` and `quality` columns show for a target.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum QualityCell {
     /// Too few probes resolved in the window to judge yet.
@@ -261,69 +265,71 @@ impl QualityCell {
     }
 }
 
-/// The `quality` column's value: [`probe_quality`] plus the loss grade and a
+/// The `lately` column's value: [`probe_quality`] plus the loss grade and a
 /// "good" / not-enough-data distinction. Judges the whole grading span, not
 /// whether the target is up right now, so a few drops don't flip it.
 pub fn probe_quality_cell(state: &TargetState) -> QualityCell {
+    let grade = SpanGrade {
+        loss: state.grade.loss,
+        quality: state.grade.quality,
+    };
+    let trend = probe_latency_trend(state);
+    verdict_cell(grade, state.span.replies, state.span.drops, trend)
+}
+
+/// The `quality` column's value: the same verdict as `lately`
+/// ([`probe_quality_cell`]), over the whole stats window when `window`, else
+/// the whole run - the same span as the number columns.
+pub fn quality_cell(state: &TargetState, window: bool) -> QualityCell {
+    let (grade, replies, drops) = if window {
+        let drops = state.win_drops as usize;
+        (state.window_grade, state.window.len(), drops)
+    } else {
+        let replies = state.life_replies() as usize;
+        (state.life_grade, replies, state.drops as usize)
+    };
+    verdict_cell(grade, replies, drops, None)
+}
+
+/// The quality word judged over the whole run, for the exit summary. Judged
+/// afresh from the lifetime histograms, so it works for saved sessions too.
+/// `warn_rtt` is `--warn-rtt` (the `slow` grade).
+pub fn run_quality_cell(state: &TargetState, warn_rtt: Option<f64>) -> QualityCell {
+    let stats = state.life_stats();
+    let grade = stats.grade(SpanGrade::default(), warn_rtt, None);
+    let SpanStats { replies, drops, .. } = stats;
+    verdict_cell(grade, replies, drops, None)
+}
+
+/// What a span's `grade` reads as, given how many `replies` and `drops` it holds.
+fn verdict_cell(
+    grade: SpanGrade,
+    replies: usize,
+    drops: usize,
+    latency_trend: Option<Trend>,
+) -> QualityCell {
     use crate::constants::{GRADE_QUALITY_MIN_LOSSY, GRADE_QUALITY_MIN_SAMPLES};
-    if state.span.replies == 0 && state.span.drops >= GRADE_QUALITY_MIN_SAMPLES {
+    if replies == 0 && drops >= GRADE_QUALITY_MIN_SAMPLES {
         return QualityCell::NoReply;
     }
     // Before the reply count: heavy loss is often why there are too few replies.
-    if state.grade.loss == LossGrade::Struggling {
+    if grade.loss == LossGrade::Struggling {
         return QualityCell::Struggling;
     }
-    let min = if state.span.drops == 0 {
+    let min = if drops == 0 {
         GRADE_QUALITY_MIN_SAMPLES
     } else {
         GRADE_QUALITY_MIN_LOSSY
     };
-    if state.span.replies < min {
+    if replies < min {
         return QualityCell::NoData;
     }
-    match probe_quality(state) {
-        None if state.grade.loss == LossGrade::Lossy => QualityCell::Lossy,
+    match quality_word(grade.quality) {
+        None if grade.loss == LossGrade::Lossy => QualityCell::Lossy,
         None => QualityCell::Good,
-        Some(q @ (Quality::Slow | Quality::Degraded)) => {
-            QualityCell::Word(q, probe_latency_trend(state))
-        }
+        Some(q @ (Quality::Slow | Quality::Degraded)) => QualityCell::Word(q, latency_trend),
         Some(q) => QualityCell::Word(q, None),
     }
-}
-
-/// The quality word judged over the whole run, for the exit summary, rather
-/// than the recent grading span the live column and status line judge. It
-/// reads the lifetime histograms, so it works for saved sessions too.
-///
-/// It uses the grades' entry thresholds without hysteresis, because there's no
-/// earlier verdict to hold onto. `degraded` is left out: it compares the recent
-/// median against the target's own running baseline, and a whole run has nothing
-/// to compare against. `warn_rtt` is `--warn-rtt` (the `slow` grade).
-pub fn run_quality_cell(state: &TargetState, warn_rtt: Option<f64>) -> QualityCell {
-    use crate::constants::*;
-    if state.life_replies() == 0 && state.total_sent >= GRADE_QUALITY_MIN_SAMPLES as u64 {
-        return QualityCell::NoReply;
-    }
-    let m = state.life_medians();
-    let min = if state.drops == 0 {
-        GRADE_QUALITY_MIN_SAMPLES
-    } else {
-        GRADE_QUALITY_MIN_LOSSY
-    };
-    if m.n < min {
-        return QualityCell::NoData;
-    }
-    let slow = warn_rtt.is_some_and(|w| m.med >= w);
-    let jittery = m.jmed >= m.med * GRADE_JITTERY_ENTER_RATIO && m.jmed >= GRADE_JITTERY_ENTER_MS;
-    let spiky = m.p99 >= m.med * GRADE_SPIKY_ENTER_RATIO && m.p99 - m.med >= GRADE_SPIKY_ENTER_MS;
-    [
-        (slow, Quality::Slow),
-        (jittery, Quality::Jittery),
-        (spiky, Quality::Spiky),
-    ]
-    .into_iter()
-    .find(|&(on, _)| on)
-    .map_or(QualityCell::Good, |(_, q)| QualityCell::Word(q, None))
 }
 
 /// Which way the loss rate is clearly moving (last minute vs the rest of the

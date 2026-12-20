@@ -108,6 +108,7 @@ fn stat_cell_count(args: &Args) -> usize {
                     | ExtraStat::Seen
                     | ExtraStat::Lost
                     | ExtraStat::Status
+                    | ExtraStat::Lately
                     | ExtraStat::Quality
                     | ExtraStat::Jitpct
                     | ExtraStat::Loss
@@ -206,6 +207,16 @@ fn stat_cells(
     v
 }
 
+/// Style of a `lately` / `quality` word: greyed while there's nothing to judge,
+/// or when `stale` (a reply is overdue, so it isn't confirmed right now).
+fn verdict_style(cell: super::QualityCell, stale: bool) -> Style {
+    Style::default().fg(if stale || cell == super::QualityCell::NoData {
+        Color::DarkGray
+    } else {
+        Color::Gray
+    })
+}
+
 /// The cell for one of the optional extra stats, or `None` for those that
 /// aren't cells (`Recent` / `Bar` are dedicated rows; identity / meta
 /// variants never appear here).
@@ -274,19 +285,19 @@ fn extra_stat_cell(
                 args.interval,
                 win,
                 args.ascii,
-                !args.extra_stats.contains(&ExtraStat::Quality),
+                !args.extra_stats.contains(&ExtraStat::Lately),
             ),
             val,
         ),
-        ExtraStat::Quality => {
+        // The word needs no label, and the room goes to it instead.
+        ExtraStat::Lately => {
             let cell = super::probe_quality_cell(state);
-            let style = if state.overdue || cell == super::QualityCell::NoData {
-                Style::default().fg(Color::DarkGray)
-            } else {
-                val
-            };
-            // The word needs no label, and the room goes to it instead.
-            ("", cell.text(args.ascii), style)
+            ("", cell.text(ascii), verdict_style(cell, state.overdue))
+        }
+        // Labelled, to tell it from `lately`.
+        ExtraStat::Quality => {
+            let cell = super::quality_cell(state, win);
+            ("qual", cell.text(ascii), verdict_style(cell, false))
         }
         ExtraStat::Jitpct => ("jit%", super::fmt_jitpct(state.jitter_pct(win)), val),
         ExtraStat::Loss => {

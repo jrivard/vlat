@@ -95,7 +95,7 @@ pub const GRADE_STRUGGLING_STAY_PCT: f64 = 20.0;
 // "struggling", not on/off flapping.
 pub const GRADE_OUTAGE_MIN_DROPS: u32 = 3;
 pub const GRADE_FLAPPING_OUTAGES: usize = 2;
-// The text columns (status, quality) and the grades behind them describe
+// The status and lately columns and the grades behind them describe
 // recent behaviour: they judge only the last GRADE_SPAN_SECS (or more, see below) of the stats
 // window (all of it, if shorter), whatever --window is. Lifetime mode keeps a
 // window of this length for them.
@@ -106,7 +106,7 @@ pub const GRADE_SPAN_SECS: u64 = 120;
 pub const GRADE_SPAN_PROBES: u64 = 25;
 // Quality grades judge every reply in the grading span (above), and jitpct
 // every reply in the stats window (or the whole run); both need at least this
-// many to say anything. If some probes were lost, the quality column waits
+// many to say anything. If some probes were lost, the verdict waits
 // for GRADE_QUALITY_MIN_LOSSY, when heavy loss can be told from a blip.
 pub const GRADE_QUALITY_MIN_SAMPLES: usize = 5;
 pub const GRADE_QUALITY_MIN_LOSSY: usize = GRADE_EARLY_LOSS_MIN_SAMPLES;

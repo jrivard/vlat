@@ -25,7 +25,7 @@ use crate::ui::{
     show_dups_any,
     widgets::{
         build_header_line, build_stats_line, build_status_badge_spans,
-        build_target_sparkline_spans, quality_span, SINGLE_RECENT_MAX_W, TARGET_SPARK_MIN,
+        build_target_sparkline_spans, lately_span, SINGLE_RECENT_MAX_W, TARGET_SPARK_MIN,
     },
 };
 use ratatui::{
@@ -99,11 +99,11 @@ fn compute_single_layout(
     // slot it doesn't render itself (the avg column reuses cw.rtt's width, so that
     // width has to be settled before the status line below can borrow it).
     let stats_budget = content_w2 + crate::ui::STATUS_BADGE_W + col_widths.rtt.active_w();
-    // Quality (like the status text) is drawn on the header line (see `push_verdicts`) and events aren't
+    // Lately (like the status text) is drawn on the header line (see `push_verdicts`) and events aren't
     // shown in this view, so they take no room here.
     let stats_cw = crate::ui::ColWidths {
         events: None,
-        quality: None,
+        lately: None,
         status: None,
         p95: col_widths.p95.clone().filter(|_| args.single_p95),
         ..col_widths.clone()
@@ -132,9 +132,9 @@ fn compute_single_layout(
     if show_dup {
         stat_items.push(StatItem::Dup);
     }
-    // Status and quality are drawn on the header line, and events not at all.
+    // Status and lately are drawn on the header line, and events not at all.
     let shown = args.single_extra_stats();
-    let not_stats = [ExtraStat::Status, ExtraStat::Events, ExtraStat::Quality];
+    let not_stats = [ExtraStat::Status, ExtraStat::Events, ExtraStat::Lately];
     for stat in effective_cw
         .stat_order
         .iter()
@@ -197,6 +197,7 @@ fn single_stat_item_w(item: &StatItem, cw: &crate::ui::ColWidths, gap: usize) ->
         StatItem::Extra(ExtraStat::Lost) => (5, cw.lost.unwrap_or(0)), // "lost "
         StatItem::Extra(ExtraStat::Jitpct) => (5, cw.jitpct.unwrap_or(0)), // "jit% "
         StatItem::Extra(ExtraStat::Loss) => (6, cw.loss.unwrap_or(0)), // "loss% "
+        StatItem::Extra(ExtraStat::Quality) => (8, cw.quality.map_or(0, |w| w + 1)), // "quality "
         StatItem::Extra(_) => (0, 0),
     };
     if label_w == 0 && val_w == 0 {
@@ -537,7 +538,7 @@ fn render_single_nominal(
 }
 
 /// The probe-status text for the single view's header line. The quality word
-/// is left out while the quality column is on: it's already right before this
+/// is left out while the lately column is on: it's already right before this
 /// text, which would only repeat it.
 fn single_status_spans(state: &TargetState, args: &crate::cli::Args) -> Vec<Span<'static>> {
     let summary = crate::ui::StatusSummary::from_state(
@@ -546,20 +547,19 @@ fn single_status_spans(state: &TargetState, args: &crate::cli::Args) -> Vec<Span
         args.interval,
         args.is_window(),
     )
-    .with_quality(!args.extra_stats.contains(&ExtraStat::Quality));
+    .with_quality(!args.extra_stats.contains(&ExtraStat::Lately));
     crate::ui::probe_status_spans(&summary, args.ascii, &args.theme, Style::default())
 }
 
-/// Ends the header line, after the up/down badge: the quality word and the probe
+/// Ends the header line, after the up/down badge: the lately word and the probe
 /// summary, unlabelled and each only if its column is on (the column dialog's
 /// 'status' row controls the summary here, via `args.single_status`).
 fn push_verdicts(line: &mut Line<'static>, state: &TargetState, args: &Args) {
     // The UP badge ends with a space of its own.
     let gap = if state.is_currently_down() { "  " } else { " " };
     line.spans.push(Span::raw(gap));
-    if args.extra_stats.contains(&ExtraStat::Quality) {
-        line.spans
-            .push(quality_span(state, args.ascii, &args.theme));
+    if args.extra_stats.contains(&ExtraStat::Lately) {
+        line.spans.push(lately_span(state, args.ascii, &args.theme));
         line.spans.push(Span::raw("  "));
     }
     if args.single_status {
@@ -568,7 +568,7 @@ fn push_verdicts(line: &mut Line<'static>, state: &TargetState, args: &Args) {
 }
 
 /// The status line under the history rows: name/address, then the up/down
-/// badge (or DOWN) and, when enabled, the quality word and probe summary.
+/// badge (or DOWN) and, when enabled, the lately word and probe summary.
 fn single_status_line(
     state: &TargetState,
     mode_label: &str,
@@ -1189,7 +1189,7 @@ mod single_view_layout_tests {
     }
 
     #[test]
-    fn quality_column_shows_its_word_in_the_single_view() {
+    fn lately_and_quality_show_their_words_in_the_single_view() {
         let jittery = || {
             let mut state = TargetState::new("127.0.0.1".to_string());
             state.current_ip = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
@@ -1199,13 +1199,17 @@ mod single_view_layout_tests {
             }
             state
         };
-        let out = render_single_state(120, 20, &["--columns", "default,quality"], jittery());
+        let out = render_single_state(120, 20, &["--columns", "default"], jittery());
         assert!(
             out.lines().next().unwrap().contains("UP  jittery"),
             "the bare word after the badge: {out:?}"
         );
         // Once only: the status text leaves the word to the column.
         assert_eq!(out.matches("jittery").count(), 1, "{out:?}");
+        // Quality goes with the other window stats, labelled.
+        let out = render_single_state(120, 20, &["--columns", "default,quality"], jittery());
+        assert!(out.contains("UP  jittery"), "{out:?}");
+        assert!(out.contains("  quality jittery"), "{out:?}");
         // With the column off, the status text carries it instead.
         let out = render_single_state(120, 20, &["--columns", "status,p95"], jittery());
         assert_eq!(out.matches("jittery").count(), 1, "{out:?}");
@@ -1346,7 +1350,7 @@ mod single_view_layout_tests {
         // they must be spread across several rows rather than truncated onto one.
         let labels = [
             "avg ", "range ", "jitter ", "loss ", "mtr ", "std ", "p01 ", "p10 ", "p50 ", "p95 ",
-            "p99 ", "cv ", "srtt ", "seen ", "lost ",
+            "p99 ", "cv ", "srtt ", "seen ", "lost ", "quality ",
         ];
         // The header's status text ("ok · no loss for …", "N lost") isn't a stats row.
         let is_stats_row =

@@ -101,7 +101,7 @@ pub use radar::{draw_radar, RadarState};
 pub use scatter::{draw_scatter, AxisMetric, ScatterState};
 pub use status_text::{
     probe_latency_trend, probe_loss_trend, probe_quality, probe_quality_cell, probe_status_spans,
-    probe_status_text, Quality, QualityCell, StatusSummary, Trend,
+    probe_status_text, quality_cell, run_quality_cell, Quality, QualityCell, StatusSummary, Trend,
 };
 pub use theme::Theme;
 pub use worm::{draw_worm, WormState};
@@ -730,7 +730,8 @@ pub struct ColWidths {
     pub seen: Option<usize>,    // max width of fmt_since(last_up), e.g. "12m"
     pub lost: Option<usize>,    // max width of fmt_since(last_drop_at), e.g. "3h"
     pub status: Option<usize>,  // max width of probe_status_text(), e.g. "ok · no loss for 30s"
-    pub quality: Option<usize>, // max width of probe_quality_cell() text, e.g. "degraded↗"
+    pub lately: Option<usize>,  // max width of probe_quality_cell() text, e.g. "degraded↗"
+    pub quality: Option<usize>, // max width of quality_cell() text, e.g. "struggling"
     pub jitpct: Option<usize>,  // max width of fmt_jitpct() string, e.g. "61%"
     pub loss: Option<usize>,    // max width of fmt_loss_col() string, e.g. "0.25%"
     pub events: Option<usize>,  // fixed: max(header, EVENTS_CELL_W)
@@ -777,6 +778,7 @@ impl ColWidths {
             + self.seen.map_or(0, |w| w + gap + 1)
             + self.lost.map_or(0, |w| w + gap + 1)
             + self.status.map_or(0, |w| w + gap + 1)
+            + self.lately.map_or(0, |w| w + gap + 1)
             + self.quality.map_or(0, |w| w + gap + 1)
             + self.jitpct.map_or(0, |w| w + gap + 1)
             + self.loss.map_or(0, |w| w + gap + 1)
@@ -914,6 +916,7 @@ impl ColWidths {
             ExtraStat::Seen => self.seen.take().is_some(),
             ExtraStat::Lost => self.lost.take().is_some(),
             ExtraStat::Status => self.status.take().is_some(),
+            ExtraStat::Lately => self.lately.take().is_some(),
             ExtraStat::Quality => self.quality.take().is_some(),
             ExtraStat::Jitpct => self.jitpct.take().is_some(),
             ExtraStat::Loss => self.loss.take().is_some(),
@@ -1168,6 +1171,7 @@ pub fn compute_space_hidden(
             ExtraStat::Seen => (18, cw.seen.map(|w| gap + 1 + w)),
             ExtraStat::Lost => (19, cw.lost.map(|w| gap + 1 + w)),
             ExtraStat::Status => (22, cw.status.map(|w| gap + 1 + w)),
+            ExtraStat::Lately => (27, cw.lately.map(|w| gap + 1 + w)),
             ExtraStat::Quality => (23, cw.quality.map(|w| gap + 1 + w)),
             ExtraStat::Jitpct => (24, cw.jitpct.map(|w| gap + 1 + w)),
             ExtraStat::Loss => (25, cw.loss.map(|w| gap + 1 + w)),
@@ -1209,6 +1213,7 @@ fn extra_stat_bit(stat: &ExtraStat) -> Option<u32> {
         ExtraStat::Jitpct => 24,
         ExtraStat::Loss => 25,
         ExtraStat::Events => 26,
+        ExtraStat::Lately => 27,
         _ => return None,
     })
 }
@@ -1308,7 +1313,13 @@ pub fn compute_no_data(
     let any_graded = states
         .iter()
         .any(|s| probe_quality_cell(s) != QualityCell::NoData);
-    if want(&ExtraStat::Quality) && !any_graded {
+    if want(&ExtraStat::Lately) && !any_graded {
+        mask |= 1 << 27;
+    }
+    let any_quality = states
+        .iter()
+        .any(|s| [true, false].map(|w| quality_cell(s, w)) != [QualityCell::NoData; 2]);
+    if want(&ExtraStat::Quality) && !any_quality {
         mask |= 1 << 23;
     }
     let any_jitpct = states
@@ -1440,13 +1451,16 @@ pub fn compute_col_widths_at(
         }),
         // separator width is the same in --ascii
         status: text_extra(ExtraStat::Status, 1, &|s| {
-            probe_status_text(s, now, interval_ms, w, false, !want(&ExtraStat::Quality))
+            probe_status_text(s, now, interval_ms, w, false, !want(&ExtraStat::Lately))
                 .chars()
                 .count()
         }),
-        // the header label is the widest fixed text; arrows are 1 col in --ascii too
-        quality: text_extra(ExtraStat::Quality, "quality".len(), &|s| {
+        // at least the header label; arrows are 1 col in --ascii too
+        lately: text_extra(ExtraStat::Lately, "lately".len(), &|s| {
             probe_quality_cell(s).text(false).chars().count()
+        }),
+        quality: text_extra(ExtraStat::Quality, "quality".len(), &|s| {
+            quality_cell(s, w).text(false).chars().count()
         }),
         // min: header "jit%" = glyph slot + 3
         jitpct: text_extra(ExtraStat::Jitpct, 3, &|s| fmt_jitpct(s.jitter_pct(w)).len()),
@@ -1670,6 +1684,7 @@ fn col_widths_max(held: &ColWidths, fresh: &ColWidths) -> ColWidths {
         seen: omax(a.seen, b.seen),
         lost: omax(a.lost, b.lost),
         status: omax(a.status, b.status),
+        lately: omax(a.lately, b.lately),
         quality: omax(a.quality, b.quality),
         jitpct: omax(a.jitpct, b.jitpct),
         loss: omax(a.loss, b.loss),

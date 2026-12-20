@@ -157,7 +157,7 @@ fn explain_numerical_stats(st: ExplainStyle) {
     );
     println!();
     println!(
-        "  Optional extra stat columns - enable with {}  (on by default: quality, p95, events):",
+        "  Optional extra stat columns - enable with {}  (on by default: lately, p95, events):",
         st.bld("--columns")
     );
     println!(
@@ -165,7 +165,11 @@ fn explain_numerical_stats(st: ExplainStyle) {
         st.bld("ℓ")
     );
     println!(
-        "    {}  quality slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (probing = too soon to tell)  (*)",
+        "    {}  lately  slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (probing = too soon to tell)  (*)",
+        st.bld("◆")
+    );
+    println!(
+        "    {}  quality the same verdict over the whole window; never degraded",
         st.bld("◇")
     );
     println!("    {}  p01     1st-percentile RTT", st.bld("₀"));
@@ -527,8 +531,8 @@ fn explain_exit_summary(st: ExplainStyle) {
     println!("    vlat: example.org  93.184.216.34  ran 2h 14m 05s");
     println!("          avg 12.4  range 10-88  jitter 1.58  loss 9·8,040 (0.11%)  quality good  p95 15.0");
     println!("          sent 8,040  received 8,031  address changes 2");
-    println!("    line 2: the base stats not hidden with x, then the quality word and number columns that are on");
-    println!("    quality: judged over the whole run (slow / jittery / spiky / good; never degraded, which needs a recent baseline)");
+    println!("    line 2: the base stats not hidden with x, then the quality word (if lately or quality is on) and number columns that are on");
+    println!("    quality: judged over the whole run (slow / jittery / spiky / lossy / struggling / good; never degraded, which needs a recent baseline)");
     println!("    dup and address changes appear only when non-zero");
     println!("  Several targets (or any deleted during the run): a table, columns:");
     for (name, desc) in [

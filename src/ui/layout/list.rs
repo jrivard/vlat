@@ -390,18 +390,18 @@ mod row_fit_tests {
         for w in [70u16, 80, 90, 100, 120] {
             let lines = render_list(w, &[]);
             let header = &lines[0];
-            let shows_quality = header.contains("quality");
+            let shows_lately = header.contains("lately");
             assert!(
-                shows_quality || !header.contains(" qu"),
-                "w={w}: clipped quality key: {header}"
+                shows_lately || !header.contains(" la"),
+                "w={w}: clipped lately key: {header}"
             );
             for (i, row) in lines[2..6].iter().enumerate() {
                 // The third target loses 5 of 60 (see `setup`).
                 let word = if i == 2 { "lossy" } else { "good" };
                 assert_eq!(
-                    shows_quality,
+                    shows_lately,
                     row.contains(word),
-                    "w={w}: quality cell clipped or orphaned: {row}"
+                    "w={w}: lately cell clipped or orphaned: {row}"
                 );
             }
         }
@@ -435,8 +435,8 @@ mod row_fit_tests {
             if let (true, Some(h), Some(r)) = (wide_gaps, col(hdr, "loss"), col(row, "\u{21e3}")) {
                 assert_eq!(h, r, "w={w}: loss label misaligned\n{hdr}\n{row}");
             }
-            if hdr.contains("qualit") {
-                assert!(hdr.contains("quality"), "w={w}: clipped: {hdr}");
+            if hdr.contains("latel") {
+                assert!(hdr.contains("lately"), "w={w}: clipped: {hdr}");
             }
             assert!(
                 hdr.trim_end().chars().count() <= w as usize,
@@ -447,17 +447,17 @@ mod row_fit_tests {
 
     #[test]
     fn a_narrower_later_extra_fills_space_the_earlier_one_cannot() {
-        // At 76 cols quality (earlier, wider) doesn't fit but p95 does.
+        // At 76 cols lately (earlier, wider) doesn't fit but p95 does.
         let lines = render_list(76, &[]);
         assert!(
-            !lines[0].contains("quality") && lines[0].contains("p95"),
+            !lines[0].contains("lately") && lines[0].contains("p95"),
             "{}",
             lines[0]
         );
     }
 
     #[test]
-    fn quality_survives_longer_than_p95() {
+    fn lately_survives_longer_than_p95() {
         let (args, states) = setup(&[]);
         let cw = crate::ui::compute_col_widths(
             &states,
@@ -470,9 +470,9 @@ mod row_fit_tests {
         );
         let full = cw.stats_width(true, false);
         let p95_w = 1 + 1 + cw.p95.as_ref().unwrap().active_w();
-        // Room for everything except p95: quality stays, p95 goes.
+        // Room for everything except p95: lately stays, p95 goes.
         let fitted = cw.fit_budget(full - p95_w, true, false);
-        assert!(fitted.quality.is_some() && fitted.p95.is_none());
+        assert!(fitted.lately.is_some() && fitted.p95.is_none());
     }
 
     #[test]
@@ -505,7 +505,7 @@ mod row_fit_tests {
             args.interval,
         );
         let fit = crate::ui::fit_row(&cw, 40, true, true, true, false);
-        assert!(fit.cw.quality.is_none() && fit.cw.space_dropped.contains(&ExtraStat::Quality));
+        assert!(fit.cw.lately.is_none() && fit.cw.space_dropped.contains(&ExtraStat::Lately));
         let mask = crate::ui::compute_space_hidden(
             &fit.cw,
             true,
@@ -515,7 +515,7 @@ mod row_fit_tests {
             true,
             false,
         );
-        assert!(mask & (1 << 23) != 0, "quality not flagged as space-hidden");
+        assert!(mask & (1 << 27) != 0, "lately not flagged as space-hidden");
     }
 
     #[test]

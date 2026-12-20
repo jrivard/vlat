@@ -69,10 +69,10 @@ fn window_coverage_secs(states: &[TargetState], now: Instant) -> u64 {
 }
 
 /// The bottom-border window label: "1h window", or "1h window (12m so far)"
-/// while it fills; "lifetime", plus the span the status/quality text
-/// columns use when one is shown (they stay recent in lifetime mode).
+/// while it fills; "lifetime", plus the span the status column
+/// uses when it is shown (it stays recent in lifetime mode).
 /// `stat_cols_shown` is false while the view's stat columns are hidden (`i`),
-/// which drops the status/quality span note since it would describe nothing.
+/// which drops the status span note since it would describe nothing.
 pub fn window_label_text(
     states: &[TargetState],
     args: &Args,
@@ -96,26 +96,18 @@ pub fn window_label_text(
             format!("{} window", fmt_window_secs(args.window))
         }
     };
-    // The text columns judge only the grading span: say so when that's
-    // narrower than what the label names, and one of them is on screen.
+    // The status column judges only the grading span: say so when that's
+    // narrower than what the label names, and it is on screen.
     let (short, long) = grade_span_range(states, args);
-    if !stat_cols_shown || (args.window != 0 && args.window <= short) {
+    let status_on = args.extra_stats.contains(&ExtraStat::Status);
+    if !stat_cols_shown || !status_on || (args.window != 0 && args.window <= short) {
         return base;
     }
-    let which = match (
-        args.extra_stats.contains(&ExtraStat::Status),
-        args.extra_stats.contains(&ExtraStat::Quality),
-    ) {
-        (true, true) => "status/quality",
-        (true, false) => "status",
-        (false, true) => "quality",
-        (false, false) => return base,
-    };
     let mut span = fmt_window_secs(short);
     if long > short {
         span = format!("{span}-{}", fmt_window_secs(long));
     }
-    format!("{base} {dot} {which} {span}")
+    format!("{base} {dot} status {span}")
 }
 
 /// The shortest and longest grading span among the targets (they can have their
@@ -328,12 +320,12 @@ mod window_label_tests {
             window_label_text(&fed(3_600, 3_600, now), &a, now, true),
             "1h window"
         );
-        let q = args(&["-w", "1h", "--columns", "default,quality"]);
+        let q = args(&["-w", "1h", "--columns", "default,status"]);
         assert_eq!(
             window_label_text(&fed(3_600, 3_600, now), &q, now, true),
-            "1h window \u{00b7} quality 2m"
+            "1h window \u{00b7} status 2m"
         );
-        let short = args(&["-w", "2m", "--columns", "default,quality"]);
+        let short = args(&["-w", "2m", "--columns", "default,status"]);
         assert_eq!(
             window_label_text(&fed(120, 120, now), &short, now, true),
             "2m window",
@@ -353,18 +345,19 @@ mod window_label_tests {
                     s
                 })
                 .collect();
-            window_label_text(&states, &args(argv), now, true)
+            let argv = [argv, &["--columns", "status"]].concat();
+            window_label_text(&states, &args(&argv), now, true)
         };
-        let q = "lifetime \u{00b7} quality";
+        let q = "lifetime \u{00b7} status";
         assert_eq!(label(&["-w", "0", "-i", "60s"], &[]), format!("{q} 25m"));
         assert_eq!(label(&["-w", "0"], &[60_000]), format!("{q} 25m"));
         assert_eq!(label(&["-w", "0"], &[1_000, 60_000]), format!("{q} 2m-25m"));
         // The window is shorter than the span: nothing to add.
-        assert!(!label(&["-w", "20m"], &[60_000]).contains("quality"));
+        assert!(!label(&["-w", "20m"], &[60_000]).contains("status"));
     }
 
     #[test]
-    fn lifetime_names_the_span_of_the_text_columns_when_shown() {
+    fn lifetime_names_the_span_of_the_status_column_only() {
         let now = Instant::now();
         assert_eq!(
             window_label_text(
@@ -377,29 +370,29 @@ mod window_label_tests {
         );
         assert_eq!(
             window_label_text(&[], &args(&["-w", "0"]), now, true),
-            "lifetime \u{00b7} quality 2m",
-            "quality is in the default set"
+            "lifetime",
+            "lately is in the default set, and isn't named"
         );
         assert_eq!(
             window_label_text(
                 &[],
-                &args(&["-w", "0", "--columns", "default,quality"]),
+                &args(&["-w", "0", "--columns", "default,status"]),
                 now,
                 true
             ),
-            "lifetime \u{00b7} quality 2m"
+            "lifetime \u{00b7} status 2m"
         );
         assert_eq!(
             window_label_text(
                 &[],
-                &args(&["-w", "0", "--columns", "status,quality", "--ascii"]),
+                &args(&["-w", "0", "--columns", "status,lately,quality", "--ascii"]),
                 now,
                 true
             ),
-            "lifetime - status/quality 2m"
+            "lifetime - status 2m"
         );
         assert_eq!(
-            window_label_text(&[], &args(&["-w", "0"]), now, false),
+            window_label_text(&[], &args(&["-w", "0", "--columns", "status"]), now, false),
             "lifetime",
             "no span note while the stat columns are hidden"
         );

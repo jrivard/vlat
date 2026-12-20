@@ -21,4 +21,4 @@
          ──A
            C
 0ms      ▾▾
-         now                                 1h window (0s so far) · quality 2m
+         now                                              1h window (0s so far)

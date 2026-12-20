@@ -48,7 +48,7 @@ pub(super) fn raw(text: impl Into<String>) -> Span<'static> {
 /// How the text columns relate to the window setting - shared by `vlat
 /// --explain`, the in-app explain dialog and the rolling-window section.
 pub const TEXT_COLUMNS_WINDOW_NOTE: &str =
-    "status and quality describe recent behaviour: the last 2m, or 25 probes if that takes longer (at most the window); status's loss count and % cover the window";
+    "status and lately describe recent behaviour: the last 2m, or 25 probes if that takes longer (at most the window); status's loss count and % cover the window";
 
 fn fmt_secs_short(secs: u64) -> String {
     if secs.is_multiple_of(3600) {
@@ -103,7 +103,7 @@ pub fn cv_vs_jitpct_notes(ascii: bool) -> Vec<(&'static str, String)> {
         (
             "jittery",
             format!(
-                "quality word: jitpct {ge} {} and median jitter {ge} {}ms {dash} the ms floor",
+                "lately/quality word: jitpct {ge} {} and median jitter {ge} {}ms {dash} the ms floor",
                 pct(GRADE_JITTERY_ENTER_RATIO),
                 GRADE_JITTERY_ENTER_MS
             ),
@@ -111,7 +111,7 @@ pub fn cv_vs_jitpct_notes(ascii: bool) -> Vec<(&'static str, String)> {
         (
             "      ",
             format!(
-                "keeps fast LAN hosts \"good\". Clears below {} or {}ms. It judges",
+                "keeps fast LAN hosts \"good\". Clears below {} or {}ms. In lately it",
                 pct(GRADE_JITTERY_STAY_RATIO),
                 GRADE_JITTERY_STAY_MS
             ),
@@ -119,7 +119,7 @@ pub fn cv_vs_jitpct_notes(ascii: bool) -> Vec<(&'static str, String)> {
         (
             "      ",
             format!(
-                "the last {} (or {} probes), so it can differ from the jitpct column.",
+                "judges the last {} (or {} probes), so it can differ from the jitpct column.",
                 fmt_secs_short(GRADE_SPAN_SECS),
                 GRADE_SPAN_PROBES
             ),
@@ -294,7 +294,8 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
             ("u", "seen  ", "time since the last successful reply"),
             ("d", "lost  ", "time since the last drop (~ = none yet)"),
             ("i", "status", "verdict, loss record and coverage, e.g. lossy, worsening  (*)"),
-            ("q", "quality", "slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (probing = too soon to tell)  (*)"),
+            ("l", "lately", "slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (probing = too soon to tell)  (*)"),
+            ("q", "quality", "the same verdict over the whole window; never degraded"),
             ("J", "jitpct", "relative jitter: median jitter / median RTT %  (~ = too soon)"),
             ("L", "loss  ", "packet loss %  (~ = nothing sent yet)"),
             ("e", "events", "last 30s: X / XX / XXX (drop / repeated / outage), XX+ (recovered), * (new IP), v ^ (trend changed); ? replies overdue, not timed out yet; else . steady; blinks once when it changes, then X fades to x"),
@@ -315,7 +316,8 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
             ("\u{2191}", "seen  ", "time since the last successful reply"),
             ("\u{2193}", "lost  ", "time since the last drop (~ = none yet)"),
             ("\u{2139}", "status", "verdict, loss record and coverage, e.g. lossy, worsening  (*)"),
-            ("\u{25c7}", "quality", "slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (probing = too soon to tell)  (*)"),
+            ("\u{25c6}", "lately", "slow / degraded / jittery / spiky / good / lossy / struggling / no reply  (probing = too soon to tell)  (*)"),
+            ("\u{25c7}", "quality", "the same verdict over the whole window; never degraded"),
             ("\u{0394}", "jitpct", "relative jitter: median jitter / median RTT %  (~ = too soon)"),
             ("\u{2113}", "loss  ", "packet loss %  (~ = nothing sent yet)"),
             ("\u{2301}", "events", "last 30s: \u{2715} / \u{2715}\u{2715} / \u{2715}\u{2715}\u{2715} (drop / repeated / outage), \u{2715}\u{2715}\u{2934} (recovered), \u{21c4} (new IP), \u{2198} \u{2197} (trend changed); ? replies overdue, not timed out yet; else \u{00b7} steady; \u{25f7} warming up; blinks once when it changes, then lightens \u{2715} \u{2192} \u{00d7} \u{2192} \u{02e3}"),
@@ -882,8 +884,8 @@ fn explain_exit_summary(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
     lines.push(Line::from(
         "          sent 8,040  received 8,031  address changes 2",
     ));
-    lines.push(Line::from("    line 2: the base stats not hidden with x, then the quality word and number columns that are on"));
-    lines.push(Line::from("    quality: judged over the whole run (slow / jittery / spiky / good; never degraded, which needs a recent baseline)"));
+    lines.push(Line::from("    line 2: the base stats not hidden with x, then the quality word (if lately or quality is on) and number columns that are on"));
+    lines.push(Line::from("    quality: judged over the whole run (slow / jittery / spiky / lossy / struggling / good; never degraded, which needs a recent baseline)"));
     lines.push(Line::from(
         "    dup and address changes appear only when non-zero",
     ));

@@ -470,6 +470,7 @@ fn extra_col<'c>(cw: &'c ColWidths, stat: &ExtraStat) -> Option<ExtraCol<'c>> {
         ExtraStat::Jitpct => cw.jitpct.map(ExtraCol::Num),
         ExtraStat::Loss => cw.loss.map(ExtraCol::Num),
         ExtraStat::Status => cw.status.map(ExtraCol::Text),
+        ExtraStat::Lately => cw.lately.map(ExtraCol::Text),
         ExtraStat::Quality => cw.quality.map(ExtraCol::Text),
         ExtraStat::Events => cw.events.map(ExtraCol::Text),
         _ => None,
@@ -494,6 +495,7 @@ fn extra_label(stat: &ExtraStat) -> (&'static str, &'static str, &'static str) {
         ExtraStat::Jitpct => ("J", "\u{0394}", "jit%"), // Δ
         ExtraStat::Loss => ("L", "\u{2113}", "loss%"),  // ℓ
         ExtraStat::Status => ("", "", "status"),
+        ExtraStat::Lately => ("", "", "lately"),
         ExtraStat::Quality => ("", "", "quality"),
         ExtraStat::Events => ("", "", "events"),
         _ => ("", "", ""),
@@ -501,13 +503,21 @@ fn extra_label(stat: &ExtraStat) -> (&'static str, &'static str, &'static str) {
 }
 
 /// A per-target statistic, e.g. `TargetState::win_p95`.
-/// The quality column's word, in its color.
-pub fn quality_span(s: &TargetState, ascii: bool, theme: &Theme) -> Span<'static> {
-    let cell = crate::ui::probe_quality_cell(s);
+/// The `lately` column's word, in its color: grey while a reply is overdue, as
+/// it isn't confirmed right now.
+pub fn lately_span(s: &TargetState, ascii: bool, theme: &Theme) -> Span<'static> {
+    let mut span = quality_span(crate::ui::probe_quality_cell(s), ascii, theme);
+    if s.overdue && crate::ui::probe_quality_cell(s) != QualityCell::NoData {
+        span.style = Style::default().fg(Color::DarkGray);
+    }
+    span
+}
+
+/// A quality verdict's word, in its color.
+pub fn quality_span(cell: QualityCell, ascii: bool, theme: &Theme) -> Span<'static> {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let style = match cell {
         QualityCell::NoData => dim,
-        _ if s.overdue => Style::default().fg(Color::DarkGray), // not confirmed right now
         QualityCell::NoReply | QualityCell::Struggling => Style::default().fg(theme.drop_color),
         QualityCell::Lossy => Style::default().fg(theme.rtt_warn),
         QualityCell::Good => dim.fg(theme.rtt_good),
@@ -824,6 +834,7 @@ impl StatsLine<'_> {
             }
             ExtraStat::Seen | ExtraStat::Lost => self.push_since(stat, spans),
             ExtraStat::Status => self.push_status(spans),
+            ExtraStat::Lately => self.push_lately(spans),
             ExtraStat::Quality => self.push_quality(spans),
             ExtraStat::Jitpct => self.push_jitpct(spans),
             ExtraStat::Loss => self.push_loss_pct(spans),
@@ -892,10 +903,10 @@ impl StatsLine<'_> {
         if self.verbose_labels {
             spans.push(Span::styled("status ", self.dim));
         }
-        // The quality column, when on, already says what the quality word would.
+        // The lately column, when on, already says what the quality word would.
         let summary =
             StatusSummary::from_state(self.s, Instant::now(), self.interval_ms, self.stats_window)
-                .with_quality(self.cw.quality.is_none());
+                .with_quality(self.cw.lately.is_none());
         let parts = probe_status_spans(&summary, self.ascii, self.theme, self.bright);
         let text_w: usize = parts.iter().map(|p| p.content.chars().count()).sum();
         spans.extend(parts);
@@ -906,12 +917,24 @@ impl StatsLine<'_> {
         }
     }
 
+    fn push_lately(&self, spans: &mut Vec<Span<'static>>) {
+        let Some(w) = self.cw.lately else { return };
+        self.push_word(spans, lately_span(self.s, self.ascii, self.theme), w);
+    }
+
     fn push_quality(&self, spans: &mut Vec<Span<'static>>) {
-        let Some(q_w) = self.cw.quality else { return };
+        let Some(w) = self.cw.quality else { return };
+        if self.verbose_labels {
+            spans.push(Span::styled("quality ", self.dim));
+        }
+        let cell = crate::ui::quality_cell(self.s, self.stats_window);
+        self.push_word(spans, quality_span(cell, self.ascii, self.theme), w);
+    }
+
+    fn push_word(&self, spans: &mut Vec<Span<'static>>, word: Span<'static>, w: usize) {
         // Self-explanatory word, so no glyph (like status). Left-aligned free text.
-        let word = quality_span(self.s, self.ascii, self.theme);
         spans.push(Span::styled(
-            format!("{:<w$}", word.content, w = q_w + 1),
+            format!("{:<w$}", word.content, w = w + 1),
             word.style,
         )); // +1: see status
     }
@@ -919,7 +942,7 @@ impl StatsLine<'_> {
     fn push_jitpct(&self, spans: &mut Vec<Span<'static>>) {
         let Some(jp_w) = self.cw.jitpct else { return };
         // Window or lifetime, like the other numeric columns. Coloured like
-        // the quality column's "jittery" when it's past that grade's
+        // the lately column's "jittery" when it's past that grade's
         // thresholds (incl. the ms floor, so a high % on a sub-ms RTT stays
         // plain). Checked against the value shown, not the grade: the
         // grade judges only the last few minutes (with hysteresis), which
@@ -989,14 +1012,14 @@ mod quality_column_tests {
     }
 
     #[test]
-    fn quality_header_lines_up_with_its_value_after_status() {
+    fn lately_header_lines_up_with_its_value_after_status() {
         let mut s = TargetState::new("127.0.0.1".to_string());
         for seq in 0..20usize {
             s.record_sent(seq);
             s.record_result(seq, Ok(if seq % 2 == 0 { 5.0 } else { 25.0 }), 0, false);
         }
         let states = vec![s];
-        let extras = vec![ExtraStat::Status, ExtraStat::Quality];
+        let extras = vec![ExtraStat::Status, ExtraStat::Lately];
         let cw = crate::ui::compute_col_widths(
             &states,
             false,
@@ -1033,7 +1056,7 @@ mod quality_column_tests {
         };
         // Compare offsets from the status column, so a label wider than its value
         // earlier in the line (e.g. "jitter" over a 5-char value) doesn't matter.
-        let h = col(&hdr, "quality")
+        let h = col(&hdr, "lately")
             .zip(col(&hdr, "status"))
             .map(|(q, st)| q - st);
         let r = col(&row, "jittery")
@@ -1043,7 +1066,7 @@ mod quality_column_tests {
             h.is_some() && h == r,
             "header {h:?} vs value {r:?}\n{hdr:?}\n{row:?}"
         );
-        // The quality column is on, so the status text leaves the word to it.
+        // The lately column is on, so the status text leaves the word to it.
         assert_eq!(row.matches("jittery").count(), 1, "{row:?}");
     }
 
