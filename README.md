@@ -1,7 +1,7 @@
 # vlat
 - modern replacement for ping that doesn't infinitely scroll your terminal 
 - beautiful full screen visualizations for monitoring 
-- crazy feature set for latency measuring enthusiasts
+- huge feature set for latency measuring enthusiasts
 
 <br>
 
@@ -13,74 +13,134 @@
 
 ## Features
 
-- Inline compact modes
-  - Keeps your console history visible onscreen.
-  - Good for quick target status check
-- Fullscreen mode
-  - Line graph, bars, ekg modes for overall situational awarness
-  * Scatter plots for at a glance relative comparisons
-  * Worms and bubbles for impressing your friends
+- Inline compact view
+  - Modern ping replacement
+  - Keep your console history visible onscreen
+  - One detailed target, or a list with a line per target
+  - Good for quick status checks
+- Fullscreen views
+  - Graph, ekg and bars for overall situational awareness
+  - Cards and scatter plots for at a glance comparisons
+  - Radar, worms and bubbles for impressing your friends
 - Protocols
   - icmp (traditional ping)
   - udp
   - tcp
-  - tls/quic
-  - http/https - configurable paths and methods
+  - tls/quic handshakes
+  - http/https, with configurable paths
   - dns
   - ntp
   - ssh
-  - smtp/smtpss
-  - exec:  Supply your own script to measure anything
-- Network Features
-  - Configure intervals, timeouts, labels, and probe parameters per target
-  - Full IPv6 and IPv4 support
+  - smtp/smtps
+  - exec: supply your own script to measure anything
+- Targets
+  - Up to 256 at once, mixing protocols freely
+  - Hostnames, IPs, URLs, IP ranges (`192.168.1.1-20`) and CIDR blocks (`192.168.1.0/24`)
+  - Interval, timeout, label and probe settings per target
+  - Read targets and options from a file
+  - Presets to try: public DNS, big web sites, a city on each of six continents, and more
+- Network
+  - IPv4 and IPv6, or both side by side (`--dual-stack`)
+  - Periodic DNS re-resolution, which follows and counts address changes
+  - Use a specific DNS server, over UDP, TCP, TLS, HTTPS or QUIC
+  - Choose the source address
+- Statistics
+  - Loss, jitter, percentiles, standard deviation, smoothed RTT and more, as columns you choose and sort by
+  - Plain-word verdicts: good, slow, degraded, jittery, spiky, lossy, struggling
+  - Outage, recovery and duplicate reply detection
+  - Over a rolling window (1 hour by default) or the whole run
+  - Terminal bell on lost or slow probes
+- Remembers previous runs
+  - Pick one from a menu to restart it, or name a list of targets and restart it by name
+  - Print a past run's summary, as text or JSON
+  - Full stats report: losses and outages, latency and jitter percentiles, RTT distribution, bytes sent and received
 - Data export
-  - Real-time CSV or JSON (NDJSON) logging
-  - Periodic summary logging (JSON)
+  - Real-time CSV or JSON (NDJSON) logging of every probe
+  - JSON run summary: printed at exit for scripts (pipe it to `jq`), or a file kept up to date during the run
   - Debug logging for troubleshooting
-- Multiple color schemes
-- Interactive tui menu system.
-- Remembers previous runs: their stats and command lines 
-- ASCII-only fallback mode for low-capability terminals.
+- Interface
+  - Interactive menus and dialogs for views, columns, sorting, scales and themes, with your choices saved as defaults
+  - 12 color themes that adapt to light and dark terminals, including a color blind safe one
+  - Freeze the display while probes carry on
+  - ASCII-only mode for low-capability terminals
+  - Demo mode with simulated targets (`--demo`)
+- Runs on Linux, macOS, Windows and FreeBSD
 
-## Build
+## Installing
 
-Requires Rust 1.89+ and Cargo.
+### Download
 
-```sh
-cargo build --release
-```
+Get the archive for your system from the
+[releases page](https://github.com/jrivard/vlat/releases), unpack it and put `vlat`
+somewhere on your `PATH`.
 
-The binary will be at `target/release/vlat`.
+| System | Archive |
+|--------|---------|
+| Linux x86-64 | `x86_64-unknown-linux-gnu` |
+| Linux ARM64 | `aarch64-unknown-linux-gnu` |
+| macOS, Apple silicon | `aarch64-apple-darwin` |
+| macOS, Intel | `x86_64-apple-darwin` |
+| Windows x86-64 | `x86_64-pc-windows-msvc` |
+| FreeBSD x86-64 | `x86_64-unknown-freebsd` |
 
-Alternatively, install directly from crates.io:
+On Linux, use the `-musl` archive instead on Alpine, or if the `-gnu` one complains
+about the glibc version.
+
+### With Cargo
+
+Requires Rust 1.89+.
 
 ```sh
 cargo install vlat
 ```
 
-\* On Linux, `cap_net_raw` capability is needed for ICMP. If ICMP is needed but
-unavailable, vlat exits with an error; use `--mode udp` (or a per-target mode such as
-`host:udp` or `host:tcp:443`) to probe without privileges.
+### From source
 
 ```sh
-# Linux: grant capability to the binary (recommended)
-sudo setcap cap_net_raw+ep target/release/vlat
-
-# Or run with sudo
-sudo target/release/vlat example.org
-
-# Or use UDP mode (no privileges needed)
-target/release/vlat example.org --mode udp
+git clone https://github.com/jrivard/vlat.git
+cd vlat
+cargo build --release    # the binary is target/release/vlat
 ```
+
+### ICMP permissions
+
+ICMP, the default probe, usually needs extra privileges. Without them vlat exits with an
+error.
+
+```sh
+# Linux: allow just this binary (recommended; repeat after each update)
+sudo setcap cap_net_raw+ep "$(command -v vlat)"
+
+# Or run it as root (on Windows, as Administrator)
+sudo vlat example.org
+
+# Or use a probe that needs no privileges
+vlat tcp://example.org:443
+vlat example.org --mode udp
+```
+
+### Shell completions
+
+`vlat --completions <shell>` prints a completion script for bash, fish, zsh, elvish or
+PowerShell. For example:
+
+```sh
+vlat --completions bash > ~/.local/share/bash-completion/completions/vlat
+vlat --completions fish > ~/.config/fish/completions/vlat.fish
+```
+
 ## Usage
+
+```
+vlat
+```
+Run vlat with no arguments for a welcome menu with preset targets and to view run history (see [Saved runs](#saved-runs)).
 
 ```
 vlat [OPTIONS] [TARGETS]...
 ```
 
-Omit targets to pick a saved run, or a preset of well-known hosts, from a menu
-instead (see [Saved runs](#saved-runs)).
+Specify one or more targets to probe.  Use hostname/network address or URL style syntax.
 
 ### Basic examples
 
@@ -91,17 +151,24 @@ vlat example.org
 # Ping multiple hosts
 vlat 8.8.8.8 1.1.1.1 9.9.9.9
 
-# TCP connection probe
-vlat example.org --mode tcp --tcp-port 443
-
 # HTTP/HTTPS RTT
-vlat example.org --mode https --http-path /health
+vlat https://example.org/health
+
+# TCP connection
+vlat tcp://example.org:443
 
 # DNS query time
-vlat 8.8.8.8 --mode dns --dns-query google.com
+vlat dns://8.8.8.8 --dns-query google.com
 
 # QUIC handshake
-vlat example.org --mode quic
+vlat quic://example.org
+
+# Several protocols at once
+vlat https://example.org ssh://build.example.org smtp://mail.example.org:587 ntp://time.example.org
+
+# The same kind of target without a URL: host:mode:port, or --mode for all of them
+vlat example.org:tcp:443 example.net:https
+vlat example.org example.net --mode tcp --tcp-port 443
 
 # Custom command (measures execution time)
 vlat localhost --mode exec --exec-cmd "curl -sf https://api.example.org/health"
@@ -114,8 +181,8 @@ You can read targets and options from a file using the `@` prefix. Lines startin
 ```sh
 # targets.txt
 # production hosts
-web.example.org:tcp:443,label=web
-db.internal,interval=500ms,label=db
+https://web.example.org/health,label=web
+tcp://db.internal:5432,interval=500ms,label=db
 10.0.0.1,label=gateway
 
 vlat @targets.txt -w 60s
@@ -123,37 +190,33 @@ vlat @targets.txt -w 60s
 
 ### Per-target overrides
 
-Each target can specify its own mode, port, and settings inline:
+Each target can specify its own mode, port, and settings inline, as a URL or as
+`host:mode:port`. Settings follow after commas:
 
 ```sh
-# Syntax: host[:mode[:port]][,key=val,...]
+# URL form: mode://host[:port][/path][,key=val,...]
+vlat https://example.org:8443/health,timeout=2
+vlat tcp://10.0.0.1:2222,label=bastion ssh://build.example.org,interval=5s
+vlat "https://[::1]:8443/health"                  # IPv6 hosts need brackets
 
-# Different intervals and labels per target
-vlat "8.8.8.8,interval=200ms,label=google" "1.1.1.1,interval=2s,label=cloudflare"
-
-# Full per-target override
-vlat "example.org:tcp:443,interval=500ms,timeout=2s,hpath=/status"
+# Short form: host[:mode[:port]][,key=val,...]
+vlat 8.8.8.8,interval=200ms,label=google 1.1.1.1,interval=2s,label=cloudflare
+vlat example.org:https:8443,hpath=/health,timeout=2
 ```
 
-Supported keys: `interval`, `timeout`, `resolve` (DNS interval), `label`, `hpath` (HTTP path), `exec` (command), `ip` (`4` or `6`, address family).
+Supported keys: `interval`, `timeout` (seconds, no unit), `resolve` (DNS interval; whole seconds, no unit), `label`, `hpath` (HTTP path), `exec` (command), `ip` (`4` or `6`, address family).
 
-Targets also accept a URI form as an alternative to `host:mode:port`:
-
-```sh
-vlat https://example.org                      # mode+port from scheme
-vlat https://example.org:8443/health           # path becomes the hpath override
-vlat tcp://10.0.0.1:2222 ssh://build.example.org
-```
-
-Any mode with a natural URI scheme works (`http`, `https`, `tcp`, `udp`, `dns`, `tls`, `ntp`, `ssh`, `smtp`, `smtps`, `quic`). `icmp` and `exec` have no URI form. IPv6 hosts must be bracketed, e.g. `https://[::1]:8443/health`.
+The URL form works for every mode except `icmp` and `exec`, which need the short form. Only
+`http` and `https` URLs can have a path. Quote targets with characters that are special to
+your shell, such as `?`, `&`, `[` or spaces.
 
 ### IPv4 and IPv6
 
 `-4` / `-6` choose the address family for every target. To choose it per target, add `ip=4` or `ip=6`;
-this works in the URI form too:
+this works in both forms:
 
 ```sh
-vlat "https://www.google.com,ip=4" "https://www.google.com,ip=6"
+vlat https://www.google.com,ip=4 https://www.google.com,ip=6
 ```
 
 `--dual-stack` does the same for every hostname target, giving one IPv4 row and one IPv6 row each
@@ -199,9 +262,9 @@ terminal nothing else is shown, so it can be piped; the run lasts until `--count
 `--duration` or Ctrl-C. Errors go to stderr.
 
 ```sh
-vlat example.net --count 10 --summary-json | jq .totals.probes.loss_pct
-vlat --summary-json=- --count 10 example.net    # the same, said explicitly
-vlat example.net --summary-json status.json     # a file, rewritten during the run
+vlat https://example.net --count 10 --summary-json | jq .totals.probes.loss_pct
+vlat --summary-json=- --count 10 https://example.net    # the same, said explicitly
+vlat https://example.net --summary-json status.json     # a file, rewritten during the run
 ```
 
 Put targets before a bare `--summary-json`: the next word after it is taken as the file.
@@ -254,7 +317,7 @@ menu unless you name it with `--name`. You can also restart by name, or print a 
 [exit summary](#exit-summary) without running anything:
 
 ```sh
-vlat --name home 192.168.1.1 example.net   # run + name the targets
+vlat --name home 192.168.1.1 https://example.net   # run + name the targets
 vlat --restart home                        # restart the latest run
 vlat --restart home --theme nord           # restart, override a setting
 vlat --restart home 10.0.0.1               # its settings, other targets
@@ -307,7 +370,8 @@ While `vlat` is running, you can use the following keys:
 | `0`-`8` | Jump to view directly: 0=list/single 1=graph 2=ekg 3=bars 4=cards 5=scatter 6=radar 7=worm 8=bubble |
 | `c` | Show / hide columns (dialog)                           |
 | `k` | Toggle column key header (all views but single)        |
-| `s` | Cycle multi-target sort: mtr → avg → none → name       |
+| `s` | Sort order and direction (dialog, with several targets) |
+| `a` | Metric or axes to plot (dialog): scatter, worm and radar views |
 | `t` | Change color theme (picker)                            |
 | `i` | Toggle target headers (graph / worm / radar / ekg / bubble / pong views); while hidden, their column keys and in-graph target letters are hidden too |
 | `w` | Stats window (dialog): lifetime, a preset off the dial, or a typed window up to 24h - same as `-w`. Applies on Enter, because a shorter window drops older results for good |
