@@ -217,15 +217,17 @@ fn recent_brightness(age: usize) -> f64 {
         .unwrap_or(RECENT_SETTLED_BRIGHTNESS)
 }
 
-fn render_target_sparkline_with_scale(
+/// The recent column's drawing of `slice` (oldest first), `width` wide.
+pub(crate) fn recent_sparkline_spans(
     slice: &[Sample],
     scale: f64,
     width: usize,
-    args: &Args,
+    ascii: bool,
+    theme: &Theme,
 ) -> Vec<Span<'static>> {
     let pending_style = Style::default();
-    let (gr, gg, gb) = args.theme.grad_low;
-    let (dr, dg, db) = args.theme.drop_color_rgb();
+    let (gr, gg, gb) = theme.grad_low;
+    let (dr, dg, db) = theme.drop_color_rgb();
     let bars_u = [
         "\u{2581}", "\u{2582}", "\u{2583}", "\u{2584}", "\u{2585}", "\u{2586}", "\u{2587}",
         "\u{2588}",
@@ -248,7 +250,7 @@ fn render_target_sparkline_with_scale(
         match sample {
             Sample::Pending => spans.push(Span::styled(" ", pending_style)),
             Sample::Drop => {
-                let drop_ch = if args.ascii { "x" } else { "\u{2717}" };
+                let drop_ch = if ascii { "x" } else { "\u{2717}" };
                 spans.push(Span::styled(
                     drop_ch,
                     Style::default()
@@ -257,7 +259,7 @@ fn render_target_sparkline_with_scale(
                 ));
             }
             Sample::Hit(v) => {
-                let ch = if args.ascii {
+                let ch = if ascii {
                     bars_a[7 - level_for(*v)]
                 } else {
                     bars_u[7 - level_for(*v)]
@@ -320,7 +322,7 @@ pub fn build_target_sparkline_spans(
             .max(1.0)
     };
 
-    render_target_sparkline_with_scale(slice, scale, width, args)
+    recent_sparkline_spans(slice, scale, width, args.ascii, &args.theme)
 }
 
 #[allow(dead_code)]

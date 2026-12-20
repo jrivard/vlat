@@ -39,7 +39,8 @@ pub const FAST_TICK_MS: u64 = 200;
 pub const WARNING_DISMISS_SECS: u64 = 5;
 
 // Sessions
-pub const SESSION_MAX_UNNAMED: usize = 10; // unnamed sessions kept; named are exempt
+pub const SESSION_MAX_TARGET_LISTS: usize = 20; // unnamed target lists with saved runs; named are exempt
+pub const SESSION_MAX_PER_TARGET_LIST: usize = 20; // runs kept of each, named or not
 pub const SESSION_SAVE_SECS: u64 = 60; // periodic session-save interval
 
 // --summary-json: how often the summary snapshot file is rewritten when no

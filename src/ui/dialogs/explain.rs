@@ -871,7 +871,7 @@ fn explain_exit_summary(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
     lines.push(Line::from(""));
     lines.push(Line::from(span("Exit summary:", hdr)));
     lines.push(Line::from(
-        "  (every value covers the whole session, whatever the -w window)",
+        "  (every value covers the whole run, whatever the -w window)",
     ));
     lines.push(Line::from(""));
     lines.push(Line::from(
@@ -925,7 +925,7 @@ fn explain_exit_summary(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
     lines.push(Line::from("  right to left (extras, then dup / changes, received, sent, jitter, range; never avg or loss),"));
     lines.push(Line::from("  then names shorten, then the address goes; a note below the table lists what was left out"));
     lines.push(Line::from(
-        "  and how to see it: vlat --summary prints a saved session's summary with every column.",
+        "  and how to see it: vlat --summary prints a saved run's summary with every column.",
     ));
 }
 

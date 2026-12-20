@@ -453,7 +453,7 @@ fn explain_window(st: ExplainStyle) {
     println!();
     println!("  Not window-based (lifetime totals):");
     for (name, what) in [
-        ("sent / received", "probe counts for the full session"),
+        ("sent / received", "probe counts for the full run"),
         (
             "exit summary   ",
             "everything printed on exit, quality word included",
@@ -525,7 +525,7 @@ fn explain_sorting(st: ExplainStyle) {
 fn explain_exit_summary(st: ExplainStyle) {
     println!();
     println!("{}", st.hdr("Exit summary:"));
-    println!("  (every value covers the whole session, whatever the -w window)");
+    println!("  (every value covers the whole run, whatever the -w window)");
     println!();
     println!("  One target: three lines shaped like the single view, in every view:");
     println!("    vlat: example.org  93.184.216.34  ran 2h 14m 05s");
@@ -562,9 +562,7 @@ fn explain_exit_summary(st: ExplainStyle) {
     );
     println!("  right to left (extras, then dup / changes, received, sent, jitter, range; never avg or loss),");
     println!("  then names shorten, then the address goes; a note below the table lists what was left out");
-    println!(
-        "  and how to see it: vlat --summary prints a saved session's summary with every column."
-    );
+    println!("  and how to see it: vlat --summary prints a saved run's summary with every column.");
 }
 
 /// --explain: Probe modes and ICMP permissions.
@@ -680,7 +678,7 @@ fn input_files(
         Some(p) if session.is_some() => InputFile {
             role: "defaults",
             path: display_path(p),
-            note: Some("skipped: session restored"),
+            note: Some("skipped: run restarted"),
         },
         Some(p) => InputFile {
             role: "defaults",
@@ -710,7 +708,7 @@ fn input_files(
     }
     if let Some(p) = session {
         out.push(InputFile {
-            role: "session",
+            role: "saved run",
             path: display_path(&p.display().to_string()),
             note: None,
         });
@@ -891,23 +889,41 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     check_flag_combinations(&mut args, &matches)?;
     set_background(&args);
     let mut is_preset = false;
-    let (restart_choice, summary_only) = match choose_run(&args, &matches, color)? {
-        ControlFlow::Continue(RunChoice::AsGiven) => (None, false),
-        ControlFlow::Continue(RunChoice::Restart(path, sess)) => (Some((path, sess)), false),
-        ControlFlow::Continue(RunChoice::Summary(path, sess)) => (Some((path, sess)), true),
+    let mut summary_name = None;
+    let mut summary_cmd = None;
+    let mut summary_only = false;
+    let mut restart_choice = None;
+    // Run as if these had been typed, ahead of the user's own arguments.
+    let mut typed: Option<Vec<String>> = None;
+    match choose_run(&args, &matches, color)? {
+        ControlFlow::Continue(RunChoice::AsGiven) => {}
+        ControlFlow::Continue(RunChoice::Restart(path, sess)) => {
+            restart_choice = Some((path, sess));
+        }
+        ControlFlow::Continue(RunChoice::Summary(path, sess, name, cmd)) => {
+            summary_name = name;
+            restart_choice = Some((path, sess));
+            summary_only = true;
+            summary_cmd = cmd;
+        }
+        ControlFlow::Continue(RunChoice::Targets(targets)) => {
+            // Targets on the command line replace these, as for a restart.
+            typed = args.targets.is_empty().then_some(targets);
+        }
         ControlFlow::Continue(RunChoice::Preset(preset)) => {
-            // As if its arguments had been typed, ahead of the user's own.
-            let ControlFlow::Continue((a, m, ..)) = parse_cli_args(&preset.argv())? else {
-                return Ok(ControlFlow::Break(ExitCode::SUCCESS));
-            };
-            args = a;
-            check_flag_combinations(&mut args, &m)?;
-            matches = m;
+            typed = Some(preset.argv());
             is_preset = true;
-            (None, false)
         }
         ControlFlow::Break(code) => return Ok(ControlFlow::Break(code)),
-    };
+    }
+    if let Some(typed) = typed {
+        let ControlFlow::Continue((a, m, ..)) = parse_cli_args(&typed)? else {
+            return Ok(ControlFlow::Break(ExitCode::SUCCESS));
+        };
+        args = a;
+        check_flag_combinations(&mut args, &m)?;
+        matches = m;
+    }
 
     // Restarting: rebuild argv as [saved settings] + [user CLI args] and reparse.
     let mut restart_loaded: Option<(std::path::PathBuf, session::SessionFile)> = None;
@@ -928,9 +944,11 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     finish_args(&mut args, colorless)?;
     // Saved runtime column state ('c' dialog) isn't CLI-expressible - apply it
     // after resolve_columns, unless the user passed --columns explicitly.
-    let is_restart = restart_loaded.is_some();
+    let restarted_from = restart_loaded.as_ref().map(|(path, _)| path.clone());
+    // Restarting by name leaves the name as it is: only --name changes it.
+    let name = args.targets_name.clone();
     let session_ctx = match restart_loaded {
-        Some((path, sess)) => {
+        Some((_, sess)) => {
             session::apply_saved_columns(&mut args, &sess, user_set_columns);
             if summary_only {
                 // Plain text when piped or redirected (or NO_COLOR is set), so
@@ -939,20 +957,18 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
                 if !std::io::stdout().is_terminal() || no_color_env() {
                     args.no_color = true;
                 }
-                app::print_saved_summary(&sess, &args);
+                app::print_saved_summary(
+                    &sess,
+                    summary_name.as_deref(),
+                    summary_cmd.as_deref(),
+                    &args,
+                );
                 return Ok(ControlFlow::Break(ExitCode::SUCCESS));
             }
-            session::SessionCtx::restarted(
-                !args.no_session,
-                args.session_name.clone(),
-                path,
-                sess.name.clone(),
-            )
+            session::SessionCtx::new(!args.no_save, name)
         }
-        None if is_preset => {
-            session::SessionCtx::preset(!args.no_session, args.session_name.clone())
-        }
-        None => session::SessionCtx::new(!args.no_session, args.session_name.clone()),
+        None if is_preset => session::SessionCtx::preset(!args.no_save, name),
+        None => session::SessionCtx::new(!args.no_save, name),
     };
     if let Some(ref path) = args.debug_log {
         logfile::init(path).with_context(|| format!("cannot open log file '{path}'"))?;
@@ -960,24 +976,21 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     for line in args.config_log_lines() {
         logfile::write(&line);
     }
-    if is_restart {
-        logfile::write(&format!(
-            "session: restarting from '{}'",
-            session_ctx.path.display()
-        ));
+    if let Some(path) = restarted_from {
+        logfile::write(&format!("session: restarting from '{}'", path.display()));
     }
     Ok(ControlFlow::Continue((args, session_ctx)))
 }
 
 /// Parses the command line, with the defaults file's arguments and then
-/// `preset`'s ahead of it (so CLI flags win), after handling `--completions`. Returns the arguments,
+/// `typed` ahead of it (so CLI flags win), after handling `--completions`. Returns the arguments,
 /// clap's matches, the defaults file's path and whether stdout takes colour;
 /// or stops once `--completions` has printed its script.
-fn parse_cli_args(preset: &[String]) -> Step<(Args, clap::ArgMatches, Option<String>, bool)> {
+fn parse_cli_args(typed: &[String]) -> Step<(Args, clap::ArgMatches, Option<String>, bool)> {
     // Build effective argv: program name + defaults file args + CLI args.
     // This lets CLI flags override anything in the defaults file.
     let mut raw_args: Vec<String> = std::env::args().collect();
-    raw_args.splice(1..1, preset.iter().cloned());
+    raw_args.splice(1..1, typed.iter().cloned());
     let cfg_path = default_config_path().map(|p| p.display().to_string());
     if let Some(ref cfg) = cfg_path {
         raw_args.insert(1, format!("@{cfg}"));
@@ -1023,7 +1036,7 @@ fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) -> anyho
     // --demo runs synthetic targets instead of real ones (see vlat::demo), so
     // it has no real target list to restart later - keep it out of the welcome
     // dialog / restart machinery entirely rather than saving an unrestartable session.
-    // Exception: if the user explicitly names the session with --session-name,
+    // Exception: if the user explicitly names it with --name,
     // they've asked for it to be kept, so let it save under that name.
     if args.demo {
         if !args.targets.is_empty() {
@@ -1043,8 +1056,8 @@ fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) -> anyho
                 );
             }
         }
-        if args.session_name.is_none() {
-            args.no_session = true;
+        if args.targets_name.is_none() {
+            args.no_save = true;
         }
         // A short stats window so the demo's episodes (trends, ok now, ...)
         // show within minutes - unless the user picked one.
@@ -1065,17 +1078,26 @@ fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) -> anyho
 enum RunChoice {
     /// The arguments as they are.
     AsGiven,
+    /// A saved run.
     Restart(std::path::PathBuf, session::SessionFile),
-    /// Only print the session's summary.
-    Summary(std::path::PathBuf, session::SessionFile),
+    /// Only print the run's summary; with the name of its targets and the
+    /// command that prints it, if any.
+    Summary(
+        std::path::PathBuf,
+        session::SessionFile,
+        Option<String>,
+        Option<String>,
+    ),
+    /// The targets of a name that has no saved run.
+    Targets(Vec<String>),
     Preset(&'static welcome::Preset),
 }
 
 /// What to run, from `--summary`, `--restart` or - with no targets at all -
 /// the welcome dialog.  Stops when there's nothing to run.
 fn choose_run(args: &Args, matches: &clap::ArgMatches, color: bool) -> Step<RunChoice> {
-    // --restart <name> loads a saved session by name.  --summary [name] prints
-    // a saved session's exit summary (the most recent one without a name), the
+    // --restart <name> loads the latest run of those targets.  --summary [name]
+    // prints its exit summary (the latest run's of all without a name), the
     // same as the welcome dialog's "summary".  No targets at all (CLI or
     // defaults file) opens the welcome dialog, or prints the "no targets" help
     // when there's no terminal to show it on.
@@ -1088,26 +1110,36 @@ fn choose_run(args: &Args, matches: &clap::ArgMatches, color: bool) -> Step<RunC
         }
         if !args.targets.is_empty() {
             bail!(
-                "--summary takes a session name, not targets (got: {})",
+                "--summary takes a name, not targets (got: {})",
                 args.targets.join(" ")
             );
         }
-        let found = if name.is_empty() {
-            session::list_sessions().into_iter().next()
+        if name.is_empty() {
+            let Some((path, sess)) = session::list_sessions().into_iter().next() else {
+                bail!("no saved runs yet - they're saved while vlat runs and at exit");
+            };
+            let key = sess.target_key();
+            let lists = session::load_target_lists(&session::sessions_dir()).unwrap_or_default();
+            let named = lists
+                .into_iter()
+                .find(|l| !sess.hidden && l.target_key() == key);
+            let cmd = "vlat --summary".to_string();
+            RunChoice::Summary(path, sess, named.map(|l| l.name), Some(cmd))
         } else {
-            session::find_by_name(name)
-        };
-        match found {
-            Some((path, sess)) => RunChoice::Summary(path, sess),
-            None if name.is_empty() => {
-                bail!("no saved sessions yet - sessions are saved while vlat runs and at exit");
+            match session::find_by_name(name)? {
+                Some((list, Some((path, sess)))) => {
+                    let cmd = format!("vlat --summary {}", session::shell_quote(&list.name));
+                    RunChoice::Summary(path, sess, Some(list.name), Some(cmd))
+                }
+                Some((list, None)) => bail!("no saved runs of '{}'", list.name),
+                None => return Err(unknown_name(name)),
             }
-            None => return Err(no_saved_session(name)),
         }
     } else if let Some(ref name) = args.restart {
-        match session::find_by_name(name) {
-            Some((path, sess)) => RunChoice::Restart(path, sess),
-            None => return Err(no_saved_session(name)),
+        match session::find_by_name(name)? {
+            Some((_, Some((path, sess)))) => RunChoice::Restart(path, sess),
+            Some((list, None)) => RunChoice::Targets(list.targets),
+            None => return Err(unknown_name(name)),
         }
     } else if args.targets.is_empty() {
         use std::io::IsTerminal;
@@ -1131,7 +1163,10 @@ fn choose_run(args: &Args, matches: &clap::ArgMatches, color: bool) -> Step<RunC
         match picked {
             None => return Ok(ControlFlow::Break(ExitCode::SUCCESS)),
             Some(welcome::WelcomeChoice::Restart(path, sess)) => RunChoice::Restart(path, sess),
-            Some(welcome::WelcomeChoice::Summary(path, sess)) => RunChoice::Summary(path, sess),
+            Some(welcome::WelcomeChoice::Summary(path, sess, name, cmd)) => {
+                RunChoice::Summary(path, sess, name, cmd)
+            }
+            Some(welcome::WelcomeChoice::Targets(targets)) => RunChoice::Targets(targets),
             Some(welcome::WelcomeChoice::Preset(preset)) => RunChoice::Preset(preset),
         }
     } else {
@@ -1140,15 +1175,16 @@ fn choose_run(args: &Args, matches: &clap::ArgMatches, color: bool) -> Step<RunC
     Ok(ControlFlow::Continue(choice))
 }
 
-/// There's no saved session called `name`; the error lists the named ones.
-fn no_saved_session(name: &str) -> anyhow::Error {
-    let names = session::named_sessions();
+/// No targets are called `name`; the error lists the names there are.
+fn unknown_name(name: &str) -> anyhow::Error {
+    let lists = session::load_target_lists(&session::sessions_dir()).unwrap_or_default();
+    let names: Vec<String> = lists.into_iter().map(|l| l.name).collect();
     let hint = if names.is_empty() {
-        "(no named sessions exist - name one with --session-name)".to_string()
+        "(there are no names yet - give one with --name)".to_string()
     } else {
-        format!("named sessions: {}", names.join(", "))
+        format!("names: {}", names.join(", "))
     };
-    anyhow::anyhow!("no saved session named '{name}'\n  {hint}")
+    anyhow::anyhow!("no targets named '{name}'\n  {hint}")
 }
 
 /// Reparses the arguments for restarting saved session `sess`: its saved
@@ -1191,7 +1227,7 @@ fn reparse_for_restart(
     let saved = session::restart_argv(&sess, &probe_cmd, &user_set);
     let mut final_origins: Vec<Option<String>> = vec![None];
     final_origins.extend(std::iter::repeat_n(
-        Some(format!("saved session '{}'", path.display())),
+        Some(format!("saved run '{}'", path.display())),
         saved.len(),
     ));
     final_origins.extend(user_origins.into_iter().skip(1));
@@ -1307,7 +1343,7 @@ fn print_no_targets_help(color: bool) {
         "\nIn a terminal, running '{}' with no targets shows a menu of saved",
         cyan("vlat")
     );
-    eprintln!("sessions to restart and well-known hosts to try.");
+    eprintln!("runs to restart and well-known hosts to try.");
     eprintln!(
         "\nRun '{}' for the full target format and options.",
         bold("vlat --help")
@@ -1354,9 +1390,9 @@ mod input_files_tests {
                 (
                     "defaults",
                     "/etc/vlat/defaults",
-                    Some("skipped: session restored")
+                    Some("skipped: run restarted")
                 ),
-                ("session", "/tmp/vlat-sess.json", None),
+                ("saved run", "/tmp/vlat-sess.json", None),
                 ("tls cert", "/etc/ssl/ca.pem", None),
             ]
         );

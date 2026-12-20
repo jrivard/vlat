@@ -16,11 +16,12 @@
 //! Session save / restart.
 //!
 //! Every run periodically snapshots its settings and per-target summary stats
-//! to a JSON file under the XDG state directory.  Unnamed sessions rotate (the
-//! 10 most recent are kept); named sessions persist until deleted.  Saving
-//! also deletes any other unnamed session with an identical configuration, so
-//! re-running the same targets/settings updates one auto-save in place rather
-//! than piling up near-duplicates.
+//! to a JSON file of its own under the XDG state directory.  Names are kept
+//! apart from the runs: one file, `targets.json`, has every named target list,
+//! and a run belongs to the name whose targets are its own.  So naming,
+//! renaming or pointing a name elsewhere never touches a run.  Runs rotate: the
+//! last few of each target list are kept, for every named list and the most
+//! recent unnamed ones.
 //!
 //! Settings are stored as CLI token groups (e.g. `["--interval","1000ms"]`) so
 //! restart can splice them into argv ahead of the user's own arguments and
@@ -34,7 +35,8 @@
 //! same end-of-session summary a quitting run would.
 
 use crate::hist::LogHistogram;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,7 +44,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Args, BaseStat, ColumnVis, ExtraStat, SortMode, TlsVersionArg, ViewMode};
-use crate::constants::SESSION_MAX_UNNAMED;
+use crate::constants::{SESSION_MAX_PER_TARGET_LIST, SESSION_MAX_TARGET_LISTS};
 use crate::output::{epoch_ms_to_iso, iso_timestamp, iso_to_epoch_ms};
 use crate::state::TargetState;
 
@@ -53,7 +55,6 @@ pub const SESSION_VERSION: u32 = 2;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SessionFile {
     pub version: u32,
-    pub name: Option<String>,
     /// Not listed in the welcome dialog: an unnamed run of a preset, which the
     /// dialog offers anyway.  Saved for `vlat --summary`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -86,6 +87,66 @@ impl SessionFile {
         }
     }
 
+    /// Its targets in a fixed order: equal for sessions that watch the same
+    /// things, however they were typed.
+    pub fn target_key(&self) -> Vec<String> {
+        target_key(&self.targets)
+    }
+
+    /// Everything about it that isn't a default, as (name, value): see
+    /// `setting_pairs`, and the columns as "+p95" (shown) or "-avg" (hidden).
+    pub fn settings(&self) -> Vec<(String, String)> {
+        let sign = |on: bool| if on { '+' } else { '-' };
+        let mut settings = setting_pairs(&self.args);
+        let mut columns: Vec<String> = Vec::new();
+        let default = crate::cli::default_extra_stats();
+        let default: Vec<&str> = default.iter().map(|s| s.cli_name()).collect();
+        let shown = |s: &str| self.extra_stats.iter().any(|shown| shown == s);
+        let added = self.extra_stats.iter();
+        let added = added.filter(|s| !default.contains(&s.as_str()));
+        columns.extend(added.map(|s| format!("+{s}")));
+        let removed = default.iter().filter(|s| !shown(s));
+        columns.extend(removed.map(|s| format!("-{s}")));
+        columns.extend(self.hidden_base_stats.iter().map(|s| format!("-{s}")));
+        let vis = &self.column_vis;
+        for (name, on) in [
+            ("mode", vis.mode),
+            ("name", vis.name),
+            ("port", vis.port),
+            ("addr", vis.addr),
+            ("resolve", vis.resolve),
+        ] {
+            columns.extend(on.map(|on| format!("{}{name}", sign(on))));
+        }
+        if !columns.is_empty() {
+            settings.push(("columns".to_string(), columns.join(" ")));
+        }
+        // The single view's own: status when it isn't as in the other views, and
+        // p95, which only the others show by default.
+        let (status, p95) = self.single_switches();
+        let mut own = Vec::new();
+        if status != shown(ExtraStat::Status.cli_name()) {
+            own.push(format!("{}status", sign(status)));
+        }
+        if p95 {
+            own.push("+p95".to_string());
+        }
+        if !own.is_empty() {
+            settings.push(("single view".to_string(), own.join(" ")));
+        }
+        settings
+    }
+
+    /// Whether restarting it is the same as restarting `other`.
+    pub fn starts_like(&self, other: &Self) -> bool {
+        self.targets == other.targets
+            && self.args == other.args
+            && self.extra_stats == other.extra_stats
+            && self.single_switches() == other.single_switches()
+            && self.hidden_base_stats == other.hidden_base_stats
+            && self.column_vis == other.column_vis
+    }
+
     /// Parsed `saved_at`, in unix-epoch ms. Falls back to `epoch_ms()` (now) if unparseable.
     pub fn saved_at_ms(&self) -> u64 {
         iso_to_epoch_ms(&self.saved_at).unwrap_or_else(epoch_ms)
@@ -96,6 +157,62 @@ impl SessionFile {
         iso_to_epoch_ms(&self.started_at).unwrap_or_else(epoch_ms)
     }
 }
+
+/// CLI token groups as (name, value) in plain words: `--tcp-port 80` is
+/// ("tcp port", "80"), and a flag is "on".
+pub fn setting_pairs(args: &[Vec<String>]) -> Vec<(String, String)> {
+    let pair = |group: &Vec<String>| {
+        let flag = group.first()?.as_str();
+        let name = match flag {
+            "-4" => "IPv4 only".to_string(),
+            "-6" => "IPv6 only".to_string(),
+            "--keys" => "column keys".to_string(),
+            _ => flag.trim_start_matches('-').replace('-', " "),
+        };
+        let value = match (flag, group[1..].join(" ")) {
+            (_, v) if v.is_empty() => "on".to_string(),
+            ("--keys", v) => if v == "true" { "on" } else { "off" }.to_string(),
+            ("--window" | "--span", v) => match v.strip_suffix('s').map(str::parse) {
+                Some(Ok(secs)) => crate::cli::format_window_hms(secs),
+                _ => v,
+            },
+            (_, v) => v,
+        };
+        Some((name, value))
+    };
+    args.iter().filter_map(pair).collect()
+}
+
+/// See `SessionFile::target_key`.
+pub fn target_key(targets: &[String]) -> Vec<String> {
+    let mut key = targets.to_vec();
+    key.sort_unstable();
+    key
+}
+
+/// A name for a list of targets, and so for every run of them.  No two lists
+/// have the same name, or the same targets.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TargetList {
+    pub name: String,
+    pub targets: Vec<String>,
+}
+
+impl TargetList {
+    pub fn target_key(&self) -> Vec<String> {
+        target_key(&self.targets)
+    }
+}
+
+/// `targets.json`: every named target list.
+#[derive(Serialize, Deserialize)]
+struct TargetsFile {
+    version: u32,
+    lists: Vec<TargetList>,
+}
+
+const TARGETS_FILE: &str = "targets.json";
+const TARGETS_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
 pub struct SavedColumnVis {
@@ -152,6 +269,8 @@ pub struct SessionCtx {
     pub hidden: bool,
     pub path: PathBuf,
     pub started_at_ms: u64,
+    /// What became of the name, if the user should know: shown at exit.
+    pub notice: RefCell<Option<String>>,
 }
 
 /// Runtime display state that lives outside `Args` in the app loop.
@@ -162,19 +281,17 @@ pub struct RuntimeSettings {
 }
 
 impl SessionCtx {
-    /// Fresh (non-restart) context. `name` comes from --session-name.
+    /// A run of its own, in a new file.  `name` is for its targets, from
+    /// --name.
     pub fn new(enabled: bool, name: Option<String>) -> Self {
         let started_at_ms = epoch_ms();
-        let path = match &name {
-            Some(n) => named_session_path(n),
-            None => sessions_dir().join(format!("auto-{}.json", filename_stamp(started_at_ms))),
-        };
         SessionCtx {
             enabled,
             name,
             hidden: false,
-            path,
+            path: run_path(&sessions_dir(), started_at_ms),
             started_at_ms,
+            notice: RefCell::new(None),
         }
     }
 
@@ -189,33 +306,9 @@ impl SessionCtx {
         ctx
     }
 
-    /// Context re-running a saved session. A restarted session keeps writing to
-    /// its own file (same name, same slot in the rotation) unless the user
-    /// renames it with --session-name.  Probing starts fresh, so `started_at`
-    /// is now, not the saved session's start time.
-    pub fn restarted(
-        enabled: bool,
-        cli_name: Option<String>,
-        path: PathBuf,
-        saved_name: Option<String>,
-    ) -> Self {
-        let name = cli_name.or_else(|| saved_name.clone());
-        let path = match (&name, &saved_name) {
-            (Some(n), saved) if saved.as_ref() != Some(n) => named_session_path(n),
-            _ => path,
-        };
-        SessionCtx {
-            enabled,
-            name,
-            hidden: false,
-            path,
-            started_at_ms: epoch_ms(),
-        }
-    }
-
     /// The command that prints this run's summary from its saved session -
     /// `vlat --summary`, with the name for a named session - or `None` when
-    /// this run isn't being saved (`--no-session`, an unnamed `--demo`).
+    /// this run isn't being saved (`--no-save`, an unnamed `--demo`).
     pub fn summary_command(&self) -> Option<String> {
         if !self.enabled {
             return None;
@@ -241,7 +334,6 @@ impl SessionCtx {
         }
         let file = SessionFile {
             version: SESSION_VERSION,
-            name: self.name.clone(),
             hidden: self.hidden,
             started_at: epoch_ms_to_iso(self.started_at_ms),
             saved_at: iso_timestamp(),
@@ -276,15 +368,31 @@ impl SessionCtx {
                 .map(|(s, m)| target_data_from(s, m))
                 .collect(),
         };
+        let is_new = !self.path.exists();
         if let Err(e) = write_atomic(&self.path, &file) {
             crate::logfile::write(&format!("session: save failed: {}", e));
             return false;
         }
-        if self.name.is_none() && !self.hidden {
-            dedupe_unnamed(&self.path, &file);
+        // Once a run: the name may be changed while it's running, and rotating
+        // reads every session.
+        if is_new {
+            let dir = self.path.parent().unwrap_or(Path::new("."));
+            self.settle_name(dir, &file.targets);
+            rotate(dir);
         }
-        rotate_unnamed();
         true
+    }
+
+    /// Gives the run's targets its name, if it has one.
+    fn settle_name(&self, dir: &Path, targets: &[String]) {
+        let Some(name) = &self.name else { return };
+        let notice = match name_targets(dir, name, targets) {
+            Ok(None) => return,
+            Ok(Some(notice)) => notice,
+            Err(e) => format!("couldn't save the name '{name}': {e}"),
+        };
+        crate::logfile::write(&format!("session: {notice}"));
+        self.notice.replace(Some(notice));
     }
 }
 
@@ -299,31 +407,22 @@ pub fn sessions_dir() -> PathBuf {
     crate::paths::xdg_state_dir().join("vlat").join("sessions")
 }
 
-fn named_session_path(name: &str) -> PathBuf {
-    sessions_dir().join(format!("named-{}.json", slug(name)))
+/// The file for a run started at `ms`.
+fn run_path(dir: &Path, ms: u64) -> PathBuf {
+    dir.join(format!("auto-{}.json", filename_stamp(ms)))
 }
 
-/// Filename-safe form of a session name.
-fn slug(name: &str) -> String {
-    let mut out: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    while out.contains("--") {
-        out = out.replace("--", "-");
-    }
-    let out = out.trim_matches('-').to_string();
-    if out.is_empty() {
-        "unnamed".to_string()
-    } else {
-        out
-    }
+/// Whether two names are the same but for case and punctuation, so that
+/// "My home" can be typed as my-home.
+fn same_name(a: &str, b: &str) -> bool {
+    let words = |s: &str| {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+    };
+    let key = words(a);
+    a == b || (!key.is_empty() && key == words(b))
 }
 
 pub fn epoch_ms() -> u64 {
@@ -333,7 +432,7 @@ pub fn epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Filesystem-safe ISO 8601 basic-format stamp for unnamed session filenames,
+/// Filesystem-safe ISO 8601 basic-format stamp for session filenames,
 /// e.g. "20260703T181254123Z" (still lexicographically sortable).
 fn filename_stamp(ms: u64) -> String {
     epoch_ms_to_iso(ms).replace(['-', ':', '.'], "")
@@ -361,13 +460,13 @@ pub enum SessionError {
         path: PathBuf,
         error: serde_json::Error,
     },
-    #[error("'{}' was saved by a newer vlat (session version {version})", .path.display())]
+    #[error("'{}' was saved by a newer vlat (version {version})", .path.display())]
     TooNew { path: PathBuf, version: u32 },
-    #[error("a session named '{0}' already exists")]
+    #[error("other targets are already named '{0}'")]
     NameTaken(String),
 }
 
-fn write_atomic(path: &Path, file: &SessionFile) -> Result<(), SessionError> {
+fn write_atomic(path: &Path, file: &impl Serialize) -> Result<(), SessionError> {
     let dir = path.parent().ok_or(SessionError::NoParentDir)?;
     std::fs::create_dir_all(dir).map_err(|error| SessionError::CreateDir {
         path: dir.to_path_buf(),
@@ -385,52 +484,12 @@ fn write_atomic(path: &Path, file: &SessionFile) -> Result<(), SessionError> {
     })
 }
 
-/// True if two saved sessions amount to the same run: same targets and same
-/// settings.  Two sessions like this are redundant clutter in the welcome dialog -
-/// keeping both teaches the user nothing a single entry doesn't.
-fn same_config(a: &SessionFile, b: &SessionFile) -> bool {
-    a.targets == b.targets
-        && a.args == b.args
-        && a.extra_stats == b.extra_stats
-        && a.single_switches() == b.single_switches()
-        && a.hidden_base_stats == b.hidden_base_stats
-        && a.column_vis == b.column_vis
-}
-
-/// Delete other auto-saved sessions whose configuration matches `current`, so
-/// each unique config appears at most once among the automatic saves.  Named
-/// sessions are never touched.
-fn dedupe_unnamed(current_path: &Path, current: &SessionFile) {
-    let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
+/// Delete the runs there's no room for.
+fn rotate(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p == current_path {
-            continue;
-        }
-        let is_auto = p
-            .file_name()
-            .and_then(|f| f.to_str())
-            .is_some_and(|f| f.starts_with("auto-") && f.ends_with(".json"));
-        if !is_auto {
-            continue;
-        }
-        let Ok(other) = load_session(&p) else {
-            continue;
-        };
-        if same_config(&other, current) {
-            let _ = std::fs::remove_file(&p);
-        }
-    }
-}
-
-/// Keep the SESSION_MAX_UNNAMED newest auto-saved sessions; named ones are exempt.
-fn rotate_unnamed() {
-    let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
-        return;
-    };
-    let mut unnamed: Vec<(u64, PathBuf)> = entries
+    let runs: Vec<(u64, PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
             let p = e.path();
@@ -449,13 +508,55 @@ fn rotate_unnamed() {
             Some((mtime, p))
         })
         .collect();
-    if unnamed.len() <= SESSION_MAX_UNNAMED {
-        return;
+    if runs.len() <= SESSION_MAX_PER_TARGET_LIST {
+        return; // within both limits, whatever their targets
     }
-    unnamed.sort_by_key(|e| std::cmp::Reverse(e.0)); // newest first
-    for (_, p) in unnamed.drain(SESSION_MAX_UNNAMED..) {
+    let named: HashSet<Vec<String>> = match load_target_lists(dir) {
+        Ok(lists) => lists.iter().map(TargetList::target_key).collect(),
+        Err(e) => {
+            // Better too many than to lose a named list's.
+            crate::logfile::write(&format!("session: not rotating: {e}"));
+            return;
+        }
+    };
+    let runs = runs
+        .into_iter()
+        .map(|(mtime, p)| {
+            // One that can't be read counts as a target list of its own.
+            let key = load_session(&p).map_or_else(
+                |_| vec![p.to_string_lossy().into_owned()],
+                |s| s.target_key(),
+            );
+            (mtime, key, p)
+        })
+        .collect();
+    for p in surplus(runs, &named) {
         let _ = std::fs::remove_file(p);
     }
+}
+
+/// Which of these (mtime, target key, path) sessions to drop: all but the
+/// newest few for each `named` target list and the most recent others.
+fn surplus(
+    mut sessions: Vec<(u64, Vec<String>, PathBuf)>,
+    named: &HashSet<Vec<String>>,
+) -> Vec<PathBuf> {
+    sessions.sort_by_key(|e| std::cmp::Reverse(e.0)); // newest first
+    let mut kept: HashMap<Vec<String>, usize> = HashMap::new();
+    let mut unnamed_lists = 0;
+    let mut drop = Vec::new();
+    for (_, key, path) in sessions {
+        let is_named = named.contains(&key);
+        match kept.get_mut(&key) {
+            Some(n) if *n < SESSION_MAX_PER_TARGET_LIST => *n += 1,
+            None if is_named || unnamed_lists < SESSION_MAX_TARGET_LISTS => {
+                unnamed_lists += usize::from(!is_named);
+                kept.insert(key, 1);
+            }
+            _ => drop.push(path),
+        }
+    }
+    drop
 }
 
 fn target_data_from(s: &TargetState, mode_label: &str) -> TargetData {
@@ -655,7 +756,7 @@ pub fn load_session(path: &Path) -> Result<SessionFile, SessionError> {
     Ok(file)
 }
 
-/// All readable sessions, newest first.  Unparseable files are skipped.
+/// All readable runs, newest first.  Unparseable files are skipped.
 pub fn list_sessions() -> Vec<(PathBuf, SessionFile)> {
     let Ok(entries) = std::fs::read_dir(sessions_dir()) else {
         return Vec::new();
@@ -664,7 +765,7 @@ pub fn list_sessions() -> Vec<(PathBuf, SessionFile)> {
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            if p.extension().and_then(|x| x.to_str()) != Some("json") || p.ends_with(TARGETS_FILE) {
                 return None;
             }
             let s = load_session(&p).ok()?;
@@ -675,26 +776,154 @@ pub fn list_sessions() -> Vec<(PathBuf, SessionFile)> {
     out
 }
 
-/// Find a saved session by its name (exact match, then slug match).
-pub fn find_by_name(name: &str) -> Option<(PathBuf, SessionFile)> {
-    let sessions = list_sessions();
-    sessions
-        .iter()
-        .find(|(_, s)| s.name.as_deref() == Some(name))
-        .or_else(|| {
-            sessions
-                .iter()
-                .find(|(_, s)| s.name.as_deref().map(slug).as_deref() == Some(&slug(name)))
-        })
-        .cloned()
+/// The target list called `name`, and its latest run if any is saved.
+#[allow(clippy::type_complexity)]
+pub fn find_by_name(
+    name: &str,
+) -> Result<Option<(TargetList, Option<(PathBuf, SessionFile)>)>, SessionError> {
+    let runs = list_sessions();
+    let mut lists = load_target_lists(&sessions_dir())?;
+    let Some(i) = find_list(&lists, name) else {
+        return Ok(None);
+    };
+    let list = lists.swap_remove(i);
+    let key = list.target_key();
+    let latest = runs
+        .into_iter()
+        .find(|(_, s)| !s.hidden && s.target_key() == key);
+    Ok(Some((list, latest)))
 }
 
-pub fn named_sessions() -> Vec<String> {
-    list_sessions()
-        .into_iter()
-        .filter_map(|(_, s)| s.name)
-        .collect()
+// ── names ────────────────────────────────────────────────────────────────────
+
+/// The exact name, else one that's the same but for case and punctuation.
+fn find_list(lists: &[TargetList], name: &str) -> Option<usize> {
+    let exact = lists.iter().position(|l| l.name == name);
+    exact.or_else(|| lists.iter().position(|l| same_name(&l.name, name)))
 }
+
+/// Every named target list.
+pub fn load_target_lists(dir: &Path) -> Result<Vec<TargetList>, SessionError> {
+    let path = dir.join(TARGETS_FILE);
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(SessionError::Read { path, error }),
+    };
+    let file: TargetsFile = match serde_json::from_str(&content) {
+        Ok(file) => file,
+        Err(error) => return Err(SessionError::Parse { path, error }),
+    };
+    if file.version > TARGETS_VERSION {
+        let version = file.version;
+        return Err(SessionError::TooNew { path, version });
+    }
+    // Each list has one name, also if the file was edited by hand.
+    let mut lists = file.lists;
+    let mut seen = HashSet::new();
+    lists.retain(|l| seen.insert(l.target_key()));
+    Ok(lists)
+}
+
+/// Changes the named target lists on disk, unless `change` fails or they can't
+/// be read: a damaged file is left for the user to fix, not replaced.  Returns
+/// the lists as they are now, and what `change` did.
+fn update_target_lists<T>(
+    dir: &Path,
+    change: impl FnOnce(&mut Vec<TargetList>) -> Result<T, SessionError>,
+) -> Result<(Vec<TargetList>, T), SessionError> {
+    std::fs::create_dir_all(dir).map_err(|error| SessionError::CreateDir {
+        path: dir.to_path_buf(),
+        error,
+    })?;
+    // Another vlat may be changing them too.  Best effort: not every file
+    // system has locks.  Let go when it's dropped.
+    let lock = std::fs::File::create(dir.join("targets.lock"));
+    let _lock = lock.inspect(|f| drop(f.lock()));
+    let before = load_target_lists(dir)?;
+    let mut lists = before.clone();
+    let done = change(&mut lists)?;
+    if lists != before {
+        let file = TargetsFile {
+            version: TARGETS_VERSION,
+            lists,
+        };
+        write_atomic(&dir.join(TARGETS_FILE), &file)?;
+        lists = file.lists;
+    }
+    Ok((lists, done))
+}
+
+/// Makes `name` stand for `targets`, and not any name they had.  Returns what
+/// to tell the user, if that changed an earlier name.
+fn name_targets(
+    dir: &Path,
+    name: &str,
+    targets: &[String],
+) -> Result<Option<String>, SessionError> {
+    let key = target_key(targets);
+    let (_, notice) = update_target_lists(dir, |lists| {
+        let mut notice = Vec::new();
+        let renamed = |l: &TargetList| l.target_key() == key && !same_name(&l.name, name);
+        if let Some(i) = lists.iter().position(renamed) {
+            let old = lists.remove(i).name;
+            notice.push(format!("These targets were '{old}', and are now '{name}'."));
+        }
+        match find_list(lists, name) {
+            Some(i) if lists[i].target_key() != key => {
+                lists[i].targets = targets.to_vec();
+                notice.push(format!(
+                    "'{name}' now stands for these targets. \
+                     Runs of its old ones are still saved, without the name."
+                ));
+            }
+            Some(_) => {}
+            None => lists.push(TargetList {
+                name: name.to_string(),
+                targets: targets.to_vec(),
+            }),
+        }
+        Ok((!notice.is_empty()).then(|| notice.join(" ")))
+    })?;
+    Ok(notice)
+}
+
+/// Gives `targets` the name `new`, in place of any they had.  Unlike
+/// `name_targets` it doesn't take the name from others.  Returns the lists as
+/// they are now.
+pub fn rename_list(
+    dir: &Path,
+    new: &str,
+    targets: &[String],
+) -> Result<Vec<TargetList>, SessionError> {
+    let key = target_key(targets);
+    let (lists, ()) = update_target_lists(dir, |lists| {
+        let taken = |l: &TargetList| same_name(&l.name, new) && l.target_key() != key;
+        if lists.iter().any(taken) {
+            return Err(SessionError::NameTaken(new.to_string()));
+        }
+        match lists.iter_mut().find(|l| l.target_key() == key) {
+            Some(list) => list.name = new.to_string(),
+            None => lists.push(TargetList {
+                name: new.to_string(),
+                targets: targets.to_vec(),
+            }),
+        }
+        Ok(())
+    })?;
+    Ok(lists)
+}
+
+/// Forgets a name; runs of its targets stay.  Returns the lists left.
+pub fn remove_list(dir: &Path, name: &str) -> Result<Vec<TargetList>, SessionError> {
+    let (lists, ()) = update_target_lists(dir, |lists| {
+        lists.retain(|l| l.name != name);
+        Ok(())
+    })?;
+    Ok(lists)
+}
+
+// ── restarting ───────────────────────────────────────────────────────────────
 
 /// Build the argv tokens to splice in ahead of the user's own arguments:
 /// saved settings (minus any group whose flag the user passed explicitly)
@@ -814,26 +1043,6 @@ pub fn shell_quote(t: &str) -> String {
     }
 }
 
-/// Rename a saved session in place: rewrite it under the new name and remove
-/// the old file if the filename changed.  Updates `entry` on success.
-pub fn rename_session(
-    entry: &mut (PathBuf, SessionFile),
-    new_name: &str,
-) -> Result<(), SessionError> {
-    let (path, sess) = entry;
-    let new_path = named_session_path(new_name);
-    if new_path != *path && new_path.exists() {
-        return Err(SessionError::NameTaken(new_name.to_string()));
-    }
-    sess.name = Some(new_name.to_string());
-    write_atomic(&new_path, sess)?;
-    if new_path != *path {
-        let _ = std::fs::remove_file(&path);
-        *path = new_path;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -906,74 +1115,167 @@ mod tests {
         assert!(!tokens.iter().any(|g| g[0] == "--keys"));
     }
 
-    /// Re-running the same targets/settings must collapse to a single
-    /// auto-save instead of piling up one file per run.
-    #[test]
-    fn save_dedupes_matching_unnamed_config() {
-        use clap::Parser;
-        use std::sync::Mutex;
-        // VLAT_SESSION_DIR is process-global; keep this test's mutation of it
-        // from racing other tests that might read it.
-        static LOCK: Mutex<()> = Mutex::new(());
-        let _guard = LOCK.lock().unwrap();
-
-        let dir = std::env::temp_dir().join(format!("vlat-test-dedupe-{}", epoch_ms()));
+    fn temp_dir(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vlat-test-{what}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
-        unsafe {
-            std::env::set_var("VLAT_SESSION_DIR", &dir);
-        }
+        dir
+    }
 
-        let args = Args::parse_from(["vlat", "example.net"]);
+    /// A run in `dir`, as `SessionCtx::new` has it.
+    fn ctx(dir: &Path, at: u64, name: Option<&str>) -> SessionCtx {
+        SessionCtx {
+            enabled: true,
+            name: name.map(String::from),
+            hidden: false,
+            path: run_path(dir, at),
+            started_at_ms: at,
+            notice: RefCell::new(None),
+        }
+    }
+
+    fn save(ctx: &SessionCtx, targets: &[&str]) {
+        let argv = std::iter::once("vlat").chain(targets.iter().copied());
+        let args = <Args as clap::Parser>::parse_from(argv);
         let rt = RuntimeSettings {
             view: ViewMode::List,
             sort: SortMode::None,
             keys: false,
         };
+        assert!(ctx.save(&args, &rt, &[], &[]));
+    }
 
-        let ctx1 = SessionCtx::new(true, None);
-        ctx1.save(&args, &rt, &[], &[]);
+    fn files(dir: &Path, prefix: &str) -> usize {
+        let names = std::fs::read_dir(dir).unwrap().flatten();
+        names
+            .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
+            .count()
+    }
 
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let ctx2 = SessionCtx::new(true, None);
-        assert_ne!(
-            ctx1.path, ctx2.path,
-            "test setup must produce two distinct auto-save paths"
+    fn list(name: &str, targets: &[&str]) -> TargetList {
+        TargetList {
+            name: name.to_string(),
+            targets: targets.iter().map(|t| t.to_string()).collect(),
+        }
+    }
+
+    /// Every run has a file, also one just like another; names are elsewhere.
+    #[test]
+    fn every_run_is_kept_and_names_are_kept_apart() {
+        let dir = temp_dir("runs-kept");
+        save(&ctx(&dir, 1, None), &["a", "b"]);
+        save(&ctx(&dir, 2, None), &["a", "b"]);
+        assert!(load_target_lists(&dir).unwrap().is_empty());
+        for at in [3, 4] {
+            let c = ctx(&dir, at, Some("home"));
+            save(&c, &["b", "a"]);
+            assert!(c.notice.borrow().is_none());
+        }
+        assert_eq!(files(&dir, "auto-"), 4);
+        assert_eq!(files(&dir, "named-"), 0);
+        assert_eq!(
+            load_target_lists(&dir).unwrap(),
+            [list("home", &["b", "a"])]
         );
-        ctx2.save(&args, &rt, &[], &[]);
+        let run = std::fs::read_to_string(run_path(&dir, 3)).unwrap();
+        assert!(!run.contains("home"), "{run}");
 
-        let autos: Vec<_> = std::fs::read_dir(&dir)
+        // With other targets the name moves to them, and says so; its old runs
+        // stay.
+        let c = ctx(&dir, 5, Some("Home"));
+        save(&c, &["c"]);
+        assert!(c
+            .notice
+            .borrow()
+            .as_ref()
             .unwrap()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .is_some_and(|f| f.starts_with("auto-"))
-            })
-            .collect();
-        assert_eq!(
-            autos.len(),
-            1,
-            "identical config should collapse to a single auto-save"
-        );
-        assert_eq!(
-            autos[0].path(),
-            ctx2.path,
-            "the surviving file should be the most recent save"
-        );
+            .contains("now stands for"));
+        assert_eq!(load_target_lists(&dir).unwrap(), [list("home", &["c"])]);
+        assert_eq!(files(&dir, "auto-"), 5);
 
-        // A preset run with the same config leaves it alone, and is hidden
-        // unless it was given a name.
-        SessionCtx::preset(true, None).save(&args, &rt, &[], &[]);
-        SessionCtx::preset(true, None).save(&args, &rt, &[], &[]);
-        SessionCtx::preset(true, Some("mine".into())).save(&args, &rt, &[], &[]);
-        let hidden = |h: bool| list_sessions().iter().filter(|e| e.1.hidden == h).count();
-        assert_eq!((hidden(true), hidden(false)), (1, 2));
-        assert!(ctx2.path.exists());
+        // Another name for the same targets replaces it, and says so too.
+        let c = ctx(&dir, 6, Some("work"));
+        save(&c, &["c"]);
+        let notice = c.notice.take().unwrap();
+        assert_eq!(notice, "These targets were 'home', and are now 'work'.");
+        assert_eq!(load_target_lists(&dir).unwrap(), [list("work", &["c"])]);
 
-        unsafe {
-            std::env::remove_var("VLAT_SESSION_DIR");
+        // Saving again doesn't bring back a name removed meanwhile.
+        remove_list(&dir, "work").unwrap();
+        save(&c, &["c"]);
+        assert!(load_target_lists(&dir).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn each_list_has_one_name_and_each_name_one_list() {
+        let dir = temp_dir("names");
+        let t = |t: &str| [t.to_string()];
+        rename_list(&dir, "home", &t("a")).unwrap();
+        rename_list(&dir, "work", &t("b")).unwrap();
+        // A name that others have is refused, in any spelling.
+        for targets in [t("b"), t("c")] {
+            let e = rename_list(&dir, "HOME", &targets);
+            assert!(matches!(e, Err(SessionError::NameTaken(_))));
+        }
+        let lists = rename_list(&dir, "Home", &t("a")).unwrap();
+        assert_eq!(lists, [list("Home", &["a"]), list("work", &["b"])]);
+        // --name takes it anyway, and the name the targets had goes.
+        let notice = name_targets(&dir, "home", &t("b")).unwrap().unwrap();
+        assert!(notice.contains("were 'work'") && notice.contains("now stands for"));
+        assert_eq!(load_target_lists(&dir).unwrap(), [list("Home", &["b"])]);
+        assert!(remove_list(&dir, "Home").unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_damaged_targets_file_is_left_alone() {
+        let dir = temp_dir("damaged");
+        let path = dir.join(TARGETS_FILE);
+        for bad in ["{oops", r#"{"version":99,"lists":[]}"#] {
+            std::fs::write(&path, bad).unwrap();
+            let c = ctx(&dir, 1, Some("home"));
+            std::fs::remove_file(&c.path).ok();
+            save(&c, &["a"]);
+            assert!(c
+                .notice
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .contains("couldn't save"));
+            assert!(rename_list(&dir, "x", &[]).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rotation_limits_target_lists_and_sessions_for_each() {
+        let entry = |at: u64, key: &str| {
+            let path = PathBuf::from(format!("{key}-{at}"));
+            (at, vec![key.to_string()], path)
+        };
+        let none = HashSet::new();
+        let (lists, each) = (
+            SESSION_MAX_TARGET_LISTS as u64,
+            SESSION_MAX_PER_TARGET_LIST as u64,
+        );
+        // One list run many times doesn't push the others out.
+        let busy = 1000..1000 + each + 5;
+        let mut sessions: Vec<_> = busy.map(|at| entry(at, "busy")).collect();
+        sessions.extend((1..lists).map(|at| entry(at, &format!("list{at}"))));
+        let mut dropped = surplus(sessions.clone(), &none);
+        dropped.sort();
+        let oldest: Vec<_> = (1000..1005).map(|at| entry(at, "busy").2).collect();
+        assert_eq!(dropped, oldest);
+        // One list too many does push the oldest one out, unless it's named.
+        sessions.push(entry(2000, "new"));
+        let first = entry(1, "list1");
+        assert!(surplus(sessions.clone(), &none).contains(&first.2));
+        let named = HashSet::from([first.1]);
+        let mut dropped = surplus(sessions, &named);
+        dropped.sort();
+        assert_eq!(dropped, oldest);
     }
 
     /// Restarting with targets typed on the CLI must use only those targets -
@@ -984,7 +1286,6 @@ mod tests {
         use clap::CommandFactory;
         let sess = SessionFile {
             version: SESSION_VERSION,
-            name: None,
             hidden: false,
             started_at: epoch_ms_to_iso(1_000),
             saved_at: epoch_ms_to_iso(2_000),
@@ -1032,10 +1333,10 @@ mod tests {
     }
 
     #[test]
-    fn slug_basic() {
-        assert_eq!(slug("Home Lab"), "home-lab");
-        assert_eq!(slug("a//b??c"), "a-b-c");
-        assert_eq!(slug("---"), "unnamed");
+    fn names_match_but_for_case_and_punctuation() {
+        assert!(same_name("My  Home!", "my-home"));
+        assert!(same_name("!!", "!!") && !same_name("!!", "??"));
+        assert!(!same_name("home", "homes") && !same_name("日本", "東京"));
     }
 
     fn make_state_with_data() -> TargetState {
@@ -1055,7 +1356,6 @@ mod tests {
         let src = make_state_with_data();
         let file = SessionFile {
             version: SESSION_VERSION,
-            name: Some("test".to_string()),
             hidden: false,
             started_at: epoch_ms_to_iso(1_000),
             saved_at: epoch_ms_to_iso(2_000),
@@ -1108,7 +1408,6 @@ mod tests {
     fn restart_command_quotes_and_joins() {
         let file = SessionFile {
             version: SESSION_VERSION,
-            name: None,
             hidden: false,
             started_at: epoch_ms_to_iso(0),
             saved_at: epoch_ms_to_iso(0),
@@ -1141,6 +1440,7 @@ mod tests {
             hidden: false,
             path: path(),
             started_at_ms: 0,
+            notice: RefCell::new(None),
         };
         assert_eq!(
             ctx(true, None).summary_command().as_deref(),

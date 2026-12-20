@@ -49,7 +49,7 @@ mod views;
 
 pub use error::RunError;
 
-pub use summary::print_saved_summary;
+pub use summary::{fmt_thousands, print_saved_summary, saved_target_state};
 
 use events::{EventSources, Flow, Timers};
 use probes::{DnsRefresher, ProbeManager};

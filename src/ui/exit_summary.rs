@@ -43,8 +43,8 @@ use ratatui::text::{Line, Span};
 use crate::cli::{Args, BaseStat, ExtraStat};
 use crate::state::TargetState;
 
-use super::status_text::{run_quality_cell, Quality, QualityCell};
-use super::widgets::build_header_line;
+use super::status_text::run_quality_cell;
+use super::widgets::{build_header_line, run_quality_span};
 use super::{fmt_cv, fmt_jitpct, fmt_rtt, fmt_rtt_nodec};
 
 /// Columns of the `vlat: ` wordmark; lines 2-3 are indented to match.
@@ -272,30 +272,12 @@ fn exit_head_line(
 /// live status text and ages, which have nothing to say after the run.
 fn exit_extra_item(stat: &ExtraStat, state: &TargetState, args: &Args) -> Option<Item> {
     let theme = &args.theme;
-    let dim = Style::default().add_modifier(Modifier::DIM);
     // One word for both columns: after the run there's no `lately`.
     let both = args.extra_stats.contains(&ExtraStat::Lately);
     if *stat == ExtraStat::Lately || (*stat == ExtraStat::Quality && !both) {
-        // Styled like the single view's quality cell.
         let cell = run_quality_cell(state, args.warn_rtt);
-        let style = match cell {
-            QualityCell::NoData => dim,
-            QualityCell::NoReply | QualityCell::Struggling => Style::default().fg(theme.drop_color),
-            QualityCell::Lossy => Style::default().fg(theme.rtt_warn),
-            QualityCell::Good => Style::default()
-                .fg(theme.rtt_good)
-                .add_modifier(Modifier::DIM),
-            QualityCell::Word(Quality::Slow | Quality::Degraded, _) => {
-                Style::default().fg(theme.rtt_warn)
-            }
-            QualityCell::Word(_, _) => Style::default().fg(theme.ip_change),
-        };
-        // A finished run isn't warming up: it was just too short.
-        let text = match cell {
-            QualityCell::NoData => "~".to_string(),
-            _ => cell.text(args.ascii),
-        };
-        return Some(item("quality", vec![Span::styled(text, style)]));
+        let span = run_quality_span(cell, args.ascii, theme);
+        return Some(item("quality", vec![span]));
     }
     let it = match stat {
         ExtraStat::Mtr => Some((

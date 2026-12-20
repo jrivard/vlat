@@ -40,7 +40,7 @@
   - Debug logging for troubleshooting
 - Multiple color schemes
 - Interactive tui menu system.
-- Remembers previous session stats and command lines 
+- Remembers previous runs: their stats and command lines 
 - ASCII-only fallback mode for low-capability terminals.
 
 ## Build
@@ -79,8 +79,8 @@ target/release/vlat example.org --mode udp
 vlat [OPTIONS] [TARGETS]...
 ```
 
-Omit targets to pick a saved session, or a preset of well-known hosts, from a menu
-instead (see [Sessions](#sessions)).
+Omit targets to pick a saved run, or a preset of well-known hosts, from a menu
+instead (see [Saved runs](#saved-runs)).
 
 ### Basic examples
 
@@ -191,31 +191,45 @@ is wider than the terminal, columns are left out rather than wrapped: extras fir
 (right to left), then `dup`/`changes`, `received`, `sent`, `jitter` and `range`;
 `avg` and `loss` always stay. After that, names are shortened and the address is
 dropped. A note below the table lists anything left out, along with the command that
-shows everything (`vlat --summary`, or `vlat --summary NAME` for a named session;
-runs that weren't saved, like `--no-session`, suggest widening the terminal instead).
+shows everything (`vlat --summary`, or `vlat --summary NAME` for named targets;
+runs that weren't saved, like `--no-save`, suggest widening the terminal instead).
 
-## Sessions
+## Saved runs
 
-vlat saves its session (settings + summary stats) to `$XDG_STATE_HOME/vlat/sessions`
-(usually `~/.local/state/vlat/sessions`) every 60 seconds and at exit. The 10 most
-recent unnamed sessions are kept; named sessions are kept until deleted.
+vlat saves each run (settings + summary stats) to a file of its own in
+`$XDG_STATE_HOME/vlat/sessions` (usually `~/.local/state/vlat/sessions`), every 60 seconds
+and at exit. The last 20 runs of the same targets are kept, for the 20 most recent lists of
+targets and all that have a name.
 
-Run `vlat` with no targets for a menu of saved sessions: Enter restarts one, and `?`
-lists the other keys. **Clear history** (`x`) deletes all the unnamed ones, after
-asking. It also has presets to try, which start in the ekg view: public DNS (IPv4, IPv6
+A name is for a list of targets, in any order, and so for every run of them. Give it with
+`--name` or in the menu; later runs of the same targets belong to it without typing it. A
+list has one name: giving it another renames it. Using a name for other targets moves it to
+those. Names are kept in `targets.json`, next to the runs.
+
+Run `vlat` with no targets for a menu of your targets. Enter opens one: press it again to
+start a new run with the latest settings, or pick an earlier run to see how it went, start
+one with its settings, print its summary, copy its command or delete it. **Name targets**
+(or **Rename targets**) and **Delete targets** are for the targets and all their runs. The
+dot beside a run is for its worst target: green for good, yellow for trouble, red for heavy
+loss or no replies, gray for too little data. Esc goes back. Other keys are shown beside the
+rows that have one: **Clear history** (`x`), for example, deletes the runs of all unnamed
+targets, after asking.
+
+It also has presets to try, which start in the ekg view: public DNS (IPv4, IPv6
 and DNS over TLS), web sites, a city on each of six continents, the same sites over IPv4
 and IPv6, and a mix of DNS, web, mail and time servers. The continents and IPv4/IPv6
 ones use ICMP, which needs root or `cap_net_raw`. A preset you run isn't added to the
-saved sessions unless you name it with `--session-name`. You can also restart a session
-by name, or print one's [exit summary](#exit-summary) without running anything:
+menu unless you name it with `--name`. You can also restart by name, or print a run's
+[exit summary](#exit-summary) without running anything:
 
 ```sh
-vlat --session-name home 192.168.1.1 example.net   # run + name the session
-vlat --restart home                                # restart it later
-vlat --restart home --theme nord                   # restart, override a setting
-vlat --no-session example.net                      # don't save this run
-vlat --summary                                     # print the last session's summary
-vlat --summary home                                # print a named session's summary
+vlat --name home 192.168.1.1 example.net   # run + name the targets
+vlat --restart home                        # restart the latest run
+vlat --restart home --theme nord           # restart, override a setting
+vlat --restart home 10.0.0.1               # its settings, other targets
+vlat --no-save example.net                 # don't save this run
+vlat --summary                             # print the last run's summary
+vlat --summary home                        # print the summary of its latest run
 ```
 
 `--summary` prints the summary the run printed when it quit, then exits. It never
@@ -285,7 +299,7 @@ While `vlat` is running, you can use the following keys:
 
 ## Display Options
 
-- `--theme <name>`: Start with a specific theme (`default`, `nord`, `gruvbox`, `dracula`, `solarized`, `okabe`, `highcontrast`, `light`, `phosphor`, `retro`, `greyscale`, `nocolor`). `nocolor` uses the terminal's own colors, with highlights in reverse video. Every theme adapts to the terminal's background (see `--background`); `light` gives a light look even on a dark terminal, and `okabe` is safe for red/green color blindness. With the `NO_COLOR` environment variable set, vlat starts in `nocolor` unless a theme is given here, in the defaults file or by a restarted session. Terminals that don't show signs of 24-bit color get the nearest 256-color palette colors; if yours does have it (e.g. over ssh), set `COLORTERM=truecolor`.
+- `--theme <name>`: Start with a specific theme (`default`, `nord`, `gruvbox`, `dracula`, `solarized`, `okabe`, `highcontrast`, `light`, `phosphor`, `retro`, `greyscale`, `nocolor`). `nocolor` uses the terminal's own colors, with highlights in reverse video. Every theme adapts to the terminal's background (see `--background`); `light` gives a light look even on a dark terminal, and `okabe` is safe for red/green color blindness. With the `NO_COLOR` environment variable set, vlat starts in `nocolor` unless a theme is given here, in the defaults file or by a restarted run. Terminals that don't show signs of 24-bit color get the nearest 256-color palette colors; if yours does have it (e.g. over ssh), set `COLORTERM=truecolor`.
 - `--background <auto|light|dark>`: The terminal background that colors are fitted to. Default: `auto`, which asks the terminal for its background color at startup and fits every theme to it, whatever the color. If the terminal doesn't say, vlat goes by `COLORFGBG`, then assumes dark. On Windows only `COLORFGBG` is checked, so set this by hand on a light terminal (or put it in the defaults file).
 - `--ascii`: Use ASCII-only characters (no braille/Unicode).
 - `--view <mode>`: Start in a specific view (`list`, `single`, `graph`, `worm`, `radar`, `ekg`, `bars`, `cards`, `bubble`, `scatter`, `pong`). Default: `single` (falls back to `list` with more than one target).

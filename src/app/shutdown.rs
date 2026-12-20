@@ -195,6 +195,9 @@ impl App {
                 more_cmd: more_cmd.as_deref(),
             },
         );
+        if let Some(notice) = &*self.session_ctx.notice.borrow() {
+            let _ = writeln!(io::stderr(), "vlat: {notice}");
+        }
     }
 }
 

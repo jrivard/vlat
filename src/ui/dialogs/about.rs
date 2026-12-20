@@ -267,7 +267,7 @@ mod about_tests {
             InputFile {
                 role: "defaults",
                 path: "~/.config/vlat/defaults".into(),
-                note: Some("skipped: session restored"),
+                note: Some("skipped: run restarted"),
             },
             InputFile {
                 role: "args file",
@@ -275,7 +275,7 @@ mod about_tests {
                 note: None,
             },
             InputFile {
-                role: "session",
+                role: "saved run",
                 path: "~/.local/state/vlat/sessions/home.json".into(),
                 note: None,
             },

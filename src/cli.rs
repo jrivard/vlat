@@ -98,33 +98,39 @@ TARGET SPEC FORMAT:
 
   Global flags are the default for any target that does not specify inline.
 
-SESSIONS:
-  vlat saves its session (settings + summary stats) to
-  $XDG_STATE_HOME/vlat/sessions (usually ~/.local/state/vlat/sessions)
-  every 60 seconds and at exit. The 10 most recent unnamed sessions are
-  kept; named sessions are kept until deleted.
+SAVED RUNS:
+  vlat saves each run (settings + summary stats) to a file of its own in
+  $XDG_STATE_HOME/vlat/sessions (usually ~/.local/state/vlat/sessions),
+  every 60 seconds and at exit. The last 20 runs of the same targets are
+  kept, for the 20 most recent lists of targets and all that have a name.
 
-  Run vlat with no targets to pick a saved session from a menu
-  (Enter restart, Right details, s summary & exit, r rename, c copy
-  command, d delete, x clear all unnamed ones, q quit). It also has
-  presets of well-known hosts to try: public DNS, web sites, a city on
-  each of six continents (ICMP), the same sites over IPv4 and IPv6
-  (ICMP), and a mix of DNS, web, mail and time servers. They start in
-  the ekg view, and aren't added to the saved sessions unless named with
-  --session-name. Or restart by name:
+  A name is for a list of targets, in any order, and so for every run of
+  them. Give it with --name or in the menu; later runs of the same targets
+  belong to it without typing it. A list has one name: giving it another
+  renames it. Using a name for other targets moves it to those. Names are
+  kept in targets.json, next to the runs.
 
-    vlat --session-name home 192.168.1.1 example.net   # run + name the session
-    vlat --restart home                                # restart it later
-    vlat --restart home --theme nord                   # restart, override a setting
-    vlat --restart home 10.0.0.1                       # restart with other targets
-    vlat --no-session example.net                      # don't save this run
-    vlat --summary                                     # last session's summary
-    vlat --summary home                                # a named session's summary
+  Run vlat with no targets for a menu of your targets. Enter opens one: there,
+  start a new run with the latest settings (Enter again), name or delete the
+  targets, or pick an earlier run to see how it went, start one with its
+  settings, print its summary, copy its command or delete it. It also has
+  presets of well-known hosts to try: public DNS, web sites, a city on each
+  of six continents (ICMP), the same sites over IPv4 and IPv6 (ICMP), and a
+  mix of DNS, web, mail and time servers. They start in the ekg view, and
+  aren't added to the menu unless named with --name. Or restart by name:
 
-  Restarting re-runs the session's saved settings and targets; probe
-  stats start fresh (history is not carried over). CLI flags override
-  the session's saved settings; the defaults file is skipped when
-  restarting.
+    vlat --name home 192.168.1.1 example.net   # run + name the targets
+    vlat --restart home                        # restart the latest run
+    vlat --restart home --theme nord           # restart, override a setting
+    vlat --restart home 10.0.0.1               # its settings, other targets
+    vlat --no-save example.net                 # don't save this run
+    vlat --summary                             # the last run's summary
+    vlat --summary home                        # summary of its latest run
+
+  Restarting uses the run's saved settings and targets; probe stats start
+  fresh (history is not carried over). CLI flags override the saved
+  settings; the defaults file is skipped when restarting. Only --name
+  changes what a name stands for.
 
 DEFAULTS FILE:
   vlat automatically loads default flags from a config file at startup.
@@ -759,7 +765,7 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GIT_DES
 )]
 pub struct Args {
     // ── Positional ────────────────────────────────────────────────────────────
-    /// One or more hostnames or IPs to monitor (omit to pick a saved session or a preset)
+    /// One or more hostnames or IPs to monitor (omit to pick a saved run or a preset)
     pub targets: Vec<String>,
 
     // ── Core behavior ─────────────────────────────────────────────────────────
@@ -1088,20 +1094,20 @@ pub struct Args {
     #[arg(skip)]
     pub scatter: bool,
 
-    // ── Sessions ──────────────────────────────────────────────────────────────
-    /// Do not save session state for this run
-    #[arg(long = "no-session")]
-    pub no_session: bool,
+    // ── Saved runs ──────────────────────────────────────────────────────────────
+    /// Do not save this run
+    #[arg(long = "no-save")]
+    pub no_save: bool,
 
-    /// Name this session - named sessions are kept until deleted and restartable by name
-    #[arg(long = "session-name", value_name = "NAME")]
-    pub session_name: Option<String>,
+    /// Name these targets - runs of named targets are kept, and restartable by name
+    #[arg(long = "name", value_name = "NAME")]
+    pub targets_name: Option<String>,
 
-    /// Restart a saved session by name (see SESSIONS; run vlat with no targets for a menu)
+    /// Restart the latest run of the targets called NAME (see SAVED RUNS; run vlat with no targets for a menu)
     #[arg(long = "restart", value_name = "NAME")]
     pub restart: Option<String>,
 
-    /// Print a saved session's exit summary and exit: the session named NAME, or the most recent one when NAME is omitted
+    /// Print a saved run's exit summary and exit: the latest run of the targets called NAME, or of any when NAME is omitted
     #[arg(long = "summary", value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
     pub summary: Option<String>,
 
@@ -1595,9 +1601,9 @@ pub fn resolve_columns(
 /// One file vlat read (or looked for) at startup, for the about dialog.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct InputFile {
-    pub role: &'static str, // e.g. "defaults", "args file", "session", "tls cert"
+    pub role: &'static str, // e.g. "defaults", "args file", "saved run", "tls cert"
     pub path: String,       // display path (home shown as ~)
-    pub note: Option<&'static str>, // e.g. "not found", "skipped: session restored"
+    pub note: Option<&'static str>, // e.g. "not found", "skipped: run restarted"
 }
 
 #[derive(Clone, Debug, PartialEq)]

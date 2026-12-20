@@ -89,13 +89,26 @@ pub fn columns_hidden_by_headers(view: ViewMode, show_headers: bool) -> bool {
 /// itself stays plain DIM rather than picking up that color, so it reads as text
 /// sitting on the rule instead of part of it.
 pub(super) fn dialog_section_sep(label: &str, ascii: bool, theme: &Theme) -> Line<'static> {
+    let mut line = dialog_section_rule(label, 57, ascii, theme);
+    line.spans.insert(0, Span::raw(" "));
+    line
+}
+
+/// `dialog_section_sep` for rows that start in the second column, with a margin
+/// on both sides: `w` columns wide in all.
+pub(crate) fn dialog_section_rule(
+    label: &str,
+    w: usize,
+    ascii: bool,
+    theme: &Theme,
+) -> Line<'static> {
     let rule_sty = Style::default().fg(theme.c(theme.col_key_rule));
     let label_sty = Style::default().add_modifier(Modifier::DIM);
-    let n = 52usize.saturating_sub(label.chars().count());
+    let n = w.saturating_sub(5 + label.chars().count());
     let (lead, fill): (String, String) = if ascii {
-        ("  - ".into(), "-".repeat(n))
+        (" - ".into(), "-".repeat(n))
     } else {
-        ("  \u{2500} ".into(), "\u{2500}".repeat(n))
+        (" \u{2500} ".into(), "\u{2500}".repeat(n))
     };
     Line::from(vec![
         Span::styled(lead, rule_sty),

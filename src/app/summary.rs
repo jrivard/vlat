@@ -199,7 +199,7 @@ fn line_to_ansi(line: &ratatui::text::Line, nc: bool, light: bool) -> String {
     out
 }
 
-fn fmt_thousands(n: u64) -> String {
+pub fn fmt_thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().rev().enumerate() {
@@ -211,42 +211,55 @@ fn fmt_thousands(n: u64) -> String {
     out.chars().rev().collect()
 }
 
+/// A saved target's lifetime stats, as the live state they were taken from.
+pub fn saved_target_state(d: &crate::session::TargetData) -> TargetState {
+    let mut s = TargetState::new(d.label.clone());
+    s.custom_label = d.custom_label;
+    s.exec_cmd = d.exec_cmd.clone();
+    s.total_sent = d.total_sent;
+    s.drops = d.drops;
+    s.dups = d.dups;
+    s.latency_sum = d.latency_sum;
+    s.latency_sq_sum = d.latency_sq_sum;
+    s.jitter_sum = d.jitter_sum;
+    s.jitter_count = d.jitter_count;
+    s.lifetime_min = d.lifetime_min;
+    s.lifetime_max = d.lifetime_max;
+    s.max_drop_streak = d.max_drop_streak;
+    s.ip_changes = d.ip_changes;
+    s.srtt = d.srtt;
+    s.life_rtt_hist = d.rtt_hist.clone();
+    s.life_jitter_hist = d.jitter_hist.clone();
+    s.current_ip = d.addr.as_deref().and_then(|a| a.parse().ok());
+    // Saved labels can carry an " (ip)" suffix (the table strips it the same way).
+    if !d.custom_label {
+        if let Some(i) = d.label.rfind(" (") {
+            s.host = d.label[..i].to_string();
+        }
+    }
+    s
+}
+
 /// Print the end-of-session summary for a saved session file - the welcome dialog's
 /// "summary & exit" action.  Rebuilds minimal TargetStates from the saved
 /// aggregates so the output matches what quitting the live run printed.
-pub fn print_saved_summary(sess: &crate::session::SessionFile, args: &Args) {
+///
+/// `name` is its targets', and `again` the command that prints it, if any.
+pub fn print_saved_summary(
+    sess: &crate::session::SessionFile,
+    name: Option<&str>,
+    again: Option<&str>,
+    args: &Args,
+) {
     if sess.target_data.is_empty() {
-        println!("vlat: session has no recorded probe data");
+        println!("vlat: the run has no recorded probe data");
         return;
     }
     let mut states = Vec::with_capacity(sess.target_data.len());
     let mut mode_labels = Vec::with_capacity(sess.target_data.len());
     let mut exec_cmds = Vec::with_capacity(sess.target_data.len());
     for d in &sess.target_data {
-        let mut s = TargetState::new(d.label.clone());
-        s.custom_label = d.custom_label;
-        s.exec_cmd = d.exec_cmd.clone();
-        s.total_sent = d.total_sent;
-        s.drops = d.drops;
-        s.dups = d.dups;
-        s.latency_sum = d.latency_sum;
-        s.latency_sq_sum = d.latency_sq_sum;
-        s.jitter_sum = d.jitter_sum;
-        s.jitter_count = d.jitter_count;
-        s.lifetime_min = d.lifetime_min;
-        s.lifetime_max = d.lifetime_max;
-        s.max_drop_streak = d.max_drop_streak;
-        s.ip_changes = d.ip_changes;
-        s.srtt = d.srtt;
-        s.life_rtt_hist = d.rtt_hist.clone();
-        s.life_jitter_hist = d.jitter_hist.clone();
-        s.current_ip = d.addr.as_deref().and_then(|a| a.parse().ok());
-        // Saved labels can carry an " (ip)" suffix (the table strips it the same way).
-        if !d.custom_label {
-            if let Some(i) = d.label.rfind(" (") {
-                s.host = d.label[..i].to_string();
-            }
-        }
+        let s = saved_target_state(d);
         mode_labels.push(if d.mode_label.is_empty() {
             "?".to_string()
         } else {
@@ -263,11 +276,8 @@ pub fn print_saved_summary(sess: &crate::session::SessionFile, args: &Args) {
             format!("\x1b[2m{}\x1b[0m", s)
         }
     };
-    let name = sess.name.as_deref().unwrap_or("(unnamed)");
-    println!(
-        "{}",
-        dim(&format!("  session {} - saved {}", name, sess.saved_at))
-    );
+    let run = name.map_or("run".to_string(), |n| format!("run of {n}"));
+    println!("{}", dim(&format!("  {run} - saved {}", sess.saved_at)));
     let elapsed_secs = sess.saved_at_ms().saturating_sub(sess.started_at_ms()) / 1000;
     // A saved session's summary (`vlat --summary`, the welcome dialog's "summary &
     // exit") is where the live exit summary sends people for what it had to
@@ -288,15 +298,9 @@ pub fn print_saved_summary(sess: &crate::session::SessionFile, args: &Args) {
     );
     // Wider than the terminal: its rows soft-wrap, so point to a pager that
     // keeps them whole. Only in a terminal - piped output has no width.
-    if let Some(term_w) = summary_width() {
+    if let (Some(term_w), Some(again)) = (summary_width(), again) {
         if widest > term_w {
-            let cmd = match &sess.name {
-                Some(n) => format!(
-                    "vlat --summary {} | less -S",
-                    crate::session::shell_quote(n)
-                ),
-                None => "vlat --summary | less -S".to_string(),
-            };
+            let cmd = format!("{again} | less -S");
             let bold = |s: &str| -> String {
                 if nc {
                     s.to_string()

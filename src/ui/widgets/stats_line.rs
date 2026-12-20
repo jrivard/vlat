@@ -529,6 +529,15 @@ pub fn quality_span(cell: QualityCell, ascii: bool, theme: &Theme) -> Span<'stat
     Span::styled(cell.text(ascii), style)
 }
 
+/// `quality_span` for a run that's over: too little data is final, not "probing".
+pub fn run_quality_span(cell: QualityCell, ascii: bool, theme: &Theme) -> Span<'static> {
+    let mut span = quality_span(cell, ascii, theme);
+    if cell == QualityCell::NoData {
+        span.content = "~".into();
+    }
+    span
+}
+
 type StatFn = fn(&TargetState) -> f64;
 
 /// Settings and styles shared by the parts of one stats line.
