@@ -596,7 +596,7 @@ fn explain_probes(st: ExplainStyle) {
         ("smtp ", "TCP connect + read SMTP 220 greeting; measures time to first banner byte (default port: 25)."),
         ("smtps", "TLS connect + read SMTP 220 greeting (default port: 465)."),
         ("exec ", "Run a shell command via sh -c; exit 0 = Hit, non-zero = Drop. RTT = wall-clock duration."),
-        ("quic ", "QUIC handshake - UDP-based, measures QUIC+TLS 1.3 setup time (default port: 443)."),
+        ("quic ", "QUIC handshake - UDP-based, measures QUIC+TLS 1.3 setup time (default port: 443); cert validated as for https."),
     ] {
         println!("  {}  {}", st.bld(name), desc);
     }
@@ -840,6 +840,17 @@ fn enable_vt_processing() {
     }
 }
 
+/// From here on, end quietly if whatever reads our output stops, as in
+/// `vlat --explain | head`, rather than panic in println!. Only for output that
+/// vlat exits after: a run has sockets and child processes of its own.
+fn end_on_closed_pipe() {
+    #[cfg(unix)]
+    // Safety: restores the default action, which runs no code of ours.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     #[cfg(target_os = "windows")]
@@ -858,6 +869,7 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if std::env::args().any(|a| a == "--explain") {
+        end_on_closed_pipe();
         print_explain();
         return ExitCode::SUCCESS;
     }
@@ -968,6 +980,7 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
         Some((_, sess)) => {
             session::apply_saved_columns(&mut args, &sess, user_set_columns);
             if summary_only || full_stats {
+                end_on_closed_pipe();
                 // Plain text when piped or redirected (or NO_COLOR is set), so
                 // `vlat --summary > file` doesn't fill the file with escapes.
                 use std::io::IsTerminal;
@@ -1027,6 +1040,7 @@ fn parse_cli_args(typed: &[String]) -> Step<(Args, clap::ArgMatches, Option<Stri
             use clap_complete::generate;
             if let Ok(shell) = shell_str.parse::<clap_complete::Shell>() {
                 let mut cmd = Args::command();
+                end_on_closed_pipe();
                 generate(shell, &mut cmd, "vlat", &mut std::io::stdout());
                 return Ok(ControlFlow::Break(ExitCode::SUCCESS));
             }

@@ -574,7 +574,7 @@ async fn probe_once(
         8 => ssh_probe(addr, t, traffic).await,
         9 => smtp_probe(addr, t, traffic).await,
         10 => smtps_probe(addr, hostname, tls_config, t, traffic).await,
-        12 => quic_probe(addr, hostname, t, traffic).await,
+        12 => quic_probe(addr, hostname, tls_config, t, traffic).await,
         _ => exec_probe(exec_cmd, ip, hostname, port, t).await,
     };
     (outcome, false)
@@ -1034,8 +1034,13 @@ fn ring_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
-/// Build a TlsConnector from a TlsConfig (shared by https and tls probes).
+/// Build a TlsConnector from a TlsConfig, for the probes that use TLS over TCP.
 fn build_tls_connector(config: &TlsConfig) -> Result<tokio_rustls::TlsConnector, ()> {
+    tls_client_config(config).map(|c| tokio_rustls::TlsConnector::from(Arc::new(c)))
+}
+
+/// The rustls settings for a TlsConfig, shared by every TLS and QUIC probe.
+fn tls_client_config(config: &TlsConfig) -> Result<rustls::ClientConfig, ()> {
     let versions: &[&rustls::SupportedProtocolVersion] = match config.version {
         TlsVersion::Any => rustls::DEFAULT_VERSIONS,
         TlsVersion::V12 => &[&rustls::version::TLS12],
@@ -1090,7 +1095,7 @@ fn build_tls_connector(config: &TlsConfig) -> Result<tokio_rustls::TlsConnector,
                 .with_no_client_auth()
         }
     };
-    Ok(tokio_rustls::TlsConnector::from(Arc::new(tls_cfg)))
+    Ok(tls_cfg)
 }
 
 /// HTTPS probe: TLS connect + send GET <path> HTTP/1.0 + validate response.
@@ -1577,20 +1582,20 @@ pub async fn exec_probe(
 }
 
 /// QUIC handshake probe: sends a QUIC Initial packet over UDP and measures the
-/// RTT to a completed connection (QUIC+TLS 1.3 handshake).  Certificate
-/// validation is skipped by default (consistent with the tls/https probes).
+/// RTT to a completed connection (QUIC+TLS 1.3 handshake).  Certificates are
+/// checked as `config.verify` says; its TLS version doesn't apply, as QUIC is
+/// always TLS 1.3.
 pub async fn quic_probe(
     addr: SocketAddr,
     hostname: Option<Arc<String>>,
+    config: Arc<TlsConfig>,
     timeout: Duration,
     traffic: &Arc<Traffic>,
 ) -> Result<f64, ()> {
-    let mut tls_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|_| ())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(SkipVerifier))
-        .with_no_client_auth();
+    let mut tls_cfg = tls_client_config(&TlsConfig {
+        verify: config.verify.clone(),
+        version: TlsVersion::V13,
+    })?;
 
     // QUIC servers require ALPN; advertise h3 (HTTP/3) which all QUIC stacks accept.
     tls_cfg.alpn_protocols = vec![b"h3".to_vec()];
@@ -1621,7 +1626,9 @@ pub async fn quic_probe(
     let connection = tokio::time::timeout(timeout, connecting)
         .await
         .map_err(|_| ())?
-        .map_err(|_| ())?;
+        .map_err(|e| {
+            crate::logfile::write(&format!("quic: → {} failed: {}", addr, e));
+        })?;
 
     let rtt = t0.elapsed().as_secs_f64() * 1000.0;
     let stats = connection.stats();
@@ -1707,5 +1714,46 @@ mod tests {
         let (_, r) = tokio::join!(serve, tls_probe(addr, None, config, T, &traffic));
         assert!(r.is_err());
         assert!(traffic.totals().0 > 100, "{:?}", traffic.totals());
+    }
+
+    #[tokio::test]
+    async fn quic_checks_the_certificate_unless_told_not_to() {
+        use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+        const PEM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/testdata/localhost.pem");
+        let cert = CertificateDer::from_pem_file(PEM).unwrap();
+        let key = PrivateKeyDer::from_pem_file(PEM).unwrap();
+        let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        let tls = quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap();
+        let config = quinn::ServerConfig::with_crypto(Arc::new(tls));
+        let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Some(incoming) = server.accept().await {
+                let _ = incoming.await;
+            }
+        });
+
+        let no_certs = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let cert = |path: &str| TlsVerify::Cert(path.to_string());
+        for (verify, host, ok) in [
+            (TlsVerify::Skip, "other.example", true),
+            (cert(PEM), "localhost", true),
+            (cert(PEM), "other.example", false),
+            (cert(no_certs), "localhost", false),
+        ] {
+            let what = format!("{verify:?} {host}");
+            // Not a version QUIC has: it doesn't apply.
+            let version = TlsVersion::V12;
+            let config = Arc::new(TlsConfig { verify, version });
+            let host = Some(Arc::new(host.to_string()));
+            let r = quic_probe(addr, host, config, T, &Arc::default()).await;
+            assert_eq!(r.is_ok(), ok, "{what}");
+        }
     }
 }

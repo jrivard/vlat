@@ -184,7 +184,7 @@ PROBE TYPES:
 TLS OPTIONS (apply to https, tls, smtps, and quic probe types):
   --tls-no-verify       skip certificate validation (use only for internal/trusted targets)
   --tls-cert <path>     validate against a specific PEM file instead of the system trust store
-  --tls-version <ver>   negotiate a specific TLS version: any (default), 1.2, 1.3
+  --tls-version <ver>   negotiate a specific TLS version: any (default), 1.2, 1.3 (quic is always 1.3)
 
 LIVE KEYS (while running):
   h         toggle help
@@ -200,7 +200,8 @@ LIVE KEYS (while running):
   x         graph / ekg time axis (dialog): auto, preset dial, or a typed span up to the window
   Up/Down   step chart scale to the next preset  (graph / ekg / bars views)
   Lt/Rt     step time axis to the next preset  (graph / ekg views; Left = longer)
-  s         cycle sort order  (multi-target): mtr → avg → none → name
+  s         sort order and direction (dialog, multi-target)
+  a         metric or axes to plot (dialog, scatter / worm / radar views)
   d         save current settings as defaults
   r         re-resolve DNS for all hostnames now
   l         start/stop CSV / JSON logging
@@ -983,11 +984,11 @@ pub struct Args {
     #[arg(long)]
     pub tls_no_verify: bool,
 
-    /// Validate TLS certificate against a specific PEM file - implies verification (https and tls probes)
+    /// Validate TLS certificate against a specific PEM file instead of the system trust store (https, tls, smtps, quic probes)
     #[arg(long)]
     pub tls_cert: Option<String>,
 
-    /// TLS version to negotiate: any, 1.2, or 1.3 (https and tls probes; default: any)
+    /// TLS version to negotiate: any, 1.2, or 1.3 (https, tls, smtps probes; quic is always 1.3)
     #[arg(long, default_value = "any", value_parser = parse_tls_version)]
     pub tls_version: TlsVersionArg,
 
@@ -1000,7 +1001,7 @@ pub struct Args {
     #[arg(long, short = 'o')]
     pub output: Option<String>,
 
-    /// Output format when using --output or the 'c'/'j' key
+    /// Output format when using --output or the 'l' key
     #[arg(long, value_enum)]
     pub output_format: Option<OutputFormat>,
 

@@ -1038,7 +1038,7 @@ fn explain_probe_modes(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
         ("smtp ", "TCP connect + read SMTP 220 greeting; measures time to first banner byte (default port: 25)."),
         ("smtps", "TLS connect + read SMTP 220 greeting (default port: 465)."),
         ("exec ", "Run a shell command via sh -c; exit 0 = Hit, non-zero = Drop. RTT = wall-clock duration."),
-        ("quic ", "QUIC handshake \u{2014} UDP-based, measures QUIC+TLS 1.3 setup time (default port: 443)."),
+        ("quic ", "QUIC handshake \u{2014} UDP-based, measures QUIC+TLS 1.3 setup time (default port: 443); cert validated as for https."),
     ] {
         lines.push(Line::from(vec![raw("  "), span(name, bld), raw("  "), raw(desc)]));
     }
