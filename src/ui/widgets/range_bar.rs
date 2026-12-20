@@ -130,19 +130,80 @@ fn dead_range_bar(
     theme: &Theme,
     bar_width: usize,
 ) -> Vec<Span<'static>> {
-    let (r, g, b) = theme.drop_bar_dim;
-    let style = Style::default().fg(Color::Rgb(r / 2, g / 2, b / 2));
-    let ch = if ascii { "-" } else { "\u{2500}" };
+    let style = dead_style(theme);
     vec![
         Span::styled("range", style),
         Span::styled("  ", style),
         Span::styled("0", style),
         Span::styled("ms [", style),
-        Span::styled(ch.repeat(bar_width), style),
+        dead_track(ascii, theme, bar_width),
         Span::styled("] ", style),
         Span::styled(crate::ui::fmt_scale(scale_max), style),
         Span::styled("ms", style),
     ]
+}
+
+/// The `gauge` column: a bar filled from zero to the current (smoothed) RTT,
+/// `width` cells standing for 0..`scale_max`. Every target shares the scale, so
+/// lengths compare across rows, while the color compares the target with its
+/// own usual RTT. `max` is marked with a tick unless the fill already covers it.
+pub fn build_gauge_spans(
+    s: &TargetState,
+    ascii: bool,
+    scale_max: f64,
+    theme: &Theme,
+    width: usize,
+    max: f64,
+) -> Vec<Span<'static>> {
+    const PARTIAL: [&str; 7] = [
+        "\u{258f}", "\u{258e}", "\u{258d}", "\u{258c}", "\u{258b}", "\u{258a}", "\u{2589}",
+    ];
+    if width == 0 {
+        return vec![];
+    }
+    let rtt = range_bar_rtt(s);
+    let last_settled = s.history.iter().rev().find(|h| !h.is_pending());
+    // Down, or never up: no fill, so it can't pass for a very fast target.
+    if rtt <= 0.0 || scale_max <= 0.0 || last_settled.is_some_and(|h| h.is_drop()) {
+        return vec![dead_track(ascii, theme, width)];
+    }
+    // Lengths in steps (eighths of a cell, whole cells in ASCII), never none.
+    let per_cell = if ascii { 1 } else { PARTIAL.len() + 1 };
+    let steps = |v: f64| {
+        let n = width * per_cell;
+        ((v / scale_max * n as f64).round() as usize).clamp(1, n)
+    };
+    let fill = steps(rtt);
+    let mut bar = if ascii { "#" } else { "\u{2588}" }.repeat(fill / per_cell);
+    if !fill.is_multiple_of(per_cell) {
+        bar.push_str(PARTIAL[fill % per_cell - 1]);
+    }
+    let filled = fill.div_ceil(per_cell);
+    let mut spans = vec![Span::styled(bar, current_rtt_style(s, theme))];
+    let tick = (max > 0.0).then(|| (steps(max) - 1) / per_cell);
+    match tick.filter(|&t| t >= filled) {
+        Some(t) => {
+            spans.push(Span::raw(" ".repeat(t - filled)));
+            spans.push(Span::styled(
+                "|",
+                Style::default().add_modifier(Modifier::DIM),
+            ));
+            spans.push(Span::raw(" ".repeat(width - t - 1)));
+        }
+        None => spans.push(Span::raw(" ".repeat(width - filled))),
+    }
+    spans
+}
+
+/// The empty, dark track of a target that is down.
+fn dead_track(ascii: bool, theme: &Theme, width: usize) -> Span<'static> {
+    let ch = if ascii { "-" } else { "\u{2500}" };
+    Span::styled(ch.repeat(width), dead_style(theme))
+}
+
+fn dead_style(theme: &Theme) -> Style {
+    let (r, g, b) = theme.drop_bar_dim;
+    Style::default().fg(Color::Rgb(r / 2, g / 2, b / 2))
 }
 
 /// The RTT the range bar's current-position marker shows: the smoothed value
@@ -459,5 +520,67 @@ fn animated_range_marks(
             None
         },
         band,
+    }
+}
+
+#[cfg(test)]
+mod gauge_tests {
+    use super::*;
+
+    fn target(rtts: &[Option<f64>]) -> TargetState {
+        let mut s = TargetState::new("127.0.0.1".to_string());
+        for (seq, rtt) in rtts.iter().enumerate() {
+            s.record_sent(seq);
+            s.record_result(seq, rtt.ok_or(()), 0, false);
+        }
+        s
+    }
+
+    fn gauge(s: &TargetState, ascii: bool, max: f64) -> String {
+        let spans = build_gauge_spans(s, ascii, 100.0, &Theme::default(), 20, max);
+        spans.iter().map(|sp| sp.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn length_follows_the_rtt_and_always_fills_the_slot() {
+        for (rtt, want) in [
+            (0.01, "\u{258f}".to_string()),
+            (50.0, "\u{2588}".repeat(10)),
+            (52.0, "\u{2588}".repeat(10) + "\u{258d}"),
+            (100.0, "\u{2588}".repeat(20)),
+            (250.0, "\u{2588}".repeat(20)),
+        ] {
+            let got = gauge(&target(&[Some(rtt)]), false, rtt);
+            assert_eq!(got, format!("{want:<20}"), "{rtt}");
+        }
+        let s = target(&[Some(52.0)]);
+        assert_eq!(gauge(&s, true, 0.0), format!("{:<20}", "#".repeat(10)));
+    }
+
+    #[test]
+    fn max_tick_shows_only_past_the_fill() {
+        let s = target(&[Some(50.0)]);
+        let want = format!("{}    |     ", "\u{2588}".repeat(10));
+        assert_eq!(gauge(&s, false, 75.0), want);
+        let want = format!("{}    |     ", "#".repeat(10));
+        assert_eq!(gauge(&s, true, 75.0), want);
+        assert!(!gauge(&s, false, 50.0).contains('|'));
+        // Off the scale: held at the end.
+        assert!(gauge(&s, false, 900.0).ends_with('|'));
+        // No window yet.
+        assert!(!gauge(&s, false, f64::MIN).contains('|'));
+    }
+
+    #[test]
+    fn down_is_an_empty_track_and_overdue_is_grey() {
+        let track = "\u{2500}".repeat(20);
+        assert_eq!(gauge(&target(&[Some(50.0), None]), false, 50.0), track);
+        assert_eq!(gauge(&target(&[]), false, f64::MIN), track);
+
+        let mut s = target(&[Some(50.0)]);
+        s.overdue = true;
+        let spans = build_gauge_spans(&s, false, 100.0, &Theme::default(), 20, 50.0);
+        assert_eq!(spans[0].style.fg, Some(Color::DarkGray));
+        assert!(spans[0].content.starts_with('\u{2588}'));
     }
 }

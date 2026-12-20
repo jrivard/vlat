@@ -22,8 +22,8 @@ use crate::ui::ViewCtx;
 use crate::ui::{
     show_dups_any,
     widgets::{
-        build_combined_row_line, build_stats_keys_line, inline_range_key, render_col_key_rule,
-        CombinedRow, KeysPrefix, RowLayout,
+        build_combined_row_line, build_stats_keys_line, gauge_key, inline_range_key,
+        render_col_key_rule, CombinedRow, KeysPrefix, RowLayout,
     },
 };
 use ratatui::{
@@ -141,7 +141,7 @@ pub(in crate::ui) fn fit_row_line(
         state,
         args,
         &fit.cw,
-        (fit.circles_w, fit.bar_w),
+        (fit.circles_w, fit.gauge_w, fit.bar_w),
         shared_scale,
         fit.range_keys,
     );
@@ -178,6 +178,7 @@ pub(in crate::ui) struct ListFit {
     pub(super) show_drp: bool,
     pub(super) show_dup: bool,
     pub(super) circles_w: usize,
+    pub(super) gauge_w: usize,
     pub(super) bar_w: usize,
     pub(super) cw: crate::ui::ColWidths,
     addr_gap: usize,
@@ -215,13 +216,23 @@ impl ListFit {
         let base_overhead = lead + badge_w + name_part + col_widths.label + ip_changes_slot_w + 3;
         let show_recent = args.extra_stats.contains(&ExtraStat::Recent);
         let show_bar = args.extra_stats.contains(&ExtraStat::Bar);
+        let show_gauge = args.extra_stats.contains(&ExtraStat::Gauge);
         let extra = content_w.saturating_sub(base_overhead);
         let crate::ui::RowFit {
             circles_w,
+            gauge_w,
             bar_w,
             stats_avail,
             cw,
-        } = crate::ui::fit_row(col_widths, extra, show_recent, show_bar, show_drp, show_dup);
+        } = crate::ui::fit_row(
+            col_widths,
+            extra,
+            show_recent,
+            show_gauge,
+            show_bar,
+            show_drp,
+            show_dup,
+        );
         let (addr_gap, gap) = crate::ui::pick_gaps(stats_avail + 3, &cw, show_drp, show_dup);
         let space_hidden = crate::ui::compute_space_hidden(
             &cw,
@@ -241,6 +252,7 @@ impl ListFit {
             show_drp,
             show_dup,
             circles_w,
+            gauge_w,
             bar_w,
             cw,
             addr_gap,
@@ -282,6 +294,13 @@ pub(in crate::ui) fn render_list_keys(
         status: crate::ui::STATUS_BADGE_W,
         pings_gap: if fit.circles_w > 0 { 1 } else { 0 },
         pings: fit.circles_w,
+        gauge_spans: gauge_key(
+            anim_state,
+            shared_scale,
+            fit.gauge_w,
+            args.ascii,
+            &args.theme,
+        ),
         inline_range_w: if fit.bar_w > 0 { 1 + fit.bar_w } else { 0 },
         inline_range_label,
         inline_range_spans,
@@ -529,7 +548,7 @@ mod row_fit_tests {
             &args.column_vis,
             args.interval,
         );
-        let fit = crate::ui::fit_row(&cw, 40, true, true, true, false);
+        let fit = crate::ui::fit_row(&cw, 40, true, false, true, true, false);
         assert!(fit.cw.lately.is_none() && fit.cw.space_dropped.contains(&ExtraStat::Lately));
         let mask = crate::ui::compute_space_hidden(
             &fit.cw,
@@ -544,10 +563,56 @@ mod row_fit_tests {
     }
 
     #[test]
+    fn gauge_is_opt_in_and_sits_under_its_scale() {
+        assert!(!render_list(160, &[])[2].contains('\u{2588}'));
+        for cols in ["default,gauge", "none,addr,gauge"] {
+            let lines = render_list(160, &["--columns", cols]);
+            let at = |line: &str, c: char| line.chars().position(|x| x == c);
+            let zero = at(&lines[0], '0').expect("a scale");
+            let fills: Vec<usize> = lines[2..6]
+                .iter()
+                .map(|l| {
+                    assert_eq!(at(l, '\u{2588}'), Some(zero), "{cols}: {l:?}");
+                    l.chars().filter(|&c| c == '\u{2588}').count()
+                })
+                .collect();
+            // Each target is slower than the last.
+            assert!(fills.windows(2).all(|w| w[0] < w[1]), "{cols}: {fills:?}");
+        }
+    }
+
+    #[test]
+    fn gauge_gives_way_to_the_sparkline_and_is_flagged() {
+        let (args, states) = setup(&["--columns", "default,gauge"]);
+        let cw = crate::ui::compute_col_widths(
+            &states,
+            args.is_window(),
+            &args.extra_stats,
+            &args.hidden_base_stats,
+            args.ipv6,
+            &args.column_vis,
+            args.interval,
+        );
+        let fit = |extra, gauge| crate::ui::fit_row(&cw, extra, true, gauge, true, true, false);
+        let mut seen = [false; 2];
+        for extra in 30..200 {
+            let (with, without) = (fit(extra, true), fit(extra, false));
+            assert_eq!(with.circles_w > 0, without.circles_w > 0, "{extra}");
+            let hidden = with.cw.space_dropped.contains(&ExtraStat::Gauge);
+            assert_eq!(hidden, with.gauge_w == 0, "{extra}");
+            seen[hidden as usize] = true;
+        }
+        assert_eq!(seen, [true; 2]);
+        assert_eq!(fit(199, true).gauge_w, 20);
+    }
+
+    #[test]
     #[ignore = "visual preview: cargo test --lib row_fit_tests::preview -- --ignored --nocapture"]
     fn preview() {
         for w in [80u16, 100, 120, 160] {
             println!("=== w={w}\n{}", render_list(w, &[]).join("\n"));
+            let gauge = render_list(w, &["--columns", "default,gauge"]);
+            println!("=== w={w}, gauge\n{}", gauge.join("\n"));
         }
     }
 }

@@ -424,18 +424,19 @@ fn render_two_row_headers(
     let badge_pad_w = mode_pad_w(mode_labels);
     let show_drp = true;
     let show_dup = show_dups_any(states, args);
-    let show_recent = args.extra_stats.contains(&crate::cli::ExtraStat::Recent);
-    let show_bar = args.extra_stats.contains(&crate::cli::ExtraStat::Bar);
+    let shows = |stat| args.extra_stats.contains(&stat);
     let RowFit {
         circles_w,
+        gauge_w,
         bar_w,
         stats_avail,
         cw: effective_cw,
     } = fit_row(
         col_widths,
         terminal_w,
-        show_recent,
-        show_bar,
+        shows(ExtraStat::Recent),
+        shows(ExtraStat::Gauge),
+        shows(ExtraStat::Bar),
         show_drp,
         show_dup,
     );
@@ -446,7 +447,7 @@ fn render_two_row_headers(
     };
 
     if let Some(areas) = col_keys {
-        let widths = (circles_w, bar_w, gap);
+        let widths = (circles_w, gauge_w, bar_w, gap);
         render_two_row_keys(
             frame,
             areas,
@@ -470,7 +471,7 @@ fn render_two_row_headers(
             state,
             args,
             &effective_cw,
-            (circles_w, bar_w),
+            (circles_w, gauge_w, bar_w),
             shared_scale,
             col_keys.is_some(),
         );
@@ -570,7 +571,7 @@ fn render_two_row_keys(
     states: &[TargetState],
     ctx: &ViewCtx,
     effective_cw: &ColWidths,
-    (circles_w, bar_w, gap): (usize, usize, usize),
+    (circles_w, gauge_w, bar_w, gap): (usize, usize, usize, usize),
     (show_drp, show_dup): (bool, bool),
 ) {
     let &ViewCtx {
@@ -589,6 +590,7 @@ fn render_two_row_keys(
         status: STATUS_BADGE_W,
         pings_gap: if circles_w > 0 { 1 } else { 0 },
         pings: circles_w,
+        gauge_spans: widgets::gauge_key(anim_state, shared_scale, gauge_w, args.ascii, &args.theme),
         inline_range_w: if bar_w > 0 { 1 + bar_w } else { 0 },
         inline_range_label,
         inline_range_spans,
@@ -959,9 +961,10 @@ impl ColWidths {
     }
 }
 
-/// Widths for one single-line target row: sparkline, range bar, and the stats budget.
+/// Widths for one single-line target row: sparkline, gauge, range bar, and the stats budget.
 pub struct RowFit {
     pub circles_w: usize,   // recent sparkline cells (0 = hidden)
+    pub gauge_w: usize,     // gauge cells (0 = hidden)
     pub bar_w: usize,       // range bar cells (0 = hidden)
     pub stats_avail: usize, // width left for the stats section
     pub cw: ColWidths,      // effective widths, fitted to `stats_avail`
@@ -969,6 +972,8 @@ pub struct RowFit {
 
 const ROW_BAR_MIN: usize = 15;
 const ROW_BAR_MAX: usize = 25;
+const ROW_GAUGE_MIN: usize = 10;
+const ROW_GAUGE_MAX: usize = 20;
 
 fn row_split(
     cw: &ColWidths,
@@ -1003,11 +1008,47 @@ fn row_split(
     (circles_w, bar_w, stats_avail)
 }
 
+/// Lays out a single-line target row within `extra` columns, as `fit_row_bar`
+/// does, with the gauge where there's room for it: it takes precedence over the
+/// extra stat columns, but not over the sparkline, range bar or base stats.
+/// Left out for lack of room, it's listed in the widths' `space_dropped`.
+pub fn fit_row(
+    col_widths: &ColWidths,
+    extra: usize,
+    show_recent: bool,
+    show_gauge: bool,
+    show_bar: bool,
+    show_drp: bool,
+    show_dup: bool,
+) -> RowFit {
+    let fit = |w| fit_row_bar(col_widths, w, show_recent, show_bar, show_drp, show_dup);
+    let mut without = fit(extra);
+    if !show_gauge {
+        return without;
+    }
+    let mut with = fit(extra.saturating_sub(1 + ROW_GAUGE_MIN));
+    if with.cw.stats_width(show_drp, show_dup) > with.stats_avail
+        || (with.circles_w == 0 && without.circles_w > 0)
+    {
+        without.cw.space_dropped.push(ExtraStat::Gauge);
+        return without;
+    }
+    // Widen it into whatever the stats leave blank at their 2-space gaps.
+    let stats_w = with.cw.stats_width_with_gap(2, show_drp, show_dup);
+    let grow = with
+        .stats_avail
+        .saturating_sub(stats_w)
+        .min(ROW_GAUGE_MAX - ROW_GAUGE_MIN);
+    with.gauge_w = ROW_GAUGE_MIN + grow;
+    with.stats_avail -= grow;
+    with
+}
+
 /// Lays out a single-line target row within `extra` columns (after the identity
 /// prefix). Priority: base stats and evt, then the range bar (min width), then
 /// the recent sparkline, then extra stat columns. Trailing extras give way when
 /// that lets the sparkline appear; any that still don't fit are dropped whole.
-pub fn fit_row(
+fn fit_row_bar(
     col_widths: &ColWidths,
     extra: usize,
     show_recent: bool,
@@ -1058,6 +1099,7 @@ pub fn fit_row(
     }
     RowFit {
         circles_w,
+        gauge_w: 0,
         bar_w,
         stats_avail,
         cw,
@@ -1106,6 +1148,7 @@ pub fn mode_badge_visible(vis: &crate::cli::ColumnVis, mode_labels: &[String]) -
 /// Bit 21 = bar (always 0; bar gets its own allocation before `stats_avail`).
 /// Bit 22 = status (the probe/uptime summary text column - appended last in
 /// `EXTRA_STAT_ALL` so it doesn't renumber 20/21 above).
+/// Bit 28 = gauge (set when `fit_row` left it out).
 ///
 /// Pass `effective_cw` (after `with_budget`) and the same `gap` and `show_*` flags
 /// used when rendering, so the simulation matches the actual render path.
@@ -1208,6 +1251,7 @@ fn extra_stat_bit(stat: &ExtraStat) -> Option<u32> {
         ExtraStat::Loss => 25,
         ExtraStat::Events => 26,
         ExtraStat::Lately => 27,
+        ExtraStat::Gauge => 28,
         _ => return None,
     })
 }
@@ -1300,6 +1344,9 @@ pub fn compute_no_data(
     }
     if want(&ExtraStat::Bar) && !any_history {
         mask |= 1 << 21;
+    }
+    if want(&ExtraStat::Gauge) && !any_history {
+        mask |= 1 << 28;
     }
     let any_graded = states
         .iter()

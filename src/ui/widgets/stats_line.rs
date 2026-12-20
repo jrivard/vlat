@@ -57,6 +57,8 @@ pub struct KeysPrefix {
     pub pings_gap: usize,
     /// Pings / trend-circles column width (0 = absent). Label: "pings".
     pub pings: usize,
+    /// Scale over the `gauge` column, which precedes the range bar (empty = absent).
+    pub gauge_spans: Vec<Span<'static>>,
     /// Width of the inline range-bar slot between rtt and the stats columns (0 = absent).
     /// Compact/spark view inserts a stripped 28-char bar body plus 1 leading space here.
     pub inline_range_w: usize,
@@ -92,6 +94,7 @@ pub fn build_stats_keys_line(
     if pfx.pings > 0 {
         spans.push(k.lab("recent", pfx.pings));
     }
+    spans.extend(pfx.gauge_spans.iter().cloned());
     if pfx.inline_range_w > 0 {
         if !pfx.inline_range_spans.is_empty() {
             spans.extend(pfx.inline_range_spans.iter().cloned());
@@ -1049,6 +1052,7 @@ mod quality_column_tests {
             status: 0,
             pings_gap: 0,
             pings: 0,
+            gauge_spans: vec![],
             inline_range_w: 0,
             inline_range_label: String::new(),
             inline_range_spans: vec![],
@@ -1108,6 +1112,7 @@ mod quality_column_tests {
             status: 0,
             pings_gap: 0,
             pings: 0,
+            gauge_spans: vec![],
             inline_range_w: 0,
             inline_range_label: String::new(),
             inline_range_spans: vec![],

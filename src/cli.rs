@@ -878,7 +878,7 @@ pub struct Args {
     /// Columns and visual elements to display. Default set: recent sparkline, range bar,
     /// events, p95 and lately (p95 in the single view only if named); other extras are off
     /// by default. Stat values: mtr std p01 p10
-    /// p50 p95 p99 cv srtt seen lost recent bar status lately quality jitpct loss events.
+    /// p50 p95 p99 cv srtt seen lost recent bar gauge status lately quality jitpct loss events.
     /// Identity values (auto-shown unless overridden): mode name port addr resolve.
     /// Pseudo-values: all (all columns), none (reset to empty), default (default set).
     /// 'none' may be combined: --columns none,mtr shows only mtr; 'all' is exclusive.
@@ -1342,6 +1342,9 @@ pub enum ExtraStat {
     Recent,
     /// Show the inline range bar on every target row (on by default)
     Bar,
+    /// Show a bar filled from zero to the current RTT, on the same scale for every
+    /// target so their lengths compare, with a tick at the highest RTT
+    Gauge,
     /// Status summary, e.g. "lossy, worsening · 20 lost (6.7%), last failure 2m ago".
     /// Same text as the single-target view's status line; excludes the up/down
     /// badge itself. Judges the last 2m, or 25 probes if longer (at most the window); the
@@ -1418,6 +1421,7 @@ impl ExtraStat {
             Self::Lost => "lost",
             Self::Recent => "recent",
             Self::Bar => "bar",
+            Self::Gauge => "gauge",
             Self::Status => "status",
             Self::Lately => "lately",
             Self::Quality => "quality",
@@ -1462,13 +1466,14 @@ pub const EXTRA_STAT_ALL: &[ExtraStat] = &[
     ExtraStat::Loss,
     ExtraStat::Events,
     ExtraStat::Lately,
+    ExtraStat::Gauge,
 ];
 
 /// Left-to-right display order of the extra columns, independent of how they
 /// were enabled (--columns order, 'c' dialog, saved session). Narrow rows drop
 /// extras from the right, so earlier columns survive longer. Grouped: loss %
 /// (beside the base loss count), verdict, RTT distribution, derived latency,
-/// variation, timers, status text. recent/bar/events have fixed slots of their
+/// variation, timers, status text. recent/gauge/bar/events have fixed slots of their
 /// own and are listed last only for completeness.
 ///
 /// `EXTRA_STAT_ALL` is a different order: it numbers the 'c' dialog rows and the
@@ -1491,6 +1496,7 @@ pub const EXTRA_STAT_DISPLAY_ORDER: &[ExtraStat] = &[
     ExtraStat::Lost,
     ExtraStat::Status,
     ExtraStat::Recent,
+    ExtraStat::Gauge,
     ExtraStat::Bar,
     ExtraStat::Events,
 ];

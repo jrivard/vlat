@@ -171,6 +171,26 @@ pub fn build_key_scale_anim_spans(
     spans
 }
 
+/// The key over the `gauge` column: its scale, like the range bar's. Empty when
+/// the column is off.
+pub fn gauge_key(
+    anim_state: Option<&crate::state::TargetState>,
+    shared_scale: f64,
+    gauge_w: usize,
+    ascii: bool,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    if gauge_w == 0 {
+        return vec![];
+    }
+    let (label, spans) = inline_range_key(anim_state, shared_scale, gauge_w, ascii, theme);
+    if !spans.is_empty() {
+        return spans;
+    }
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    vec![Span::styled(label, dim)]
+}
+
 /// Compute the column-key label/spans for the inline range-bar header slot.
 pub fn inline_range_key(
     anim_state: Option<&crate::state::TargetState>,

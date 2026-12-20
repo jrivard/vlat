@@ -256,6 +256,7 @@ pub fn explain_content_lines(ascii: bool, theme: &Theme) -> Vec<Line<'static>> {
     explain_trend_direction(&mut lines, ascii, st);
     explain_response_history(&mut lines, ascii, st);
     explain_range_bar(&mut lines, ascii, st);
+    explain_gauge(&mut lines, ascii, st);
     explain_timeline(&mut lines, ascii, st);
     explain_view_switching(&mut lines, st);
     explain_rolling_window(&mut lines, st);
@@ -696,6 +697,40 @@ fn explain_range_bar(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainSty
         ]));
     }
     lines.push(Line::from("  X    most recent probe was a drop"));
+}
+
+/// Gauge column.
+fn explain_gauge(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
+    let (fill, tick) = if ascii {
+        ("##########", "|")
+    } else {
+        (
+            "\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{258d}",
+            "|",
+        )
+    };
+    lines.push(Line::from(""));
+    lines.push(Line::from(span(
+        "Gauge (gauge column, off by default):",
+        st.hdr,
+    )));
+    lines.push(Line::from(vec![
+        raw("  "),
+        span(fill, st.good),
+        raw("    "),
+        span(tick, st.dim),
+    ]));
+    lines.push(Line::from(
+        "  Length = current RTT, on one scale for all targets, so rows compare.",
+    ));
+    lines.push(Line::from(
+        "  Color = against the target\u{2019}s own usual RTT, as in the rtt column.",
+    ));
+    lines.push(Line::from(vec![
+        raw("  "),
+        span(tick, st.dim),
+        raw("  highest RTT in the window, when past the end of the bar"),
+    ]));
 }
 
 /// Timeline.

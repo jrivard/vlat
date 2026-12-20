@@ -25,8 +25,8 @@ use ratatui::{
     Frame,
 };
 
-/// Number of items in the column toggle dialog (5 identity + 4 base + 18 extra).
-pub const STAT_TOGGLE_COUNT: usize = 28;
+/// Number of items in the column toggle dialog (5 identity + 4 base + 20 extra).
+pub const STAT_TOGGLE_COUNT: usize = 29;
 
 /// Full rendered height of the column toggle dialog: 3 header lines, the items,
 /// one separator per section, 1 trailing blank, plus 2 border rows.
@@ -40,14 +40,17 @@ pub const STAT_TOGGLE_BAR_ROW: usize = 21;
 /// Column id of `events`, which the single view doesn't draw either.
 pub const STAT_TOGGLE_EVENTS_ROW: usize = 26;
 
+/// Column id of `gauge`, which only compares targets, so not in the single view.
+pub const STAT_TOGGLE_GAUGE_ROW: usize = 28;
+
 /// Dialog row order, as column ids. Ids are stable (they index the masks,
 /// `symbols`/`rows` below and `EXTRA_STAT_ALL`: 0-4 identity, 5-8 base stats,
-/// 9-27 extras); this table only decides where each one is drawn. Rows follow
+/// 9-28 extras); this table only decides where each one is drawn. Rows follow
 /// a target row left to right, and the extras follow `EXTRA_STAT_DISPLAY_ORDER`,
 /// so a lower row is dropped sooner on a narrow terminal.
 pub const STAT_TOGGLE_ROW_ORDER: [usize; STAT_TOGGLE_COUNT] = [
     0, 1, 2, 3, 4, // identity: mode name port addr res
-    26, 20, 21, 5, 6, 7, 8, // row: events recent bar avg range jitter drops
+    26, 20, 28, 21, 5, 6, 7, 8, // row: events recent gauge bar avg range jitter drops
     25, 27, 23, // extras: loss lately quality
     11, 12, 13, 14, 15, //   p01 p10 p50 p95 p99
     9, 17, //   mtr srtt
@@ -60,7 +63,7 @@ pub const STAT_TOGGLE_ROW_ORDER: [usize; STAT_TOGGLE_COUNT] = [
 pub const STAT_TOGGLE_SECTIONS: [(usize, &str); 3] = [
     (0, "identity"),
     (5, "row"),
-    (12, "extras \u{00b7} narrow screens drop from the bottom"),
+    (13, "extras \u{00b7} narrow screens drop from the bottom"),
 ];
 
 /// Column id shown at dialog row `cursor`.
@@ -71,7 +74,7 @@ pub fn stat_toggle_id(cursor: usize) -> usize {
 /// Rows of the column dialog that `view` can't display (bit i = row i).
 pub fn stat_toggles_not_in_view(view: ViewMode) -> u32 {
     if view == ViewMode::Single {
-        1 << STAT_TOGGLE_BAR_ROW | 1 << STAT_TOGGLE_EVENTS_ROW
+        1 << STAT_TOGGLE_BAR_ROW | 1 << STAT_TOGGLE_EVENTS_ROW | 1 << STAT_TOGGLE_GAUGE_ROW
     } else {
         0
     }
@@ -122,13 +125,13 @@ pub(crate) fn dialog_section_rule(
 /// single-char key symbol.
 const STAT_TOGGLE_SYMBOLS_ASCII: [&str; STAT_TOGGLE_COUNT] = [
     " ", " ", ":", " ", " ", "~", "r", "j", "v", "w", "s", "0", "1", "p", "5", "9", "%", "t", "u",
-    "d", "o", "|", "i", "q", "J", "L", "e", "l",
+    "d", "o", "|", "i", "q", "J", "L", "e", "l", "#",
 ];
 const STAT_TOGGLE_SYMBOLS: [&str; STAT_TOGGLE_COUNT] = [
     " ", " ", ":", " ", "\u{21bb}", "\u{2248}", "\u{21d5}", "\u{03b4}", "\u{21e3}", "\u{03a9}",
     "\u{00b1}", "\u{2080}", "\u{2081}", "\u{00bd}", "\u{2085}", "\u{2089}", "%", "\u{03c4}",
     "\u{2191}", "\u{2193}", "\u{25cb}", "\u{258f}", "\u{2139}", "\u{25c7}", "\u{0394}", "\u{2113}",
-    "\u{2301}", "\u{25c6}",
+    "\u{2301}", "\u{25c6}", "\u{258c}",
 ];
 
 /// (name, description) of each column dialog row, indexed by column id (not
@@ -162,12 +165,13 @@ const STAT_TOGGLE_LABELS: [(&str, &str); STAT_TOGGLE_COUNT] = [
     ("loss  ", "packet loss %"),
     ("events", "recent drops / recovery / new IP, or trend"),
     ("lately", "how well it answers now, e.g. jittery, lossy"),
+    ("gauge ", "current RTT bar to compare targets, max tick"),
 ];
 
 /// Whether column `id` is on:
 /// Ids 0-4:  identity columns (effective state from `identity`)
 /// Ids 5-8:  base stats (NOT in hidden_base)
-/// Ids 9-27: extra stats (in extra_stats; EXTRA_STAT_ALL order)
+/// Ids 9-28: extra stats (in extra_stats; EXTRA_STAT_ALL order)
 fn stat_toggle_enabled(
     id: usize,
     identity: &[bool; 5],
@@ -455,7 +459,7 @@ mod stat_toggle_order_tests {
 
     #[test]
     fn extras_rows_follow_the_display_order() {
-        // Dialog ids 9-27 are EXTRA_STAT_ALL positions; the extras section must
+        // Dialog ids 9-28 are EXTRA_STAT_ALL positions; the extras section must
         // list them in EXTRA_STAT_DISPLAY_ORDER (minus the fixed-slot ones in "row").
         let extras: Vec<_> = STAT_TOGGLE_ROW_ORDER[STAT_TOGGLE_SECTIONS[2].0..]
             .iter()
@@ -463,7 +467,10 @@ mod stat_toggle_order_tests {
             .collect();
         let want: Vec<_> = crate::cli::EXTRA_STAT_DISPLAY_ORDER
             .iter()
-            .filter(|s| !matches!(s, ExtraStat::Recent | ExtraStat::Bar | ExtraStat::Events))
+            .filter(|s| {
+                use ExtraStat::{Bar, Events, Gauge, Recent};
+                !matches!(s, Recent | Gauge | Bar | Events)
+            })
             .cloned()
             .collect();
         assert_eq!(extras, want);
@@ -552,9 +559,9 @@ mod stat_toggle_order_tests {
         };
         // Match the name column ("] name    ") so words in descriptions don't hit.
         let order: Vec<String> = [
-            "mode", "res", "", "events", "recent", "bar", "avg", "range", "jitter", "drops", "",
-            "loss", "lately", "quality", "p01", "p99", "mtr", "srtt", "std", "jitpct", "seen",
-            "lost", "status",
+            "mode", "res", "", "events", "recent", "gauge", "bar", "avg", "range", "jitter",
+            "drops", "", "loss", "lately", "quality", "p01", "p99", "mtr", "srtt", "std", "jitpct",
+            "seen", "lost", "status",
         ]
         .iter()
         .enumerate()

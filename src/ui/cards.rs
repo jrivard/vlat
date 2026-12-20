@@ -79,7 +79,7 @@ fn grid_geometry(area_w: u16, n_targets: u16) -> (u16, u16) {
 }
 
 /// Number of stat *cells* a card will draw given the active column selection:
-/// visible base stats plus enabled numerical extras (recent/bar are their own rows).
+/// visible base stats plus enabled numerical extras (recent/gauge/bar are their own rows).
 fn stat_cell_count(args: &Args) -> usize {
     let base = [
         BaseStat::Avg,
@@ -120,7 +120,7 @@ fn stat_cell_count(args: &Args) -> usize {
 }
 
 /// Content-fit outer panel height for the given inner width and column selection:
-/// border (2) + RTT row (1) + optional recent/range rows + stat rows, clamped.
+/// border (2) + RTT row (1) + optional recent/gauge/range rows + stat rows, clamped.
 fn panel_height(args: &Args, panel_w: u16) -> u16 {
     let inner_w = panel_w.saturating_sub(2) as usize;
     let per_row = if inner_w >= 18 { 2 } else { 1 };
@@ -135,14 +135,15 @@ fn panel_height(args: &Args, panel_w: u16) -> u16 {
     } else {
         0
     };
-    let content = 1 + recent + bar + stat_rows; // inner rows
+    let gauge = u16::from(args.extra_stats.contains(&ExtraStat::Gauge));
+    let content = 1 + recent + gauge + bar + stat_rows; // inner rows
     (content + 2).clamp(MIN_PANEL_H, MAX_PANEL_H)
 }
 
 /// Build the ordered list of stat cells (label or "", value, value-style) shown
 /// below the sparklines.  Mirrors the column system: visible base stats first (avg,
 /// range, jitter, loss), then the enabled `extra_stats` in display order.  The
-/// `Recent`/`Bar` extras are handled as dedicated rows by the caller, not here.
+/// `Recent`/`Gauge`/`Bar` extras are handled as dedicated rows by the caller, not here.
 fn stat_cells(
     state: &TargetState,
     args: &Args,
@@ -393,6 +394,12 @@ fn render_panel(
             Paragraph::new(truncate_line(Line::from(spans), inner_w)),
             row_rect!(),
         );
+    }
+
+    // ── Gauge (gated on the `gauge` column) ───────────────────────────────────
+    if args.extra_stats.contains(&ExtraStat::Gauge) && row < inner_h {
+        let gauge = super::layout::gauge_spans(state, args, shared_scale, inner_w);
+        frame.render_widget(Paragraph::new(Line::from(gauge)), row_rect!());
     }
 
     // ── Range bar (gated on the `bar` column) ─────────────────────────────────

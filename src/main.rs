@@ -115,6 +115,7 @@ fn print_explain() {
     explain_columns(st);
     explain_trend(st);
     explain_range_bar(st);
+    explain_gauge(st);
     explain_timeline(st);
     explain_views(st);
     explain_window(st);
@@ -330,6 +331,19 @@ fn explain_range_bar(st: ExplainStyle) {
         st.dim("•··")
     );
     println!("  X    most recent probe was a drop");
+}
+
+/// --explain: The gauge column.
+fn explain_gauge(st: ExplainStyle) {
+    println!();
+    println!("{}", st.hdr("Gauge (gauge column, off by default):"));
+    println!("  {}    {}", st.grn("█████████▍"), st.dim("|"));
+    println!("  Length = current RTT, on one scale for all targets, so rows compare.");
+    println!("  Color = against the target's own usual RTT, as in the rtt column.");
+    println!(
+        "  {}  highest RTT in the window, when past the end of the bar",
+        st.dim("|")
+    );
 }
 
 /// --explain: The timeline.

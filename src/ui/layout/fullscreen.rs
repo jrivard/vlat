@@ -21,8 +21,8 @@ use crate::state::TargetState;
 use crate::ui::{
     trim_range_bar,
     widgets::{
-        build_current_rtt_spans, build_range_bar_spans, build_target_sparkline_spans,
-        render_area_graph, render_area_graph_multi,
+        build_current_rtt_spans, build_gauge_spans, build_range_bar_spans,
+        build_target_sparkline_spans, render_area_graph, render_area_graph_multi,
     },
     Theme,
 };
@@ -542,12 +542,12 @@ pub fn build_xaxis_line<'a>(s: &TargetState, args: &Args, total_width: usize) ->
 }
 
 /// What follows the status badge on a list-style row: the current RTT, then
-/// the recent-trend circles and the range bar when they have room.
+/// the recent-trend circles, the gauge and the range bar when they have room.
 pub(in crate::ui) fn row_post_badge(
     state: &TargetState,
     args: &Args,
     cw: &crate::ui::ColWidths,
-    (circles_w, bar_w): (usize, usize),
+    (circles_w, gauge_w, bar_w): (usize, usize, usize),
     shared_scale: f64,
     show_col_keys: bool,
 ) -> Vec<Span<'static>> {
@@ -562,6 +562,10 @@ pub(in crate::ui) fn row_post_badge(
             shared_scale,
         ));
     }
+    if gauge_w > 0 {
+        post_badge.push(Span::raw(" "));
+        post_badge.extend(gauge_spans(state, args, shared_scale, gauge_w));
+    }
     if bar_w > 0 {
         post_badge.push(Span::raw(" "));
         post_badge.extend(trim_range_bar(build_range_bar_spans(
@@ -574,6 +578,21 @@ pub(in crate::ui) fn row_post_badge(
         )));
     }
     post_badge
+}
+
+/// The `gauge` column, its tick at the same max as the `range` column's.
+pub(in crate::ui) fn gauge_spans(
+    state: &TargetState,
+    args: &Args,
+    shared_scale: f64,
+    width: usize,
+) -> Vec<Span<'static>> {
+    let max = if args.is_window() {
+        state.win_max()
+    } else {
+        state.life_max()
+    };
+    build_gauge_spans(state, args.ascii, shared_scale, &args.theme, width, max)
 }
 
 #[cfg(test)]
