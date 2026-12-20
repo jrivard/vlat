@@ -38,6 +38,8 @@ pub struct HeaderLineOpts<'a> {
     pub badge_pad_w: usize,
     pub max_width: u16,
     pub show_trailing_trend: bool,
+    /// Show the IP-change counter.
+    pub show_ip_changes: bool,
 }
 
 pub fn build_header_line<'a>(s: &TargetState, args: &Args, opts: &HeaderLineOpts) -> Line<'a> {
@@ -51,6 +53,7 @@ pub fn build_header_line<'a>(s: &TargetState, args: &Args, opts: &HeaderLineOpts
         badge_pad_w,
         max_width,
         show_trailing_trend,
+        show_ip_changes,
     } = opts;
     let label_style = if s.threshold_flash > 0 && s.threshold_flash % 2 == 1 {
         Style::default()
@@ -91,7 +94,14 @@ pub fn build_header_line<'a>(s: &TargetState, args: &Args, opts: &HeaderLineOpts
         (max_width as usize).saturating_sub(used)
     };
     push_header_identity(&mut spans, s, args, label_style, exec_avail);
-    push_header_indicators(&mut spans, s, args, tick_count, show_trailing_trend);
+    push_header_indicators(
+        &mut spans,
+        s,
+        args,
+        tick_count,
+        show_trailing_trend,
+        show_ip_changes,
+    );
 
     // Log indicator (first target only)
     if !log_fmt.is_empty() {
@@ -166,6 +176,7 @@ fn push_header_indicators(
     args: &Args,
     tick_count: u64,
     show_trailing_trend: bool,
+    show_ip_changes: bool,
 ) {
     // Resolving spinner (shown while DNS lookup is in flight)
     if s.resolving {
@@ -173,14 +184,10 @@ fn push_header_indicators(
         spans.push(resolving_span(tick_count, args));
     }
 
-    // IP change counter - auto: only shown when > 1 (single re-resolve is unremarkable);
-    // forced on/off via --columns resolve / the 'c' dialog.
-    if args.column_vis.resolve.unwrap_or(s.ip_changes > 1) {
-        let arrow = if args.ascii { "~" } else { "\u{21bb}" };
-        spans.push(Span::styled(
-            format!("  {}{}", arrow, s.ip_changes),
-            Style::default().fg(args.theme.ip_change),
-        ));
+    // IP change counter - off unless asked for (--columns resolve / the 'c' dialog).
+    if show_ip_changes {
+        spans.push(Span::raw("  "));
+        spans.extend(ip_changes_spans(s, args.ascii, 0));
     }
 
     // MTR trend spark (trailing - suppressed when compact mode puts it at the front)

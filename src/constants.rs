@@ -47,9 +47,9 @@ pub const SESSION_SAVE_SECS: u64 = 60; // periodic session-save interval
 // explicit --summary-json-interval is given.
 pub const SUMMARY_JSON_DEFAULT_SECS: u64 = 5;
 
-// Events column (ui/events_cell.rs): events are remembered for EVENT secs (IP
-// changes, rarer and easier to miss, for IP_EVENT). A glyph's look follows how
-// long it has shown what it shows now - not the event's age - so a steady
+// Events column (ui/events_cell.rs): every event is gone EVENT secs after it
+// happened, so the whole fade below has to fit in that. A drop counts as
+// repeated if another began within REPEAT secs. A glyph's look follows how long it has shown what it shows now - not the event's age - so a steady
 // state (an ongoing outage, a lasting trend) goes quiet. On a change the glyph
 // blinks inverse once for FLASH secs (events only; the UI runs at the fast tick
 // meanwhile so the blink is crisp), then steps on a shared BEAT that every row
@@ -57,12 +57,12 @@ pub const SUMMARY_JSON_DEFAULT_SECS: u64 = 5;
 // holds plain, turns to a lighter glyph shape at MID_BEAT, and to the lightest
 // shape, dimmed, at LIGHT_BEAT.
 pub const EVENTS_FLASH_SECS: f64 = 0.6;
-pub const EVENTS_BEAT_SECS: f64 = 2.0;
-pub const EVENTS_PULSE_BEATS: u64 = 4;
-pub const EVENTS_MID_BEAT: u64 = 6;
-pub const EVENTS_LIGHT_BEAT: u64 = 9;
-pub const EVENTS_EVENT_SECS: f64 = 30.0;
-pub const EVENTS_IP_EVENT_SECS: f64 = 60.0;
+pub const EVENTS_BEAT_SECS: f64 = 1.0;
+pub const EVENTS_PULSE_BEATS: u64 = 2;
+pub const EVENTS_MID_BEAT: u64 = 3;
+pub const EVENTS_LIGHT_BEAT: u64 = 4;
+pub const EVENTS_EVENT_SECS: f64 = 5.0;
+pub const EVENTS_REPEAT_SECS: f64 = 30.0;
 
 // Overdue (`TargetState::is_overdue`): an up target that has gone quiet but
 // hasn't timed out yet. A probe is late after srtt + 4 x rttvar (TCP's

@@ -18,7 +18,7 @@
 //! (the UP column already says up/down, and ticking ages are noise).
 //!
 //!   glyph = what happened    ✕ drop · ⤴ back after an outage · ⇄ new IP
-//!   count = how bad          ✕ one drop event · ✕✕ two or more · ✕✕✕ outage
+//!   count = how bad          ✕ one drop event · ✕✕ two within `EVENTS_REPEAT_SECS` · ✕✕✕ outage
 //!   look  = how new          one inverse blink, then steps on a shared beat:
 //!                            bold/plain pulse → plain → lighter shape → lightest, dim
 //!                            (✕ → × → ˣ · ⤴ → ↑ → ˄ · ⇄ → ↔)
@@ -39,15 +39,18 @@
 //! UP column already says it is down. `◷` (`.` in ASCII) shows only until the
 //! target's first result. `?` replaces the `·` or arrow while replies are
 //! overdue: an early sign of an outage, before any probe has timed out.
+//!
+//! `↻` (`~` in ASCII) marks a DNS re-resolve: bold during the lookup, then plain
+//! for `EVENTS_EVENT_SECS`. It's routine, so it never blinks, and it gives way
+//! to `⇄` (which already says there was a lookup), to `?` and to a full cell.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::constants::{
-    EVENTS_BEAT_SECS, EVENTS_EVENT_SECS, EVENTS_FLASH_SECS, EVENTS_IP_EVENT_SECS,
-    EVENTS_LIGHT_BEAT, EVENTS_MID_BEAT, EVENTS_PULSE_BEATS, GRADE_OUTAGE_MIN_DROPS,
+    EVENTS_BEAT_SECS, EVENTS_EVENT_SECS, EVENTS_FLASH_SECS, EVENTS_LIGHT_BEAT, EVENTS_MID_BEAT,
+    EVENTS_PULSE_BEATS, EVENTS_REPEAT_SECS, GRADE_OUTAGE_MIN_DROPS,
 };
-// (EVENTS_IP_EVENT_SECS only bounds how long the ⇄ shows; its look fades like the rest.)
 use crate::state::{MtrTrend, TargetState};
 use crate::time::Instant;
 use std::sync::OnceLock;
@@ -77,6 +80,10 @@ pub enum Part {
     Drop(Clock),
     Recovered(Clock),
     IpChanged(Clock),
+    /// A DNS re-resolve: still running, or just finished.
+    Resolved {
+        running: bool,
+    },
     Trend {
         trend: MtrTrend,
         clock: Clock,
@@ -201,16 +208,14 @@ pub fn events_cell(s: &TargetState, now: Instant, trend: MtrTrend, ascii: bool) 
     let steady_outage = in_outage && !outage;
     let severity: u8 = if outage {
         3
-    } else if steady_outage {
+    } else if steady_outage || !within(s.last_drop_at, EVENTS_EVENT_SECS) {
         0
-    } else if within(s.last_drop_events[1], EVENTS_EVENT_SECS) {
+    } else if within(s.last_drop_events[1], EVENTS_REPEAT_SECS) {
         2
-    } else if within(s.last_drop_at, EVENTS_EVENT_SECS) {
-        1
     } else {
-        0
+        1
     };
-    let ip = within(s.ip_changed_at, EVENTS_IP_EVENT_SECS);
+    let ip = within(s.ip_changed_at, EVENTS_EVENT_SECS);
 
     // Note what each group shows now; restart its clock when that changed.
     // Keys are 0 while a group is hidden, so reappearing counts as a change.
@@ -249,8 +254,13 @@ pub fn events_cell(s: &TargetState, now: Instant, trend: MtrTrend, ascii: bool) 
     if ip && parts.len() < EVENTS_CELL_W {
         parts.push(Part::IpChanged(clocks[G_IP]));
     }
+    let re_resolved = s.resolving || within(s.re_resolved_at, EVENTS_EVENT_SECS);
     if parts.is_empty() && s.overdue {
         parts.push(Part::Overdue);
+    } else if re_resolved && !ip && parts.len() < EVENTS_CELL_W {
+        parts.push(Part::Resolved {
+            running: s.resolving,
+        });
     } else if parts.is_empty() {
         // Steady unless the trend changed recently: an arrow is news, a
         // long-standing slope (or a trend still warming up) is not.
@@ -285,6 +295,8 @@ impl Part {
             (Part::Recovered(_), true) => "+",
             (Part::IpChanged(c), false) => ["\u{21c4}", "\u{2194}", "\u{2194}"][c.shape()], // ⇄ ↔ ↔
             (Part::IpChanged(_), true) => "*",
+            (Part::Resolved { .. }, false) => "\u{21bb}", // ↻
+            (Part::Resolved { .. }, true) => "~",
             (Part::Trend { trend, .. }, _) => match (trend, ascii) {
                 (MtrTrend::SteepUp | MtrTrend::GentleUp, false) => "\u{2198}",
                 (MtrTrend::SteepDown | MtrTrend::GentleDown, false) => "\u{2197}",
@@ -324,6 +336,10 @@ impl Part {
             Part::Drop(c) => fade(c, theme.drop_color, true),
             Part::Recovered(c) => fade(c, theme.rtt_good, true),
             Part::IpChanged(c) => fade(c, theme.ip_change, true),
+            Part::Resolved { running: true } => Style::default()
+                .fg(theme.resolving)
+                .add_modifier(Modifier::BOLD),
+            Part::Resolved { running: false } => Style::default().fg(theme.resolving),
             Part::Trend { trend, clock } => match trend {
                 MtrTrend::WarmingUp | MtrTrend::Flat => dim,
                 MtrTrend::SteepUp | MtrTrend::GentleUp => fade(clock, theme.rtt_warn, false),
@@ -432,7 +448,7 @@ mod tests {
         for (pattern, trend, want) in [
             ("..........", MtrTrend::Flat, "?"),
             ("..........", MtrTrend::GentleUp, "?"),
-            (".....x....", MtrTrend::Flat, "X"),
+            (".....x..", MtrTrend::Flat, "X"),
         ] {
             let (mut s, now) = run(pattern);
             s.overdue = true;
@@ -442,8 +458,33 @@ mod tests {
 
     #[test]
     fn one_drop_then_expires() {
-        assert_eq!(text(".....x....", 0), "X");
-        assert_eq!(text(".....x....", 30), ".");
+        assert_eq!(text(".....x..", 0), "X");
+        assert_eq!(text(".....x..", 30), ".");
+    }
+
+    #[test]
+    fn no_event_outlasts_the_event_span() {
+        // Drops, repeated drops, an outage, a recovery; all with a new IP too.
+        for pattern in ["....x", "..x.x", "..xxx", ".xxx."] {
+            let (mut s, _) = run(pattern);
+            let last = s.last_drop_at.max(s.recovered_at).unwrap();
+            (s.ip_changed_at, s.re_resolved_at) = (Some(last), Some(last));
+            let at = |secs: f64| {
+                let t = last + Duration::from_secs_f64(secs);
+                events_cell(&s, t, MtrTrend::Flat, true).text()
+            };
+            assert_ne!(at(EVENTS_EVENT_SECS - 0.1), ".", "{pattern}");
+            assert_eq!(at(EVENTS_EVENT_SECS), ".", "{pattern}");
+        }
+        // The fade finishes while the glyph is still there to be seen.
+        assert!(EVENTS_LIGHT_BEAT as f64 * EVENTS_BEAT_SECS < EVENTS_EVENT_SECS);
+    }
+
+    #[test]
+    fn a_drop_is_repeated_if_the_last_was_recent_though_no_longer_shown() {
+        assert_eq!(text("..x..........x..", 0), "XX");
+        let long_ago = format!("..x{}x..", ".".repeat(EVENTS_REPEAT_SECS as usize));
+        assert_eq!(text(&long_ago, 0), "X");
     }
 
     #[test]
@@ -465,7 +506,7 @@ mod tests {
     #[test]
     fn severity_holds_against_a_later_blip() {
         // Outage, recovery, then a lone drop: still reads as the outage story.
-        assert_eq!(text("..xxx....x..", 0), "XX+");
+        assert_eq!(text("..xxx.x.", 0), "XX+");
     }
 
     #[test]
@@ -474,14 +515,46 @@ mod tests {
     }
 
     #[test]
-    fn ip_change_fits_beside_drops_and_lingers() {
-        let (mut s, now) = run(".....x....");
+    fn ip_change_fits_beside_drops() {
+        let (mut s, now) = run(".....x..");
         s.ip_changed_at = Some(now);
         assert_eq!(events_cell(&s, now, MtrTrend::Flat, true).text(), "X*");
         assert_eq!(
-            events_cell(&s, now + Duration::from_secs(45), MtrTrend::Flat, true).text(),
+            events_cell(&s, now + Duration::from_secs(3), MtrTrend::Flat, true).text(),
             "*"
         );
+    }
+
+    #[test]
+    fn re_resolve_shows_during_the_lookup_and_briefly_after() {
+        let (mut s, now) = run("..........");
+        s.resolving = true;
+        assert_eq!(
+            events_cell(&s, now, MtrTrend::Flat, false).text(),
+            "\u{21bb}"
+        );
+        s.resolving = false;
+        s.re_resolved_at = Some(now);
+        assert_eq!(events_cell(&s, now, MtrTrend::Flat, true).text(), "~");
+        assert!(!flashing(&s, now), "routine, so it doesn't blink");
+        let later = now + Duration::from_secs_f64(EVENTS_EVENT_SECS);
+        assert_eq!(events_cell(&s, later, MtrTrend::Flat, true).text(), ".");
+    }
+
+    #[test]
+    fn re_resolve_gives_way_to_bigger_news() {
+        for (pattern, ip_changed, overdue, want) in [
+            (".....x..", false, false, "X~"),
+            ("..........", true, false, "*"),
+            ("..........", false, true, "?"),
+            ("..xxxx..", false, false, "XX+"),
+        ] {
+            let (mut s, now) = run(pattern);
+            s.re_resolved_at = Some(now);
+            s.ip_changed_at = ip_changed.then_some(now);
+            s.overdue = overdue;
+            assert_eq!(events_cell(&s, now, MtrTrend::Flat, true).text(), want);
+        }
     }
 
     fn style_at(s: &TargetState, now: Instant) -> Style {
@@ -504,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_change_pops_again() {
-        let (s, now) = run("..x.....");
+        let (s, now) = run("..x..");
         style_at(&s, now); // first sight: x
         let later = now + Duration::from_secs(20);
         assert!(style_at(&s, later).add_modifier.contains(Modifier::DIM));
@@ -534,7 +607,8 @@ mod tests {
 
     #[test]
     fn blinks_once_then_pulses_and_lightens_on_the_beat() {
-        let (s, now) = run(".....x....");
+        let (mut s, now) = run(".....x");
+        s.last_drop_at = Some(now); // leaves the whole span to fade in
         let theme = Theme::default();
         let first = cell_at(&s, now, false);
         assert_eq!(first.text(), "\u{2715}");
@@ -572,10 +646,8 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::DIM)
         };
-        // Pulse after the blink: (bold,) plain, bold, plain.
+        // Pulse after the blink: (bold,) plain.
         assert!(!bold(&at_beats(1)));
-        assert!(bold(&at_beats(2)));
-        assert!(!bold(&at_beats(3)));
         // Holds the full glyph, plain, then lighter shapes.
         let hold = at_beats(EVENTS_PULSE_BEATS);
         assert_eq!(hold.text(), "\u{2715}");
@@ -590,8 +662,8 @@ mod tests {
     fn rows_step_on_the_same_beat() {
         // Two targets whose drops were first seen 0.7s apart cross each beat
         // boundary in the same frame.
-        let (a, now) = run(".....x....");
-        let (b, _) = run(".....x....");
+        let (a, now) = run(".....x..");
+        let (b, _) = run(".....x..");
         cell_at(&a, now, true);
         cell_at(&b, now + Duration::from_millis(700), true);
         let mut t = now + Duration::from_millis(700);

@@ -485,6 +485,7 @@ fn render_two_row_headers(
             badge_pad_w,
             max_width: chunks[row * 2].width,
             show_trailing_trend: false,
+            show_ip_changes: args.column_vis.show_resolve(),
         };
         let header = widgets::build_header_line(state, args, &opts);
         let header = Line::from(lead_row_spans(header.spans, slot, ctx, true));
@@ -1073,21 +1074,14 @@ fn rtt_split(s: &str) -> (usize, usize) {
     }
 }
 
-/// Width of the ip-changes (resolve counter) slot, honouring a forced visibility
-/// override from --columns / the 'c' dialog. 0 = column absent. Minimum content
-/// width of 4 keeps the "res" column-key label from colliding with "up".
-pub fn ip_changes_slot_width(vis: Option<bool>, max_chg: u32) -> usize {
-    let w = 2 + max_chg.to_string().len().max(2);
-    match vis {
-        Some(false) => 0,
-        Some(true) => w,
-        None => {
-            if max_chg > 1 {
-                w
-            } else {
-                0
-            }
-        }
+/// Width of the ip-changes (resolve counter) slot: glyph, number and a trailing
+/// space. 0 = column absent. Two digits at least, which keeps the "res"
+/// column-key label from colliding with "up".
+pub fn ip_changes_slot_width(show: bool, max_chg: u32) -> usize {
+    if show {
+        2 + max_chg.to_string().len().max(2)
+    } else {
+        0
     }
 }
 
@@ -1220,7 +1214,7 @@ fn extra_stat_bit(stat: &ExtraStat) -> Option<u32> {
 
 /// Returns a bitmask (one bit per dialog row index 0–20) where a set bit means
 /// the column is enabled but currently has no data to display across all targets.
-/// Bit 4 (resolve): set when the auto-show condition is not met (ip_changes <= 1 for all).
+/// Bit 4 (resolve): set when no target's address has changed.
 /// Bits 5–7 = avg/range/jitter (set when the window is empty).
 /// Bit 8 = drops (set when no drops have occurred in the rolling window).
 /// Bits 9–19 = extra numerical stats (stat-specific checks; 19 = last).
@@ -1245,12 +1239,9 @@ pub fn compute_no_data(
     let any_cv = states.iter().any(|s| s.win_cv() > 0.0);
     let any_seen = states.iter().any(|s| s.last_up.is_some());
     let any_lost = states.iter().any(|s| s.last_drop_at.is_some());
-    // Use > 1 to match the auto-show condition in ip_changes_slot_width / identity_column_states.
-    let any_resolve = states.iter().any(|s| s.ip_changes > 1);
+    let any_resolve = states.iter().any(|s| s.ip_changes > 0);
     let any_drops = states.iter().any(|s| s.win_drops > 0);
 
-    // Bit 4: resolve auto-show condition not met (ip_changes <= 1 for all targets).
-    // Shown regardless of the enabled state so the Ø appears on the auto-hidden row.
     if !any_resolve {
         mask |= 1 << 4;
     }

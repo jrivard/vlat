@@ -111,6 +111,7 @@ fn print_explain() {
     println!("{}", st.hdr("OUTPUT LEGEND"));
 
     explain_numerical_stats(st);
+    explain_events_column(st);
     explain_columns(st);
     explain_trend(st);
     explain_range_bar(st);
@@ -203,11 +204,20 @@ fn explain_numerical_stats(st: ExplainStyle) {
         "    {}  status  verdict, loss record and coverage, e.g. lossy, worsening  (*)",
         st.bld("ℹ")
     );
-    println!("    {}  events  last 30s: ✕ / ✕✕ / ✕✕✕ (drop / repeated / outage), ✕✕⤴ (recovered), ⇄ (new IP), ↘ ↗ (trend changed); ? replies overdue, not timed out yet; else · steady; ◷ warming up", st.bld("⌁"));
     println!(
-        "         a changed glyph blinks once, then pulses and lightens on a 2s beat: ✕ → × → ˣ"
+        "    {}  events  what just happened, as glyphs (explained below)",
+        st.bld("⌁")
     );
     println!("    (*) {}", vlat::ui::dialogs::TEXT_COLUMNS_WINDOW_NOTE);
+}
+
+/// --explain: The events column's glyphs.
+fn explain_events_column(st: ExplainStyle) {
+    println!();
+    println!("  {}", vlat::ui::dialogs::events_column_title(false));
+    for (glyph, text) in vlat::ui::dialogs::events_column_notes(false) {
+        println!("    {}  {}", st.bld(&format!("{glyph:<5}")), text);
+    }
 }
 
 /// --explain: cv vs jitpct, and the identity columns.
@@ -240,7 +250,7 @@ fn explain_columns(st: ExplainStyle) {
         st.bld("addr")
     );
     println!(
-        "    {}  DNS re-resolve counter ↻N  (auto: shown after 2+ IP changes)",
+        "    {}  DNS re-resolve counter ↻N  (off by default)",
         st.bld("resolve")
     );
     println!(

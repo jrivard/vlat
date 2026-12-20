@@ -1260,8 +1260,8 @@ pub enum BaseStat {
 
 /// Forced visibility for the identity columns on the target row.
 /// `None` = automatic: the column follows its built-in conditional display rule
-/// (mode badge with mixed modes, port when non-default, resolve counter after
-/// 2+ IP changes, …). `Some(bool)` = forced on/off via --columns or the 'c' dialog.
+/// (mode badge with mixed modes, port when non-default, …; the resolve counter
+/// is simply off). `Some(bool)` = forced on/off via --columns or the 'c' dialog.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ColumnVis {
     pub mode: Option<bool>,
@@ -1269,6 +1269,14 @@ pub struct ColumnVis {
     pub port: Option<bool>,
     pub addr: Option<bool>,
     pub resolve: Option<bool>,
+}
+
+impl ColumnVis {
+    /// Whether the DNS re-resolve counter shows: only when asked for, as the
+    /// events column already marks address changes.
+    pub fn show_resolve(&self) -> bool {
+        self.resolve.unwrap_or(false)
+    }
 }
 
 /// Column values accepted by --columns: identity columns, stat columns, and pseudo-values.
@@ -1288,7 +1296,7 @@ pub enum ExtraStat {
     Port,
     /// Resolved IP address column (auto: always shown)
     Addr,
-    /// DNS re-resolve counter, e.g. \u{21bb}3 (auto: shown after 2+ IP changes)
+    /// DNS re-resolve counter, e.g. \u{21bb}3 (off by default)
     Resolve,
     /// Mean time to reliability: avg / (1 − loss) - blends latency and loss  (Ω / w)
     Mtr,
@@ -1338,11 +1346,12 @@ pub enum ExtraStat {
     /// Packet loss as a percentage, over the window or lifetime like the other
     /// numbers; finer precision than the status text, e.g. "0.25%"  (ℓ / L)
     Loss,
-    /// What happened in the last 30s, as glyphs that fade with age: ✕ drop,
-    /// ✕✕ repeated drops, ✕✕✕ outage, ✕✕⤴ recovered from one, ⇄ new IP;
+    /// What happened in the last 5s, as glyphs that fade with age: ✕ drop,
+    /// ✕✕ repeated drops (within 30s), ✕✕✕ outage, ✕✕⤴ recovered from one, ⇄ new IP,
+    /// ↻ DNS re-resolved;
     /// ↘ ↗ latency+loss trend changed; ? replies overdue, but not timed out yet
     /// (the up/down badge reads ??); otherwise · when steady (including an
-    /// outage older than 30s), or ◷ until the first reply  (!)
+    /// outage older than 5s), or ◷ until the first reply  (!)
     Events,
 }
 

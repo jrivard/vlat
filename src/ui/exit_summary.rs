@@ -35,7 +35,7 @@
 //!   only when the terminal is too narrow.
 //! - Line 3 is the counts: sent, received, then dup and address changes
 //!   when there were any. (Address changes live here rather than as line 1's
-//!   `↻N` counter, which only appears from 2 changes on.)
+//!   `↻N` counter, which is off by default.)
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -245,21 +245,16 @@ fn exit_head_line(
             badge_pad_w: mode_label.len(),
             max_width: term_w.saturating_sub(INDENT) as u16,
             show_trailing_trend: false,
+            show_ip_changes: false, // line 3 says it in words
         };
         let header = build_header_line(&s, args, &opts);
         // Drop the 2-col lead it opens with (the wordmark's space already
-        // separates) and the `↻N` IP-change counter, which line 3 says in words.
-        // It's the ip_change-colored span opening with the counter's glyph.
-        let arrow = if args.ascii { "~" } else { "\u{21bb}" };
-        let is_counter = |sp: &Span| {
-            sp.style.fg == Some(theme.ip_change) && sp.content.trim_start().starts_with(arrow)
-        };
+        // separates).
         head.extend(
             header
                 .spans
                 .into_iter()
                 .skip(1)
-                .filter(|sp| !is_counter(sp))
                 .map(|sp| Span::styled(sp.content.into_owned(), sp.style)),
         );
     }
@@ -483,7 +478,7 @@ mod tests {
         let t = text(&single_exit_lines(&s, "icmp", &args(&[]), "40s", 120));
         assert_eq!(t[2], "      sent 40  received 39  address changes 1");
         // Said once: line 1 drops the header's counter, even where the live view
-        // would show it (2+ changes, or forced on with --columns resolve).
+        // would show it (--columns resolve).
         s.ip_changes = 3;
         for extra in [&[][..], &["--columns", "default,resolve"][..]] {
             let t = text(&single_exit_lines(&s, "icmp", &args(extra), "40s", 120));

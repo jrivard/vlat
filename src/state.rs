@@ -260,6 +260,8 @@ pub struct TargetState {
     pub recovered_at: Option<Instant>,
     /// When DNS re-resolution last moved the target to a different IP.
     pub ip_changed_at: Option<Instant>,
+    /// When a repeat DNS lookup last succeeded, whether or not the IP changed.
+    pub re_resolved_at: Option<Instant>,
 
     /// Wall-clock time the very first probe was sent. Drives the elapsed-wait
     /// display in the single-target view's compact pre-reply line.
@@ -670,6 +672,7 @@ impl TargetState {
             recovered_at: None,
             last_outage_at: None,
             ip_changed_at: None,
+            re_resolved_at: None,
             first_sent_at: None,
             first_success_idx: None,
             last_success_idx: None,

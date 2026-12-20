@@ -60,6 +60,78 @@ fn fmt_secs_short(secs: u64) -> String {
     }
 }
 
+/// Heading of the events column's section, shared like `events_column_notes`.
+pub fn events_column_title(ascii: bool) -> String {
+    format!(
+        "Events column (headed {}) {} what just happened to each target:",
+        crate::ui::events_cell::events_header(ascii),
+        if ascii { "-" } else { "\u{2014}" }
+    )
+}
+
+/// What the events column's glyphs mean, shared by `vlat --explain` and the
+/// in-app explain dialog: (glyph, text) rows; an empty glyph continues the row
+/// above. Times come from `constants.rs` so the text can't drift.
+pub fn events_column_notes(ascii: bool) -> Vec<(&'static str, String)> {
+    use crate::constants::*;
+    let g = |plain: &'static str, uni: &'static str| if ascii { plain } else { uni };
+    let event = fmt_secs_short(EVENTS_EVENT_SECS as u64);
+    let repeat = fmt_secs_short(EVENTS_REPEAT_SECS as u64);
+    let beat = fmt_secs_short(EVENTS_BEAT_SECS as u64);
+    let mut notes = vec![
+        (g("X", "\u{2715}"), "a drop".into()),
+        (
+            g("XX", "\u{2715}\u{2715}"),
+            format!("repeated drops: another began less than {repeat} before"),
+        ),
+        (
+            g("XXX", "\u{2715}\u{2715}\u{2715}"),
+            format!("an outage: {GRADE_OUTAGE_MIN_DROPS}+ drops in a row"),
+        ),
+        (
+            g("XX+", "\u{2715}\u{2715}\u{2934}"),
+            "recovered from an outage".into(),
+        ),
+        (
+            g("*", "\u{21c4}"),
+            "DNS moved the target to a new IP".into(),
+        ),
+        (
+            g("~", "\u{21bb}"),
+            "DNS is being re-resolved, or just was".into(),
+        ),
+        (
+            g("v ^", "\u{2198} \u{2197}"),
+            "latency+loss trend turned worse / better".into(),
+        ),
+        ("?", "replies are overdue, but not timed out yet".into()),
+        (
+            g(".", "\u{00b7}"),
+            format!("steady: nothing new (or an outage older than {event})"),
+        ),
+    ];
+    if ascii {
+        notes[8].1.push_str(", or no result yet");
+    } else {
+        notes.push(("\u{25f7}", "waiting for the first result".into()));
+    }
+    notes.push((
+        "",
+        format!("Events show for {event}. Drops, recoveries and new IPs blink once, then fade"),
+    ));
+    notes.push(("", format!("in {beat} steps:")));
+    notes.push((
+        "",
+        g(
+            "X, then x; + and * only dim",
+            "\u{2715} \u{2192} \u{00d7} \u{2192} \u{02e3}   \u{2934} \u{2192} \u{2191} \u{2192} \u{02c4}   \u{21c4} \u{2192} \u{2194}",
+        )
+        .into(),
+    ));
+    notes.push(("", "Not shown in the single view.".into()));
+    notes
+}
+
 /// The "cv vs jitpct" note shared by `vlat --explain` and the in-app explain
 /// dialog: (bold term, text) rows; an empty term continues the row above.
 /// Thresholds come from `constants.rs` so the text can't drift from the grade.
@@ -179,6 +251,7 @@ pub fn explain_content_lines(ascii: bool, theme: &Theme) -> Vec<Line<'static>> {
 
     explain_numerical_stats(&mut lines, ascii, st);
     explain_stat_columns(&mut lines, ascii, st);
+    explain_events_column(&mut lines, ascii, st);
     explain_identity_columns(&mut lines, st);
     explain_trend_direction(&mut lines, ascii, st);
     explain_response_history(&mut lines, ascii, st);
@@ -298,7 +371,7 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
             ("q", "quality", "the same verdict over the whole window; never degraded"),
             ("J", "jitpct", "relative jitter: median jitter / median RTT %  (~ = too soon)"),
             ("L", "loss  ", "packet loss %  (~ = nothing sent yet)"),
-            ("e", "events", "last 30s: X / XX / XXX (drop / repeated / outage), XX+ (recovered), * (new IP), v ^ (trend changed); ? replies overdue, not timed out yet; else . steady; blinks once when it changes, then X fades to x"),
+            ("e", "events", "what just happened, as glyphs (on by default; explained below)"),
         ] {
             lines.push(Line::from(vec![raw("    "), span(sym, bld), raw("  "), raw(format!("{name:<7}")), raw("  "), raw(desc)]));
         }
@@ -320,7 +393,7 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
             ("\u{25c7}", "quality", "the same verdict over the whole window; never degraded"),
             ("\u{0394}", "jitpct", "relative jitter: median jitter / median RTT %  (~ = too soon)"),
             ("\u{2113}", "loss  ", "packet loss %  (~ = nothing sent yet)"),
-            ("\u{2301}", "events", "last 30s: \u{2715} / \u{2715}\u{2715} / \u{2715}\u{2715}\u{2715} (drop / repeated / outage), \u{2715}\u{2715}\u{2934} (recovered), \u{21c4} (new IP), \u{2198} \u{2197} (trend changed); ? replies overdue, not timed out yet; else \u{00b7} steady; \u{25f7} warming up; blinks once when it changes, then lightens \u{2715} \u{2192} \u{00d7} \u{2192} \u{02e3}"),
+            ("\u{2301}", "events", "what just happened, as glyphs (on by default; explained below)"),
         ] {
             lines.push(Line::from(vec![raw("    "), span(sym, bld), raw("  "), raw(format!("{name:<7}")), raw("  "), raw(desc)]));
         }
@@ -334,6 +407,20 @@ fn explain_stat_columns(lines: &mut Vec<Line<'static>>, ascii: bool, st: Explain
         lines.push(Line::from(vec![
             raw("    "),
             span(format!("{term:<7}"), bld),
+            raw("  "),
+            raw(text),
+        ]));
+    }
+}
+
+/// The events column's glyphs.
+fn explain_events_column(lines: &mut Vec<Line<'static>>, ascii: bool, st: ExplainStyles) {
+    lines.push(Line::from(""));
+    lines.push(Line::from(raw(format!("  {}", events_column_title(ascii)))));
+    for (glyph, text) in events_column_notes(ascii) {
+        lines.push(Line::from(vec![
+            raw("    "),
+            span(format!("{glyph:<5}"), st.bld),
             raw("  "),
             raw(text),
         ]));
@@ -373,7 +460,7 @@ fn explain_identity_columns(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
         ("addr   ", "resolved IP address  (auto: always shown)"),
         (
             "resolve",
-            "DNS re-resolve counter \u{21bb}N  (auto: shown after 2+ IP changes)",
+            "DNS re-resolve counter \u{21bb}N  (off by default)",
         ),
     ] {
         lines.push(Line::from(vec![
@@ -1077,6 +1164,41 @@ mod tests {
             ];
             for color in used(false).into_iter().chain(used(true)) {
                 assert!(allowed.contains(&color), "{}: {color:?}", theme.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_events_column_is_explained_without_being_clipped() {
+        for ascii in [false, true] {
+            let lines: Vec<String> = explain_content_lines(ascii, &Theme::default())
+                .iter()
+                .map(|line| line.to_string())
+                .collect();
+            let title = format!("  {}", events_column_title(ascii));
+            let start = lines.iter().position(|l| *l == title).expect("a section");
+            let notes = events_column_notes(ascii);
+            let section = &lines[start..=start + notes.len()];
+            for line in section {
+                // The dialog is 96 wide with its borders, and doesn't wrap.
+                assert!(line.chars().count() <= 94, "clipped: {line}");
+            }
+            let glyphs: &[&str] = if ascii {
+                &["X", "+", "*", "~", "v", "^", "?", "."]
+            } else {
+                &[
+                    "\u{2715}", "\u{2934}", "\u{21c4}", "\u{21bb}", "\u{2198}", "\u{2197}", "?",
+                    "\u{00b7}", "\u{25f7}",
+                ]
+            };
+            if !ascii {
+                // Each event's lighter shapes, which are what's on screen longest.
+                for faded in ["\u{00d7}", "\u{02e3}", "\u{2191}", "\u{02c4}", "\u{2194}"] {
+                    assert!(notes.iter().any(|(_, t)| t.contains(faded)), "{faded}");
+                }
+            }
+            for glyph in glyphs {
+                assert!(notes.iter().any(|(g, _)| g.contains(glyph)), "{glyph}");
             }
         }
     }

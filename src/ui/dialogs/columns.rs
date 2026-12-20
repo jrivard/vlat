@@ -321,9 +321,7 @@ pub fn draw_stat_column_toggle_dialog(
         let enabled = stat_toggle_enabled(i, identity, extra_stats, hidden_base);
         let flags = ColToggleFlags {
             narrow: enabled && (space_hidden >> i) & 1 == 1,
-            // Row 4 (resolve): no_data fires when auto-show condition isn't met (ip_changes <= 1),
-            // same moment identity[4]=false; || i==4 lets Ø appear on the auto-hidden row.
-            no_data: (no_data >> i) & 1 == 1 && (enabled || i == 4),
+            no_data: enabled && (no_data >> i) & 1 == 1,
             not_in_view: (not_in_view >> i) & 1 == 1,
         };
         body.push(stat_toggle_row(

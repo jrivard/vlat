@@ -201,7 +201,7 @@ impl ListFit {
         let badge_pad_w = crate::ui::mode_pad_w(mode_labels);
         let max_ip_chg = states.iter().map(|s| s.ip_changes).max().unwrap_or(0);
         let ip_changes_slot_w =
-            crate::ui::ip_changes_slot_width(args.column_vis.resolve, max_ip_chg);
+            crate::ui::ip_changes_slot_width(args.column_vis.show_resolve(), max_ip_chg);
         let show_drp = true;
         let show_dup = show_dups_any(states, args);
         let name_part = if col_widths.name_w > 0 {
@@ -342,8 +342,22 @@ mod row_fit_tests {
     /// Renders the list view with column keys and returns its text lines.
     fn render_list(width: u16, cols: &[&str]) -> Vec<String> {
         let (args, states) = setup(cols);
+        lines_of(&draw(width, &args, &states))
+    }
+
+    fn lines_of(buf: &ratatui::buffer::Buffer) -> Vec<String> {
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn draw(width: u16, args: &Args, states: &[TargetState]) -> ratatui::buffer::Buffer {
         let col_widths = crate::ui::compute_col_widths(
-            &states,
+            states,
             args.is_window(),
             &args.extra_stats,
             &args.hidden_base_stats,
@@ -356,7 +370,7 @@ mod row_fit_tests {
         let sort_arrows: Vec<Option<crate::ui::SortArrow>> = vec![None; HOSTS.len()];
         let dialog = crate::ui::DialogMode::None;
         let ctx = crate::ui::ViewCtx {
-            args: &args,
+            args,
             mode_labels: &mode_labels,
             col_widths: &col_widths,
             shared_scale: 50.0,
@@ -374,15 +388,26 @@ mod row_fit_tests {
             history_hint: false,
         };
         let mut terminal = Terminal::new(TestBackend::new(width, 8)).unwrap();
-        terminal.draw(|f| draw_list_ui(f, &states, &ctx)).unwrap();
-        let buf = terminal.backend().buffer().clone();
-        (0..buf.area.height)
-            .map(|y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect()
+        terminal.draw(|f| draw_list_ui(f, states, &ctx)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn resolve_counter_is_opt_in_and_styled_like_the_stats() {
+        use ratatui::style::{Color, Modifier};
+        let (args, mut states) = setup(&[]);
+        states[0].ip_changes = 3;
+        assert!(!lines_of(&draw(120, &args, &states))[2].contains('\u{21bb}'));
+
+        let (args, _) = setup(&["--columns", "default,resolve"]);
+        let buf = draw(120, &args, &states);
+        let glyph = (0..120).find(|&x| buf[(x, 2)].symbol() == "\u{21bb}");
+        let x = glyph.expect("a counter");
+        assert!(lines_of(&buf)[2].contains("\u{21bb} 3 "), "right-aligned");
+        assert!(buf[(x, 2)].modifier.contains(Modifier::DIM));
+        let value = &buf[(x + 2, 2)];
+        assert_eq!(value.fg, Color::White);
+        assert!(!value.modifier.contains(Modifier::DIM));
     }
 
     #[test]

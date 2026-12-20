@@ -384,6 +384,10 @@ impl App {
             let state = &mut self.states[slot];
             state.resolving = false;
             if let Some(ip) = result.new_ip {
+                // A first address is the target starting up, not a re-resolve.
+                if state.current_ip.is_some() {
+                    state.re_resolved_at = Some(crate::time::Instant::now());
+                }
                 if state.current_ip != Some(ip) {
                     // These came from the old address.
                     self.apply_updates();
@@ -891,6 +895,7 @@ mod tests {
         let s = &app.states[0];
         assert!(!s.resolving);
         assert_eq!((s.ip_changes, s.bar_ema, &*s.label), (0, 5.0, "t"));
+        assert!(s.re_resolved_at.is_some() && s.ip_changed_at.is_none());
     }
 
     #[tokio::test]
@@ -903,6 +908,7 @@ mod tests {
         assert!(!s.resolving);
         assert_eq!(s.current_ip, Some(ip("192.0.2.1")));
         assert_eq!(s.resolve_error.as_deref(), Some("cannot resolve 'h'"));
+        assert!(s.re_resolved_at.is_none());
     }
 
     // ── Ticks ────────────────────────────────────────────────────────────────

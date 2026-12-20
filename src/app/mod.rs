@@ -118,13 +118,12 @@ fn identity_column_states(
         && targets
             .iter()
             .any(|t| mode_label_str_vis(&t.mode, t.port, args, None).contains(':'));
-    let auto_resolve = states.iter().any(|s| s.ip_changes > 1);
     [
         mode,
         vis.name.unwrap_or(auto_name),
         vis.port.unwrap_or(auto_port),
         vis.addr.unwrap_or(true),
-        vis.resolve.unwrap_or(auto_resolve),
+        vis.show_resolve(),
     ]
 }
 

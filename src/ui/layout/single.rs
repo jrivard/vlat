@@ -325,6 +325,7 @@ fn single_header_line(
         badge_pad_w,
         max_width: width,
         show_trailing_trend: false,
+        show_ip_changes: args.column_vis.show_resolve(),
     };
     build_header_line(state, args, &opts)
 }

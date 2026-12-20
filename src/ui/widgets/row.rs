@@ -31,7 +31,7 @@ pub struct RowLayout<'a> {
     pub col_widths: &'a ColWidths,
     pub show_mode: bool,
     pub badge_pad_w: usize,
-    /// fixed width of ip-changes slot (0 = no target has changes > 1)
+    /// fixed width of ip-changes slot (0 = column off)
     pub ip_changes_slot_w: usize,
     pub show_drp: bool,
     pub show_dup: bool,
@@ -169,13 +169,25 @@ fn push_trailing_indicators(
         spans.push(Span::raw("  "));
         spans.push(resolving_span(tick, args));
     }
-    if s.ip_changes > 1 {
-        let arrow = if args.ascii { "~" } else { "\u{21bb}" };
-        spans.push(Span::styled(
-            format!("  {}{}", arrow, s.ip_changes),
-            Style::default().fg(args.theme.ip_change),
-        ));
+    if args.column_vis.show_resolve() {
+        spans.push(Span::raw("  "));
+        spans.extend(ip_changes_spans(s, args.ascii, 0));
     }
+}
+
+/// The IP-change counter, styled like the stats columns: a dim glyph, then the
+/// number right-aligned in `w`.
+pub(super) fn ip_changes_spans(s: &TargetState, ascii: bool, w: usize) -> [Span<'static>; 2] {
+    [
+        Span::styled(
+            if ascii { "~" } else { "\u{21bb}" },
+            Style::default().add_modifier(Modifier::DIM),
+        ),
+        Span::styled(
+            format!("{:>w$}", s.ip_changes),
+            Style::default().fg(Color::White),
+        ),
+    ]
 }
 
 /// The spinner frame shown while a DNS lookup is in flight.
@@ -285,20 +297,9 @@ fn push_combined_slots(
         spans.push(Span::raw(" ".repeat(addr_gap)));
     }
     if ip_changes_slot_w > 0 {
-        // Forced on shows the counter even at 0/1 changes; auto needs 2+.
-        if args.column_vis.resolve.unwrap_or(s.ip_changes > 1) {
-            let arrow = if args.ascii { "~" } else { "\u{21bb}" };
-            let text = format!("{}{}", arrow, s.ip_changes);
-            let pad = ip_changes_slot_w.saturating_sub(text.chars().count());
-            spans.push(Span::styled(
-                text,
-                Style::default().fg(args.theme.ip_change),
-            ));
-            if pad > 0 {
-                spans.push(Span::raw(" ".repeat(pad)));
-            }
-        } else {
-            spans.push(Span::raw(" ".repeat(ip_changes_slot_w)));
-        }
+        // See `ip_changes_slot_width` for what the slot holds.
+        let num_w = ip_changes_slot_w.saturating_sub(2);
+        spans.extend(ip_changes_spans(s, args.ascii, num_w));
+        spans.push(Span::raw(" "));
     }
 }
