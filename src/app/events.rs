@@ -424,7 +424,7 @@ impl App {
             // First success after the initial lookup failed.  No probe task was
             // ever started for this slot, so start one now.
             self.dns.set_never_resolved(slot, false);
-            self.probes.start(slot, target, Duration::ZERO);
+            self.probes.start_staggered(slot, target);
         }
     }
 
@@ -839,6 +839,26 @@ mod tests {
         let tasks = [app.probes.slot_for(0), app.probes.slot_for(1)];
         assert_eq!(tasks, [Some(0), None]);
         assert_eq!(app.stats.re_resolves, 3);
+    }
+
+    #[tokio::test]
+    async fn targets_that_recover_together_are_still_staggered() {
+        let mut app = App::for_test(&[], 2);
+        let (probes, _results, mut started) = crate::app::probes::tests::manager(2);
+        app.probes = probes;
+        for s in &mut app.states {
+            (s.resolving, s.current_ip) = (true, None);
+        }
+        let before = std::time::Instant::now();
+        let _ = app.on_resolved(ResolveResult {
+            indices: vec![0, 1],
+            new_ip: Some(ip("127.0.0.1")),
+            new_label: "h".to_string(),
+        });
+
+        // Slot 1 waits 100 ms; slot 0 doesn't, and is probed again after 1 s.
+        while started.recv().await.unwrap().task_id != 1 {}
+        assert!(before.elapsed() >= Duration::from_millis(100));
     }
 
     #[tokio::test]

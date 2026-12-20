@@ -140,7 +140,7 @@ pub async fn prepare(args: &mut Args) -> Result<(Startup, ProbeEvents), RunError
             stop_at: args
                 .duration
                 .map(|ms| time::Instant::now() + Duration::from_millis(ms)),
-            stagger_ms: stagger_ms(args.interval, target_count),
+            target_count,
         },
     );
 
@@ -300,15 +300,6 @@ fn check_cert_store(args: &Args, tls_config: &TlsConfig) -> Result<(), RunError>
         }
     }
     Ok(())
-}
-
-/// Spread the targets' first probes out over the interval, up to 100 ms apart.
-fn stagger_ms(interval: u64, target_count: usize) -> u64 {
-    if target_count > 1 {
-        (interval / target_count as u64).min(100)
-    } else {
-        0
-    }
 }
 
 /// Open the `--output` file.  Failing to is only a warning.
@@ -982,14 +973,6 @@ mod target_setup_tests {
             };
             assert_eq!(view(&single.state), view(&multi.state), "{spec}");
         }
-    }
-
-    #[test]
-    fn stagger_fits_the_interval_up_to_100ms() {
-        assert_eq!(stagger_ms(1000, 0), 0);
-        assert_eq!(stagger_ms(1000, 1), 0);
-        assert_eq!(stagger_ms(1000, 4), 100);
-        assert_eq!(stagger_ms(1000, 50), 20);
     }
 
     #[test]

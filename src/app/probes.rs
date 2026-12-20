@@ -40,6 +40,10 @@ use crate::types::{ProbeResult, ProbeStarted, ResolveResult};
 /// How often to retry a hostname that has never resolved.
 const UNRESOLVED_RETRY_SECS: u64 = 5;
 
+/// Longest gap between consecutive slots' first probes, so a few targets with
+/// a long interval still start promptly.
+const MAX_STAGGER: Duration = Duration::from_millis(100);
+
 /// Settings and resources every probe task shares.
 pub struct ProbeShared {
     pub icmp4: Option<Arc<Client>>,
@@ -52,8 +56,8 @@ pub struct ProbeShared {
     pub max_probes: Option<u64>,
     /// `--duration` deadline, also used by the main loop.
     pub stop_at: Option<time::Instant>,
-    /// Gap between consecutive slots' first probes.
-    pub stagger_ms: u64,
+    /// How many slots to spread the first probes over.
+    pub target_count: usize,
 }
 
 pub struct ProbeManager {
@@ -130,9 +134,9 @@ impl ProbeManager {
         });
     }
 
-    /// `start`, delayed by the slot's place in the startup stagger.
+    /// `start`, delayed by the slot's place in the stagger.
     pub fn start_staggered(&mut self, slot: usize, target: &TargetConfig) {
-        self.start(slot, target, self.stagger(slot));
+        self.start(slot, target, self.stagger(slot, target.interval));
     }
 
     /// Start the probes that startup chose (see `Startup::first_probes`).
@@ -162,7 +166,7 @@ impl ProbeManager {
             tx: self.result_tx.clone(),
             start_tx: self.started_tx.clone(),
             cancel,
-            start_delay: self.stagger(slot),
+            start_delay: self.stagger(slot, interval),
             max_probes: self.shared.max_probes,
             stop_at: self.shared.stop_at,
         });
@@ -175,8 +179,13 @@ impl ProbeManager {
         }
     }
 
-    fn stagger(&self, slot: usize) -> Duration {
-        Duration::from_millis(self.shared.stagger_ms * slot as u64)
+    /// How long `slot` waits before its first probe.  Targets with the same
+    /// `interval` (in ms) are spread out over it, up to `MAX_STAGGER` apart,
+    /// and stay that far apart because each repeats at that interval.
+    fn stagger(&self, slot: usize, interval: u64) -> Duration {
+        let slots = self.shared.target_count.max(1) as u32;
+        let gap = Duration::from_millis(interval) / slots;
+        gap.min(MAX_STAGGER) * slot as u32
     }
 
     /// Allocate a task id for `slot`, and the channel that cancels it.
@@ -389,7 +398,7 @@ pub mod tests {
     }
 
     pub fn manager(
-        stagger_ms: u64,
+        target_count: usize,
     ) -> (
         ProbeManager,
         mpsc::UnboundedReceiver<ProbeResult>,
@@ -411,7 +420,7 @@ pub mod tests {
                 dup_tracker: None,
                 max_probes: None,
                 stop_at: None,
-                stagger_ms,
+                target_count,
             },
         )
     }
@@ -435,7 +444,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn task_ids_map_to_their_slots_even_out_of_order() {
-        let (mut probes, _results, _started) = manager(0);
+        let (mut probes, _results, _started) = manager(1);
         let later = Duration::from_secs(3600);
         for slot in [2, 0, 1] {
             probes.start(slot, &target(None, 0), later);
@@ -446,7 +455,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn stopping_ends_every_task_and_closes_the_channels() {
-        let (mut probes, mut results, mut started) = manager(0);
+        let (mut probes, mut results, mut started) = manager(1);
         let later = Duration::from_secs(3600);
         for slot in 0..3 {
             probes.start(slot, &target(None, 0), later);
@@ -460,7 +469,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn channels_stay_open_with_no_tasks_running() {
-        let (_probes, mut results, mut started) = manager(0);
+        let (_probes, mut results, mut started) = manager(1);
         let (_dns, mut resolved) = DnsRefresher::new(0, None, Instant::now());
         use mpsc::error::TryRecvError::Empty;
         assert_eq!(results.try_recv().err(), Some(Empty));
@@ -469,10 +478,17 @@ pub mod tests {
     }
 
     #[test]
-    fn stagger_grows_with_the_slot() {
-        let (probes, _results, _started) = manager(40);
-        assert_eq!(probes.stagger(0), Duration::ZERO);
-        assert_eq!(probes.stagger(3), Duration::from_millis(120));
+    fn stagger_spreads_slots_over_their_interval() {
+        let delay = |target_count, slot, interval| {
+            let (probes, _results, _started) = manager(target_count);
+            probes.stagger(slot, interval)
+        };
+        let ms = Duration::from_millis;
+        assert_eq!(delay(1, 0, 1000), ms(0));
+        assert_eq!(delay(50, 49, 1000), ms(980));
+        assert_eq!(delay(4, 3, 1000), ms(300), "at most 100 ms apart");
+        assert_eq!(delay(10, 9, 100), ms(90), "the target's own interval");
+        assert_eq!(delay(400, 399, 200), Duration::from_micros(199_500));
     }
 
     #[test]

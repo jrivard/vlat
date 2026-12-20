@@ -506,7 +506,7 @@ impl App {
         let startup = Startup {
             target_count: n,
             slots,
-            probes: probes::tests::manager(0).0,
+            probes: probes::tests::manager(n).0,
             first_probes: Vec::new(),
             dns: DnsRefresher::new(n, None, Instant::now()).0,
             output_file: None,
