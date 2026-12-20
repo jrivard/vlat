@@ -25,7 +25,7 @@
 //! arrives as a key event. These signals come from `kill`, `timeout`, service
 //! managers, or a closed terminal.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tokio::sync::mpsc;
@@ -120,6 +120,9 @@ fn force_exit(sig: Signal) -> ! {
 pub fn restore_terminal() {
     let _ = crossterm::terminal::disable_raw_mode();
     let mut out = std::io::stdout();
+    if !out.is_terminal() {
+        return; // It may be piped JSON: see --summary-json.
+    }
     if ALT_SCREEN.load(Ordering::Relaxed) {
         let _ = crossterm::execute!(out, crossterm::terminal::LeaveAlternateScreen);
     }

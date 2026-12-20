@@ -31,7 +31,7 @@ use tokio::time::{self, Interval, MissedTickBehavior, Sleep};
 use super::startup::ProbeEvents;
 use super::updates::Update;
 use super::{scale, screensaver, term_size, App};
-use crate::cli::Args;
+use crate::cli::{Args, PingMode};
 use crate::constants::{FAST_TICK_MS, SESSION_SAVE_SECS, SUMMARY_JSON_DEFAULT_SECS, UI_TICK_MS};
 use crate::signals::Signal;
 use crate::state::TargetState;
@@ -64,9 +64,19 @@ pub struct EventSources {
 
 impl EventSources {
     /// Start reading keys, and claim signals: from here on the first one is
-    /// handled by the main loop (see signals.rs).
-    pub fn new(probes: ProbeEvents, timers: Timers, stop_at: Option<time::Instant>) -> Self {
-        let keys = read_terminal_events();
+    /// handled by the main loop (see signals.rs).  Without `read_keys`, `keys`
+    /// is closed.
+    pub fn new(
+        probes: ProbeEvents,
+        timers: Timers,
+        stop_at: Option<time::Instant>,
+        read_keys: bool,
+    ) -> Self {
+        let keys = if read_keys {
+            read_terminal_events()
+        } else {
+            mpsc::unbounded_channel().1
+        };
         let deadline = Box::pin(time::sleep_until(
             stop_at.unwrap_or_else(time::Instant::now),
         ));
@@ -240,7 +250,7 @@ impl App {
         let Some(result) = result else {
             return Flow::Quit;
         };
-        // Ignore results from tasks whose target has been deleted.
+        // Ignore results from unknown tasks.
         if self.probes.slot_for(result.task_id).is_none() {
             return Flow::Idle;
         }
@@ -251,7 +261,11 @@ impl App {
         self.stats.bytes_received += result.bytes_received;
         // Alerts don't wait for the display.
         if self.is_slow(result.outcome) || (result.outcome.is_err() && self.args.alert) {
-            print!("\x07");
+            if self.headless {
+                eprint!("\x07");
+            } else {
+                print!("\x07");
+            }
         }
         self.submit(Update::Result(result));
         if self.count_reached() || (self.deadline_passed && self.in_flight_drained()) {
@@ -271,6 +285,9 @@ impl App {
         if let Some(slot) = self.probes.slot_for(started.task_id) {
             let state = &mut self.states[slot];
             state.probe_interval_ms = self.targets[slot].interval; // pauses, grading span
+            let target = &self.targets[slot];
+            let has_port = !matches!(target.mode, PingMode::Icmp | PingMode::Exec);
+            state.port = has_port.then_some(target.port);
             let timeout = self.targets[slot].timeout;
             state.probe_timeout_ms = timeout.min(crate::constants::MAX_PROBE_TIMEOUT_SECS) * 1000.0;
             state.record_sent_at(at, started.seq);
@@ -280,7 +297,12 @@ impl App {
     /// Record a result that came in at `at` (see `updates`).
     pub fn record_probe_result(&mut self, at: Instant, result: &ProbeResult) {
         let &ProbeResult {
-            seq, outcome, dup, ..
+            seq,
+            outcome,
+            dup,
+            bytes_sent,
+            bytes_received,
+            ..
         } = result;
         let Some(slot) = self.probes.slot_for(result.task_id) else {
             return;
@@ -290,6 +312,15 @@ impl App {
         state.warn_rtt = self.args.warn_rtt; // for the `slow` status grade
         let first_reply = state.last_up.is_none();
         state.record_result_at(at, seq, outcome, self.args.window, dup);
+        state.bytes_sent += bytes_sent;
+        state.bytes_received += bytes_received;
+        let epoch_ms = crate::output::epoch_ms_at(at);
+        if outcome.is_err() {
+            state.last_drop_ms = Some(epoch_ms);
+            if state.last_outage_at == Some(at) {
+                state.last_outage_ms = Some(epoch_ms);
+            }
+        }
         if first_reply && state.last_up.is_some() {
             // The single view's history rows appear with the first reply:
             // show the scale ruler with them, as Up/Down does.
@@ -304,7 +335,7 @@ impl App {
                 seq,
                 dup,
                 outcome,
-                epoch_ms: crate::output::epoch_ms_at(at),
+                epoch_ms,
             });
         }
         if slow {
@@ -671,6 +702,26 @@ mod tests {
         let s = &app.stats;
         assert_eq!((s.probes_sent, s.packets_received), (1, 1));
         assert_eq!((s.bytes_sent, s.bytes_received), (20, 40));
+        let bytes = |i: usize| (app.states[i].bytes_sent, app.states[i].bytes_received);
+        assert_eq!([bytes(0), bytes(1)], [(0, 0), (20, 40)]);
+    }
+
+    #[tokio::test]
+    async fn loss_events_and_outages_are_counted_over_the_whole_run() {
+        let mut app = probing_app(&["--window", "10"], 1);
+        let mut at = Instant::now();
+        // One lost, then three in a row (an outage), well apart.
+        for (i, lost) in [true, false, true, true, true, false].iter().enumerate() {
+            at += Duration::from_secs(60);
+            let outcome = if *lost { Err(()) } else { Ok(5.0) };
+            app.record_probe_started(at, &started(0, 10 + i));
+            app.record_probe_result(at, &result(0, 10 + i, outcome));
+            let s = &app.states[0];
+            assert_eq!(s.last_outage_ms.is_some(), i >= 4, "{i}");
+        }
+        let s = &app.states[0];
+        assert_eq!((s.drop_events, s.outages, s.cur_drop_streak), (2, 1, 0));
+        assert!(s.last_drop_ms.is_some());
     }
 
     #[tokio::test]

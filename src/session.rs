@@ -31,8 +31,8 @@
 //!
 //! Raw probe history is deliberately not persisted: restarting starts probing
 //! fresh with the saved settings and targets.  The per-target summary
-//! aggregates exist only so the welcome dialog's "summary" action can print the
-//! same end-of-session summary a quitting run would.
+//! aggregates exist only so a run's end-of-session summary and full stats can be
+//! printed later.
 
 use crate::hist::LogHistogram;
 use std::cell::RefCell;
@@ -137,6 +137,25 @@ impl SessionFile {
         settings
     }
 
+    /// The --warn-rtt it ran with, if any.
+    pub fn warn_rtt(&self) -> Option<f64> {
+        self.args.iter().find_map(|g| match g.as_slice() {
+            [flag, ms] if flag == "--warn-rtt" => ms.parse().ok(),
+            _ => None,
+        })
+    }
+
+    /// The name its targets have, if any.
+    pub fn targets_name(&self) -> Option<String> {
+        if self.hidden {
+            return None;
+        }
+        let key = self.target_key();
+        let lists = load_target_lists(&sessions_dir()).unwrap_or_default();
+        let list = lists.into_iter().find(|l| l.target_key() == key)?;
+        Some(list.name)
+    }
+
     /// Whether restarting it is the same as restarting `other`.
     pub fn starts_like(&self, other: &Self) -> bool {
         self.targets == other.targets
@@ -233,6 +252,9 @@ pub struct TargetData {
     /// Mode label as shown in the UI, e.g. "tcp" or "tcp:8443".
     #[serde(default)]
     pub mode_label: String,
+    /// The port probed, if any: `mode_label` only has it when it's shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     /// Exec command for exec targets (empty otherwise).
     #[serde(default)]
     pub exec_cmd: String,
@@ -257,6 +279,33 @@ pub struct TargetData {
     pub rtt_hist: LogHistogram,
     #[serde(default, skip_serializing_if = "LogHistogram::is_empty")]
     pub jitter_hist: LogHistogram,
+    /// Absent, like `bytes`, in sessions saved before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub losses: Option<LossData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<ByteData>,
+}
+
+/// How a target's lost probes were spread over the run.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LossData {
+    /// Runs of lost probes.
+    pub events: u32,
+    /// Runs long enough to count as an outage.
+    pub outages: u32,
+    /// Probes lost in a row when the run was saved; 0 if it was replying.
+    pub streak: u32,
+    /// ISO 8601 UTC.
+    pub last_at: Option<String>,
+    /// ISO 8601 UTC.
+    pub last_outage_at: Option<String>,
+}
+
+/// What a target's probes sent and received (see `probe::Traffic`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ByteData {
+    pub sent: u64,
+    pub received: u64,
 }
 
 // ── runtime context ──────────────────────────────────────────────────────────
@@ -332,7 +381,31 @@ impl SessionCtx {
         if !self.enabled {
             return false;
         }
-        let file = SessionFile {
+        let file = self.snapshot(args, rt, states, mode_labels);
+        let is_new = !self.path.exists();
+        if let Err(e) = write_atomic(&self.path, &file) {
+            crate::logfile::write(&format!("session: save failed: {}", e));
+            return false;
+        }
+        // Once a run: the name may be changed while it's running, and rotating
+        // reads every session.
+        if is_new {
+            let dir = self.path.parent().unwrap_or(Path::new("."));
+            self.settle_name(dir, &file.targets);
+            rotate(dir);
+        }
+        true
+    }
+
+    /// The run so far, as it's saved.
+    pub fn snapshot(
+        &self,
+        args: &Args,
+        rt: &RuntimeSettings,
+        states: &[TargetState],
+        mode_labels: &[String],
+    ) -> SessionFile {
+        SessionFile {
             version: SESSION_VERSION,
             hidden: self.hidden,
             started_at: epoch_ms_to_iso(self.started_at_ms),
@@ -367,20 +440,7 @@ impl SessionCtx {
                 .zip(mode_labels.iter())
                 .map(|(s, m)| target_data_from(s, m))
                 .collect(),
-        };
-        let is_new = !self.path.exists();
-        if let Err(e) = write_atomic(&self.path, &file) {
-            crate::logfile::write(&format!("session: save failed: {}", e));
-            return false;
         }
-        // Once a run: the name may be changed while it's running, and rotating
-        // reads every session.
-        if is_new {
-            let dir = self.path.parent().unwrap_or(Path::new("."));
-            self.settle_name(dir, &file.targets);
-            rotate(dir);
-        }
-        true
     }
 
     /// Gives the run's targets its name, if it has one.
@@ -564,6 +624,7 @@ fn target_data_from(s: &TargetState, mode_label: &str) -> TargetData {
         label: s.label.clone(),
         custom_label: s.custom_label,
         mode_label: mode_label.to_string(),
+        port: s.port,
         exec_cmd: s.exec_cmd.clone(),
         addr: s.current_ip.map(|ip| ip.to_string()),
         total_sent: s.total_sent,
@@ -580,6 +641,17 @@ fn target_data_from(s: &TargetState, mode_label: &str) -> TargetData {
         srtt: s.srtt,
         rtt_hist: s.life_rtt_hist.clone(),
         jitter_hist: s.life_jitter_hist.clone(),
+        losses: Some(LossData {
+            events: s.drop_events,
+            outages: s.outages,
+            streak: s.cur_drop_streak,
+            last_at: s.last_drop_ms.map(epoch_ms_to_iso),
+            last_outage_at: s.last_outage_ms.map(epoch_ms_to_iso),
+        }),
+        bytes: Some(ByteData {
+            sent: s.bytes_sent,
+            received: s.bytes_received,
+        }),
     }
 }
 
@@ -1353,7 +1425,9 @@ mod tests {
 
     #[test]
     fn session_file_json_roundtrip() {
-        let src = make_state_with_data();
+        let mut src = make_state_with_data();
+        src.last_drop_ms = Some(1_000);
+        (src.bytes_sent, src.bytes_received) = (48, 40);
         let file = SessionFile {
             version: SESSION_VERSION,
             hidden: false,
@@ -1379,6 +1453,19 @@ mod tests {
         assert_eq!(back.target_data[0].total_sent, src.total_sent);
         assert_eq!(back.target_data[0].drops, src.drops);
         assert_eq!(back.target_data[0].mode_label, "tcp:443");
+        let losses = LossData {
+            events: 1,
+            outages: 0,
+            streak: 1,
+            last_at: Some("1970-01-01T00:00:01.000Z".to_string()),
+            last_outage_at: None,
+        };
+        assert_eq!(back.target_data[0].losses, Some(losses));
+        let bytes = ByteData {
+            sent: 48,
+            received: 40,
+        };
+        assert_eq!(back.target_data[0].bytes, Some(bytes));
         // f64::MAX/MIN sentinels must survive the JSON roundtrip
         let empty = TargetState::new("e".to_string());
         let ed = target_data_from(&empty, "icmp");
@@ -1402,6 +1489,7 @@ mod tests {
         assert_eq!(d.exec_cmd, "");
         assert_eq!(d.addr, None);
         assert!(!d.custom_label);
+        assert_eq!((d.losses, d.bytes), (None, None));
     }
 
     #[test]

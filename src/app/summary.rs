@@ -21,6 +21,7 @@ use std::io;
 use crossterm::terminal;
 
 use crate::cli::Args;
+use crate::session::TargetData;
 use crate::state::TargetState;
 use crate::ui::output_colors::printed;
 
@@ -179,7 +180,7 @@ fn push_sgr(
 
 /// A styled line as ANSI text (plain text when `nc`), for printing after the TUI
 /// is gone. `light` is the theme's.
-fn line_to_ansi(line: &ratatui::text::Line, nc: bool, light: bool) -> String {
+pub(super) fn line_to_ansi(line: &ratatui::text::Line, nc: bool, light: bool) -> String {
     let mut out = String::new();
     for span in &line.spans {
         let st = line.style.patch(span.style);
@@ -212,7 +213,7 @@ pub fn fmt_thousands(n: u64) -> String {
 }
 
 /// A saved target's lifetime stats, as the live state they were taken from.
-pub fn saved_target_state(d: &crate::session::TargetData) -> TargetState {
+pub fn saved_target_state(d: &TargetData) -> TargetState {
     let mut s = TargetState::new(d.label.clone());
     s.custom_label = d.custom_label;
     s.exec_cmd = d.exec_cmd.clone();
@@ -288,7 +289,6 @@ pub fn print_saved_summary(
             mode_labels: &mode_labels,
             exec_cmds: &exec_cmds,
         },
-        SummaryTargets::default(),
         args,
         elapsed_secs,
         &SummaryOpts {
@@ -359,7 +359,7 @@ fn render_group(items: &[Item], group: &[usize], cell: &dyn Fn(usize, usize) -> 
 }
 
 /// Human-readable elapsed time, e.g. "3s", "12m 04s", "1h 03m 12s", "2d 01h 00m 09s".
-fn fmt_duration(total_secs: u64) -> String {
+pub(super) fn fmt_duration(total_secs: u64) -> String {
     let days = total_secs / 86_400;
     let hours = (total_secs % 86_400) / 3_600;
     let mins = (total_secs % 3_600) / 60;
@@ -385,8 +385,7 @@ pub(super) struct SummaryOpts<'a> {
 }
 
 /// Targets for the summary, with each one's mode label and exec command.
-/// Deleted targets may have fewer exec commands than states (missing = none).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct SummaryTargets<'a> {
     pub(super) states: &'a [TargetState],
     pub(super) mode_labels: &'a [String],
@@ -400,8 +399,7 @@ pub(super) struct SummaryTargets<'a> {
 /// `opts.width` leaves columns out and says which. Returns the width of the
 /// widest row printed.
 pub(super) fn print_summary(
-    live: SummaryTargets,
-    deleted: SummaryTargets,
+    targets: SummaryTargets,
     args: &Args,
     elapsed_secs: u64,
     opts: &SummaryOpts,
@@ -410,13 +408,12 @@ pub(super) fn print_summary(
         states,
         mode_labels,
         ..
-    } = live;
-    let any_deleted = !deleted.states.is_empty();
-    // One target (and none deleted along the way), in any view: three lines
+    } = targets;
+    // One target, in any view: three lines
     // shaped like the single view instead of a one-row table. These leave
     // nothing out - they only flow onto more lines - so they fit the terminal
     // even when `opts.width` asks for full width.
-    if states.len() == 1 && !any_deleted {
+    if states.len() == 1 {
         return print_single_summary(&states[0], mode_labels, args, elapsed_secs, opts);
     }
     let ansi = Ansi {
@@ -424,7 +421,7 @@ pub(super) fn print_summary(
         light: args.theme.light,
     };
 
-    let all = summary_rows(live, deleted);
+    let all = summary_rows(targets);
 
     if all.is_empty() {
         return 0;
@@ -446,7 +443,7 @@ pub(super) fn print_summary(
     push_count_columns(&mut items, &all, args, ansi);
 
     // ── Identity columns ─────────────────────────────────────────────────────
-    let ident = SummaryIdent::new(&all, args, any_deleted);
+    let ident = SummaryIdent::new(&all, args);
 
     // ── Fit to the terminal ──────────────────────────────────────────────────
     let widths: Vec<usize> = items.iter().map(|it| it.width()).collect();
@@ -455,7 +452,6 @@ pub(super) fn print_summary(
         term_w,
         &widths,
         &prios,
-        ident.del_w,
         ident.full_label_w,
         &|label_w, addr_on| ident.width(label_w, addr_on),
     );
@@ -466,9 +462,7 @@ pub(super) fn print_summary(
     } = fit;
     let group: Vec<usize> = (0..items.len()).filter(|&i| keep[i]).collect();
     let stats_w = summary_stats_width(&widths, &keep);
-    let line_w = ident.width(label_width, addr_on)
-        + if group.is_empty() { 0 } else { 2 + stats_w }
-        + ident.del_w;
+    let line_w = ident.width(label_width, addr_on) + if group.is_empty() { 0 } else { 2 + stats_w };
 
     let table = SummaryTable {
         all: &all,
@@ -547,31 +541,17 @@ fn print_single_summary(
     widest
 }
 
-/// One summary row: (state, mode label, was deleted, exec command).
-type SummaryRow<'a> = (&'a TargetState, &'a str, bool, &'a str);
+/// One summary row: (state, mode label, exec command).
+type SummaryRow<'a> = (&'a TargetState, &'a str, &'a str);
 
-/// The summary's rows, live targets then deleted ones: (state, mode label,
-/// was deleted, exec command).
-fn summary_rows<'a>(live: SummaryTargets<'a>, deleted: SummaryTargets<'a>) -> Vec<SummaryRow<'a>> {
-    let live_rows = live
+fn summary_rows(targets: SummaryTargets) -> Vec<SummaryRow> {
+    targets
         .states
         .iter()
-        .zip(live.mode_labels)
-        .zip(live.exec_cmds)
-        .map(|((s, m), ec)| (s, m.as_str(), false, ec.as_str()));
-    // Deleted targets missing an exec command get an empty one.
-    let deleted_execs = deleted
-        .exec_cmds
-        .iter()
-        .map(String::as_str)
-        .chain(std::iter::repeat(""));
-    let deleted_rows = deleted
-        .states
-        .iter()
-        .zip(deleted.mode_labels)
-        .zip(deleted_execs)
-        .map(|((s, m), ec)| (s, m.as_str(), true, ec));
-    live_rows.chain(deleted_rows).collect()
+        .zip(targets.mode_labels)
+        .zip(targets.exec_cmds)
+        .map(|((s, m), ec)| (s, m.as_str(), ec.as_str()))
+        .collect()
 }
 
 /// ANSI styling for the summary; every method returns the text unstyled when
@@ -633,7 +613,7 @@ impl Ansi {
     }
 }
 
-const SUMMARY_DASH: &str = "\u{2014}";
+pub(super) const SUMMARY_DASH: &str = "\u{2014}";
 
 // Drop priority when the table is too wide: higher goes first, `None`
 // never goes. Extra columns go right to left, then dup/changes, then
@@ -719,7 +699,7 @@ fn push_rtt_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, ansi
     if !hidden(BaseStat::Avg) {
         let vals = all
             .iter()
-            .map(|(s, _, _, _)| {
+            .map(|(s, _, _)| {
                 if answered(s) {
                     fmt_rtt(s.avg_latency())
                 } else {
@@ -753,7 +733,7 @@ fn push_rtt_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, ansi
     if !hidden(BaseStat::Range) {
         let vals = all
             .iter()
-            .map(|(s, _, _, _)| {
+            .map(|(s, _, _)| {
                 if answered(s) {
                     format!(
                         "{}-{}",
@@ -778,7 +758,7 @@ fn push_rtt_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, ansi
     if !hidden(BaseStat::Jitter) {
         let vals = all
             .iter()
-            .map(|(s, _, _, _)| {
+            .map(|(s, _, _)| {
                 let j = s.avg_jitter();
                 if answered(s) && j > 0.0 {
                     fmt_rtt(j)
@@ -805,9 +785,9 @@ fn push_delivery_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args,
     use crate::cli::BaseStat;
     let theme = &args.theme;
     let show_totals = all.len() > 1;
-    let total_sent: u64 = all.iter().map(|(s, _, _, _)| s.total_sent).sum();
-    let total_drops: u64 = all.iter().map(|(s, _, _, _)| s.drops as u64).sum();
-    let total_dups: u64 = all.iter().map(|(s, _, _, _)| s.dups as u64).sum();
+    let total_sent: u64 = all.iter().map(|(s, _, _)| s.total_sent).sum();
+    let total_drops: u64 = all.iter().map(|(s, _, _)| s.drops as u64).sum();
+    let total_dups: u64 = all.iter().map(|(s, _, _)| s.dups as u64).sum();
     let drop_paint = |v: &str, n: u64| {
         if n > 0 {
             let (r, g, b) = theme.drop_marker;
@@ -819,7 +799,7 @@ fn push_delivery_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args,
     if !args.hidden_base_stats.contains(&BaseStat::Drops) {
         let vals = all
             .iter()
-            .map(|(s, _, _, _)| count_pct(s.drops as u64, s.total_sent))
+            .map(|(s, _, _)| count_pct(s.drops as u64, s.total_sent))
             .collect();
         push_column(
             items,
@@ -831,7 +811,7 @@ fn push_delivery_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args,
             &|v| drop_paint(v, total_drops),
         );
     }
-    if all.iter().any(|(s, _, _, _)| s.dups > 0) {
+    if all.iter().any(|(s, _, _)| s.dups > 0) {
         let dup_paint = |v: &str, n: u64| {
             if n > 0 {
                 ansi.color(theme.rtt_warn, v)
@@ -841,7 +821,7 @@ fn push_delivery_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args,
         };
         let vals = all
             .iter()
-            .map(|(s, _, _, _)| count_pct(s.dups as u64, s.total_sent))
+            .map(|(s, _, _)| count_pct(s.dups as u64, s.total_sent))
             .collect();
         push_column(
             items,
@@ -853,10 +833,10 @@ fn push_delivery_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args,
             &|v| dup_paint(v, total_dups),
         );
     }
-    if all.iter().any(|(s, _, _, _)| s.ip_changes > 0) {
+    if all.iter().any(|(s, _, _)| s.ip_changes > 0) {
         let vals = all
             .iter()
-            .map(|(s, _, _, _)| {
+            .map(|(s, _, _)| {
                 if s.ip_changes > 0 {
                     s.ip_changes.to_string()
                 } else {
@@ -897,7 +877,7 @@ fn push_extra_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, an
             // Widgets, live-only text and ages: nothing to tabulate after the run.
             continue;
         };
-        let vals = all.iter().map(|(s, _, _, _)| val(s)).collect();
+        let vals = all.iter().map(|(s, _, _)| val(s)).collect();
         push_column(
             items,
             label,
@@ -997,13 +977,13 @@ fn extra_stat_value(
 /// sent and received.
 fn push_count_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, ansi: Ansi) {
     let show_totals = all.len() > 1;
-    let total_sent: u64 = all.iter().map(|(s, _, _, _)| s.total_sent).sum();
-    let total_drops: u64 = all.iter().map(|(s, _, _, _)| s.drops as u64).sum();
+    let total_sent: u64 = all.iter().map(|(s, _, _)| s.total_sent).sum();
+    let total_drops: u64 = all.iter().map(|(s, _, _)| s.drops as u64).sum();
     let plain = |_: usize, v: &str| v.to_string();
     {
         let vals = all
             .iter()
-            .map(|(s, _, _, _)| fmt_thousands(s.total_sent))
+            .map(|(s, _, _)| fmt_thousands(s.total_sent))
             .collect();
         push_column(
             items,
@@ -1018,7 +998,7 @@ fn push_count_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, an
     {
         let vals = all
             .iter()
-            .map(|(s, _, _, _)| fmt_thousands(s.total_sent.saturating_sub(s.drops as u64)))
+            .map(|(s, _, _)| fmt_thousands(s.total_sent.saturating_sub(s.drops as u64)))
             .collect();
         let none_back = |s: &TargetState| s.total_sent > 0 && s.drops as u64 == s.total_sent;
         push_column(
@@ -1040,8 +1020,7 @@ fn push_count_columns(items: &mut Vec<Item>, all: &[SummaryRow], args: &Args, an
     }
 }
 
-/// Widths of the summary's identity columns: mode, name, address and port,
-/// and the "[deleted]" status.
+/// Widths of the summary's identity columns: mode, name, address and port.
 struct SummaryIdent {
     show_mode: bool,
     type_w: usize,
@@ -1049,16 +1028,13 @@ struct SummaryIdent {
     show_port: bool,
     port_w: usize,
     addr_w: usize,
-    del_w: usize,
 }
 
-const DEL_TAG: &str = "  [deleted]";
-
 impl SummaryIdent {
-    fn new(all: &[SummaryRow], args: &Args, any_deleted: bool) -> Self {
+    fn new(all: &[SummaryRow], args: &Args) -> Self {
         let protos: Vec<String> = all
             .iter()
-            .map(|(_, m, _, _)| m.split(':').next().unwrap_or(m).to_string())
+            .map(|(_, m, _)| m.split(':').next().unwrap_or(m).to_string())
             .collect();
         let show_mode = crate::ui::mode_badge_visible(&args.column_vis, &protos);
         let type_w = if show_mode {
@@ -1073,14 +1049,14 @@ impl SummaryIdent {
         };
         let full_label_w = all
             .iter()
-            .map(|(s, _, _, _)| summary_label(s).chars().count())
+            .map(|(s, _, _)| summary_label(s).chars().count())
             .max()
             .unwrap_or(0)
             .max("name".len());
-        let show_port = all.iter().any(|(_, m, _, _)| m.contains(':'));
+        let show_port = all.iter().any(|(_, m, _)| m.contains(':'));
         let port_w = if show_port {
             all.iter()
-                .map(|(_, m, _, _)| m.find(':').map_or(0, |i| m[i + 1..].len()))
+                .map(|(_, m, _)| m.find(':').map_or(0, |i| m[i + 1..].len()))
                 .max()
                 .unwrap_or(0)
                 .max("port".len())
@@ -1089,12 +1065,11 @@ impl SummaryIdent {
         };
         let addr_w = all
             .iter()
-            .filter(|(_, m, _, _)| *m != "exec")
-            .map(|(s, _, _, _)| summary_addr(s).len())
+            .filter(|(_, m, _)| *m != "exec")
+            .map(|(s, _, _)| summary_addr(s).len())
             .max()
             .unwrap_or(0)
             .max("addr".len());
-        let del_w = if any_deleted { DEL_TAG.len() } else { 0 };
         SummaryIdent {
             show_mode,
             type_w,
@@ -1102,7 +1077,6 @@ impl SummaryIdent {
             show_port,
             port_w,
             addr_w,
-            del_w,
         }
     }
 
@@ -1119,7 +1093,7 @@ impl SummaryIdent {
 }
 
 /// A target's name without the " (ip)" suffix a resolved hostname carries.
-fn summary_label(s: &TargetState) -> String {
+pub(super) fn summary_label(s: &TargetState) -> String {
     if !s.custom_label {
         if let Some(i) = s.label.rfind(" (") {
             return s.label[..i].to_string();
@@ -1174,16 +1148,13 @@ impl SummaryTable<'_> {
                 format!("{:>w$}", items[gi].labels[si], w = items[gi].widths[si])
             }));
         }
-        if ident.del_w > 0 {
-            header.push_str("  status");
-        }
         header
     }
 
     /// One target's line.
     fn row(&self, row_idx: usize) -> String {
         let (ident, items, ansi) = (self.ident, self.items, self.ansi);
-        let (s, mode, was_deleted, exec_cmd) = self.all[row_idx];
+        let (s, mode, exec_cmd) = self.all[row_idx];
         let ell = self.ell();
         let ell_w = ell.chars().count();
         let (mode_proto, mode_port) = mode.split_once(':').unwrap_or((mode, ""));
@@ -1227,9 +1198,6 @@ impl SummaryTable<'_> {
             line.push_str(&render_group(items, self.group, &|gi, si| {
                 items[gi].cells[si][row_idx].clone()
             }));
-        }
-        if was_deleted {
-            line.push_str(&ansi.dim(DEL_TAG));
         }
         line
     }
@@ -1396,13 +1364,12 @@ fn summary_stats_width(widths: &[usize], keep: &[bool]) -> usize {
 /// Fit the summary table to `term_w` without ever wrapping a row: drop stat
 /// columns by priority (highest `prios` first; `None` never drops), then
 /// shorten names to 8 columns, then drop the address, then shorten names to 4.
-/// `ident_w(label_w, addr_on)` is the identity columns' width; `extra_w` the
-/// trailing `[deleted]` tag's. Past all that, the row just runs long.
+/// `ident_w(label_w, addr_on)` is the identity columns' width. Past all that, the
+/// row just runs long.
 fn fit_summary_columns(
     term_w: usize,
     widths: &[usize],
     prios: &[Option<u32>],
-    extra_w: usize,
     full_label_w: usize,
     ident_w: &dyn Fn(usize, bool) -> usize,
 ) -> SummaryFit {
@@ -1417,7 +1384,7 @@ fn fit_summary_columns(
         } else {
             0
         };
-        ident_w(f.label_w, f.addr_on) + stats + extra_w
+        ident_w(f.label_w, f.addr_on) + stats
     };
     if term_w == usize::MAX {
         return fit;
@@ -1471,7 +1438,7 @@ mod summary_fit_tests {
     ];
 
     fn fit(term_w: usize) -> SummaryFit {
-        fit_summary_columns(term_w, &W, &P, 0, 12, &ident)
+        fit_summary_columns(term_w, &W, &P, 12, &ident)
     }
     fn full_w() -> usize {
         ident(12, true) + 2 + summary_stats_width(&W, &[true; 7])
@@ -1490,7 +1457,7 @@ mod summary_fit_tests {
         );
         // Not a terminal: no fitting at all.
         assert_eq!(
-            fit_summary_columns(usize::MAX, &W, &P, 0, 12, &ident).keep,
+            fit_summary_columns(usize::MAX, &W, &P, 12, &ident).keep,
             vec![true; 7]
         );
     }
@@ -1543,12 +1510,6 @@ mod summary_fit_tests {
         let f = fit(ident(5, false) + avg_loss);
         assert_eq!((f.label_w, f.addr_on), (5, false));
         assert_eq!(fit(10).label_w, 4, "never below 4");
-    }
-
-    #[test]
-    fn deleted_tag_counts_toward_the_width() {
-        let f = fit_summary_columns(full_w(), &W, &P, 11, 12, &ident);
-        assert!(!f.keep[4], "the [deleted] tag needs room too: {f:?}");
     }
 
     #[test]

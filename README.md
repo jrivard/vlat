@@ -183,7 +183,7 @@ left out. `quality` here is judged over the whole run (`slow`, `jittery`, `spiky
 `lossy`, `struggling` or `good`; `degraded` needs a recent baseline, so it never appears). `dup` and address
 changes appear only when non-zero.
 
-With several targets, or if any were deleted during the run, the summary is a table
+With several targets, the summary is a table
 with one line per target and the same columns: `avg`, `range`, `jitter`, `loss`,
 `dup` and `changes` when any target had some, the number columns that are on, then
 `sent` and `received`, with a totals row. Times are in milliseconds. When the table
@@ -193,6 +193,37 @@ is wider than the terminal, columns are left out rather than wrapped: extras fir
 dropped. A note below the table lists anything left out, along with the command that
 shows everything (`vlat --summary`, or `vlat --summary NAME` for named targets;
 runs that weren't saved, like `--no-save`, suggest widening the terminal instead).
+
+For scripts, `--summary-json` prints the summary as JSON instead. When stdout isn't a
+terminal nothing else is shown, so it can be piped; the run lasts until `--count`,
+`--duration` or Ctrl-C. Errors go to stderr.
+
+```sh
+vlat example.net --count 10 --summary-json | jq .totals.probes.loss_pct
+vlat --summary-json=- --count 10 example.net    # the same, said explicitly
+vlat example.net --summary-json status.json     # a file, rewritten during the run
+```
+
+Put targets before a bare `--summary-json`: the next word after it is taken as the file.
+
+It has everything [`--full-stats`](#saved-runs) does, over the whole run:
+
+```
+name, started_at, ended_at, updated_at, duration_secs, vlat_version
+totals      targets, probes, loss_events, outages, bytes
+targets[]   label, mode, address, port, command, address_changes, status, quality
+  probes            sent, received, lost, loss_pct, duplicates, duplicate_pct
+  losses            events, outages, longest_streak, current_streak, last_loss_at, last_outage_at
+  bytes             sent, received
+  latency_ms        min, avg, max, p01, p10, p50, p90, p95, p99, stddev, cv_pct, mtr, srtt
+  jitter_ms         avg, p50, p95, p99, max, relative_pct
+  rtt_distribution  [{from_ms, to_ms, count}]
+```
+
+Every field is always present, and null when there's nothing to say (no replies, or a run
+saved by an older version). `ended_at` is null in a file while the run is going;
+`updated_at` is when its stats are from. `status` is how the target was at that moment:
+`up`, `losing` (its last probes were lost) or `down` (3 or more in a row). Times are UTC.
 
 ## Saved runs
 
@@ -208,7 +239,7 @@ those. Names are kept in `targets.json`, next to the runs.
 
 Run `vlat` with no targets for a menu of your targets. Enter opens one: press it again to
 start a new run with the latest settings, or pick an earlier run to see how it went, start
-one with its settings, print its summary, copy its command or delete it. **Name targets**
+one with its settings, print its summary (also as JSON) or full stats, copy its command or delete it. **Name targets**
 (or **Rename targets**) and **Delete targets** are for the targets and all their runs. The
 dot beside a run is for its worst target: green for good, yellow for trouble, red for heavy
 loss or no replies, gray for too little data. Esc goes back. Other keys are shown beside the
@@ -230,6 +261,9 @@ vlat --restart home 10.0.0.1               # its settings, other targets
 vlat --no-save example.net                 # don't save this run
 vlat --summary                             # print the last run's summary
 vlat --summary home                        # print the summary of its latest run
+vlat --full-stats home                     # print everything recorded about it
+vlat --summary-json                        # print the last run's summary as JSON
+vlat --summary home --summary-json         # the same for its latest run
 ```
 
 `--summary` prints the summary the run printed when it quit, then exits. It never
@@ -237,6 +271,15 @@ leaves columns out to fit the terminal, so it's where to look when the exit summ
 had to. When the table is wider than the terminal it says so and suggests piping it
 through `less -S`. Piped or redirected, the output has no colors, so it can go
 straight into a file or another command.
+
+`--full-stats` (**Print full stats and exit** in the menu) prints every stat recorded
+for a saved run, whatever columns are on: for each target, its probes, losses and
+outages, all the latency and jitter numbers, and how the RTTs were distributed. An
+outage is 3 or more probes lost in a row. Dates are in UTC. Bytes are what the probes
+sent and received through their sockets, TLS handshakes included, but not IP, TCP or UDP
+headers: a `tcp` probe only connects, so it counts 0, and an ICMP echo counts 8. Failed
+`quic` handshakes aren't counted, nor is what `exec` commands send. Runs saved by older
+versions show "not recorded" for what those versions didn't save.
 
 ## Defaults file
 

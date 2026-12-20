@@ -181,6 +181,17 @@ pub struct TargetState {
     /// Consecutive drops right now; 0 once any newer probe is answered.
     pub cur_drop_streak: u32,
     pub max_drop_streak: u32, // longest drop streak ever seen
+    /// Runs of drops, and of those the outages, over the whole run (the
+    /// stats window's are `win_drop_event_times` and `win_outage_times`).
+    pub drop_events: u32,
+    pub outages: u32,
+    /// When the last drop and outage were, in unix-epoch ms: unlike an
+    /// `Instant`, still right after the computer has slept.
+    pub last_drop_ms: Option<u64>,
+    pub last_outage_ms: Option<u64>,
+    /// What its probes put through their sockets (see `probe::Traffic`).
+    pub bytes_sent: u64,
+    pub bytes_received: u64,
     pub current_pct: f64,
     pub color_score: f64,
     pub warning_streak: u32,
@@ -284,6 +295,8 @@ pub struct TargetState {
     /// the grading span. Set by the app before each probe is recorded; 0
     /// (unknown) turns pause tracking off.
     pub probe_interval_ms: u64,
+    /// The port its probes go to; `None` until the first, or if it has none.
+    pub port: Option<u16>,
     /// The target's probe timeout, for `refresh_waiting`. Set like
     /// `probe_interval_ms`; 0 = unknown.
     pub probe_timeout_ms: f64,
@@ -599,6 +612,7 @@ fn median_sorted(v: &[f64]) -> f64 {
 }
 
 impl TargetState {
+    #[allow(clippy::too_many_lines)] // one per field
     pub fn new(label: String) -> Self {
         Self {
             host: label.clone(),
@@ -630,6 +644,12 @@ impl TargetState {
             rttvar: 0.0,
             cur_drop_streak: 0,
             max_drop_streak: 0,
+            drop_events: 0,
+            outages: 0,
+            last_drop_ms: None,
+            last_outage_ms: None,
+            bytes_sent: 0,
+            bytes_received: 0,
             current_pct: 0.0,
             color_score: 0.0,
             warning_streak: 0,
@@ -678,6 +698,7 @@ impl TargetState {
             last_success_idx: None,
             warn_rtt: None,
             probe_interval_ms: 0,
+            port: None,
             probe_timeout_ms: 0.0,
             waiting_probes: BTreeMap::new(),
             last_resolved_idx: None,
@@ -1028,10 +1049,12 @@ impl TargetState {
             self.cur_drop_streak
         };
         if run == 1 {
+            self.drop_events += 1;
             self.win_drop_event_times.push(now);
             self.last_drop_events = [Some(now), self.last_drop_events[0]];
         }
         if run == crate::constants::GRADE_OUTAGE_MIN_DROPS {
+            self.outages += 1;
             self.win_outage_times.push(now);
             self.last_outage_at = Some(now);
             if late {

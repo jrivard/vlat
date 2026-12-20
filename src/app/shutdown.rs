@@ -29,6 +29,7 @@ use super::summary::{
     buffer_content_rows, dump_buffer_ansi, print_summary, summary_width, SummaryOpts,
     SummaryTargets,
 };
+use super::summary_json::print_json;
 use super::App;
 use crate::cli::ViewMode;
 use crate::signals::Signal;
@@ -76,8 +77,16 @@ impl App {
         self.apply_updates();
         // Save first, so the run can be restarted from the moment it ended.
         let session_saved = self.save_session();
-        self.save_summary_json();
+        self.save_summary_json(false);
         self.probes.stop();
+
+        if self.headless {
+            self.print_summary_json()?;
+            self.print_session_notice();
+            self.stats.log("stats (final)");
+            crate::logfile::write("vlat stopped");
+            return Ok(self.exit_signal.map_or(0, |s| s.exit_code()));
+        }
 
         // The terminal is usually gone: restore what we can, print nothing.
         if let Some(sig @ Signal::Hup) = self.exit_signal {
@@ -111,7 +120,12 @@ impl App {
         self.tui.close();
         terminal::disable_raw_mode()?;
         cleanup.run(&final_frame);
-        self.print_exit_summary(session_saved);
+        if self.args.summary_json_to_stdout() {
+            self.print_summary_json()?;
+        } else {
+            self.print_exit_summary(session_saved);
+        }
+        self.print_session_notice();
 
         self.stats.log("stats (final)");
         crate::logfile::write("vlat stopped, cya on the flip side");
@@ -183,11 +197,6 @@ impl App {
                 mode_labels: &self.mode_labels,
                 exec_cmds: &exec_cmds,
             },
-            SummaryTargets {
-                states: &self.deleted_states,
-                mode_labels: &self.deleted_mode_labels,
-                exec_cmds: &[],
-            },
             &self.args,
             elapsed_ms / 1000,
             &SummaryOpts {
@@ -195,6 +204,14 @@ impl App {
                 more_cmd: more_cmd.as_deref(),
             },
         );
+    }
+
+    /// The --summary-json snapshot, on stdout.
+    fn print_summary_json(&self) -> io::Result<()> {
+        print_json(&self.summary_json(false)?)
+    }
+
+    fn print_session_notice(&self) {
         if let Some(notice) = &*self.session_ctx.notice.borrow() {
             let _ = writeln!(io::stderr(), "vlat: {notice}");
         }

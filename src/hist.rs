@@ -115,6 +115,14 @@ impl LogHistogram {
         self.max
     }
 
+    /// How many values there are around each value: (mean, count) for every
+    /// occupied bucket, in order. The means are within 1% of the values.
+    pub fn counts(&self) -> impl Iterator<Item = (f64, u64)> + '_ {
+        self.buckets
+            .iter()
+            .map(|b| (b.sum / b.n.max(1) as f64, b.n as u64))
+    }
+
     /// Same rank rule as the exact window percentiles: floor(n * pct).
     pub fn percentile(&self, pct: f64) -> f64 {
         if self.n == 0 {

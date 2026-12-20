@@ -194,6 +194,10 @@ pub enum WelcomeChoice {
     /// Print the end-of-session summary and exit; with its targets' name and
     /// the command that prints it, if there is one.
     Summary(PathBuf, SessionFile, Option<String>, Option<String>),
+    /// Print everything recorded about it and exit; with its targets' name.
+    FullStats(PathBuf, SessionFile, Option<String>),
+    /// Print its summary as JSON and exit.
+    SummaryJson(SessionFile),
     /// Run the targets of a name that has no saved runs.
     Targets(Vec<String>),
     Preset(&'static Preset),
@@ -227,6 +231,8 @@ enum Act {
     /// With this run's, where they aren't the latest's.
     StartLikeThis,
     Summary,
+    FullStats,
+    SummaryJson,
     Copy,
     Rename,
     Delete,
@@ -238,6 +244,8 @@ impl Act {
     const RUN: &'static [Act] = &[
         Act::StartLikeThis,
         Act::Summary,
+        Act::FullStats,
+        Act::SummaryJson,
         Act::Copy,
         Act::Delete,
         Act::Back,
@@ -251,6 +259,9 @@ impl Act {
             Act::Start => ("Start new run", false, ""),
             Act::StartLikeThis => ("Start with these settings", false, ""),
             Act::Summary => ("Print summary and exit", false, "s"),
+            Act::FullStats => ("Print full stats and exit", false, "f"),
+            // Not "j", which moves down.
+            Act::SummaryJson => ("Print JSON summary and exit", false, "J"),
             Act::Copy => ("Copy command", false, "c"),
             Act::Rename => ("Rename targets", true, ""),
             Act::Delete => ("Delete", true, "d"),
@@ -714,6 +725,12 @@ impl WelcomeState {
                 let cmd = self.summary_command(run);
                 return exit(WelcomeChoice::Summary(path, s, name, cmd));
             }
+            (Act::FullStats, Item::List(_), Some((path, s))) => {
+                return exit(WelcomeChoice::FullStats(path, s, name));
+            }
+            (Act::SummaryJson, Item::List(_), Some((_, s))) => {
+                return exit(WelcomeChoice::SummaryJson(s));
+            }
             (Act::Rename, Item::List(_), _) => {
                 self.popup = Some(Popup::Rename(name.unwrap_or_default()))
             }
@@ -724,7 +741,8 @@ impl WelcomeState {
             }
             // Not offered for these.
             (_, Item::ClearHistory | Item::Quit, _)
-            | (Act::Summary | Act::Rename | Act::Delete, ..) => {}
+            | (Act::Summary | Act::FullStats | Act::SummaryJson | Act::Rename | Act::Delete, ..) => {
+            }
             (Act::Copy, ..) => {
                 let copied = self
                     .command(self.cursor, run)
@@ -2008,10 +2026,7 @@ fn age_str(at_ms: u64) -> String {
 
 /// How each of a run's targets did, as the exit summary has it.
 fn run_quality(s: &SessionFile) -> Vec<QualityCell> {
-    let warn_rtt = s.args.iter().find_map(|g| match g.as_slice() {
-        [flag, ms] if flag == "--warn-rtt" => ms.parse().ok(),
-        _ => None,
-    });
+    let warn_rtt = s.warn_rtt();
     let cell = |d| run_quality_cell(&saved_target_state(d), warn_rtt);
     s.target_data.iter().map(cell).collect()
 }
@@ -2342,6 +2357,15 @@ mod tests {
         assert!(matches!(
             press(&mut st, KeyCode::Char('s')),
             Outcome::Exit(Some(c)) if matches!(*c, WelcomeChoice::Summary(..))
+        ));
+        assert!(matches!(
+            press(&mut st, KeyCode::Char('f')),
+            Outcome::Exit(Some(c)) if matches!(*c, WelcomeChoice::FullStats(..))
+        ));
+        assert!(matches!(press(&mut st, KeyCode::Char('j')), Outcome::Stay));
+        assert!(matches!(
+            press(&mut st, KeyCode::Char('J')),
+            Outcome::Exit(Some(c)) if matches!(*c, WelcomeChoice::SummaryJson(..))
         ));
     }
 
@@ -2773,6 +2797,7 @@ mod tests {
             label: label.into(),
             custom_label: true,
             mode_label: "icmp".into(),
+            port: None,
             exec_cmd: String::new(),
             addr: None,
             total_sent: sent,
@@ -2789,6 +2814,8 @@ mod tests {
             srtt: ms,
             rtt_hist: Default::default(),
             jitter_hist: Default::default(),
+            losses: None,
+            bytes: None,
         };
         for _ in 0..replies {
             d.rtt_hist.insert(ms);

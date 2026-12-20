@@ -19,13 +19,18 @@ use std::{
     collections::HashMap,
     io,
     net::{SocketAddr, TcpStream, UdpSocket},
-    sync::{Arc, Mutex},
+    pin::Pin,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
-use surge_ping::{Client, Config, PingIdentifier, PingSequence, ICMP};
+use surge_ping::{Client, Config, PingIdentifier, PingSequence, SurgeError, ICMP};
 use tokio::net::TcpStream as TokioTcpStream;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     sync::{mpsc, watch},
     time,
 };
@@ -388,10 +393,12 @@ pub fn spawn_probe_task(task: ProbeTask) {
             tokio::spawn(async move {
                 let probe_timeout =
                     Duration::from_secs_f64(timeout.min(crate::constants::MAX_PROBE_TIMEOUT_SECS));
-                // probe_fut returns (outcome, dup_detected, bytes_sent, bytes_received)
-                let probe_fut = probe_once(shared_c, ip, current_seq, probe_timeout);
+                let traffic = Arc::new(Traffic::default());
+                // probe_fut returns (outcome, dup_detected)
+                let probe_fut = probe_once(shared_c, ip, current_seq, probe_timeout, &traffic);
                 tokio::select! {
-                    (outcome, dup, bytes_sent, bytes_received) = probe_fut => {
+                    (outcome, dup) = probe_fut => {
+                        let (bytes_sent, bytes_received) = traffic.totals();
                         let _ = tx_c.send(ProbeResult { task_id, seq: current_seq, outcome, dup, bytes_sent, bytes_received });
                     }
                     _ = cancel_c.changed() => {}
@@ -419,6 +426,9 @@ struct ProbeShared {
     dup_tracker: Option<Arc<IcmpDupTracker>>,
 }
 
+/// An ICMP echo request or reply with no payload, as vlat sends.
+const ICMP_ECHO_BYTES: usize = 8;
+
 /// The small number `probe_once` dispatches on.
 fn mode_tag(mode: &PingMode) -> u8 {
     match mode {
@@ -438,125 +448,136 @@ fn mode_tag(mode: &PingMode) -> u8 {
     }
 }
 
-/// One probe of `ip`: (outcome, dup_detected, bytes_sent, bytes_received).
+/// The bytes one probe has sent and received, whether or not it succeeds:
+/// everything it puts through its socket, TLS handshakes included, but not the
+/// IP, TCP and UDP headers around that (so a bare TCP connect is 0). An ICMP
+/// echo is its own 8-byte message. A failed QUIC handshake isn't counted.
+#[derive(Default)]
+pub struct Traffic {
+    sent: AtomicU64,
+    received: AtomicU64,
+}
+
+impl Traffic {
+    fn add_sent(&self, n: usize) {
+        self.sent.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    fn add_received(&self, n: usize) {
+        self.received.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    /// (sent, received)
+    fn totals(&self) -> (u64, u64) {
+        (
+            self.sent.load(Ordering::Relaxed),
+            self.received.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// A stream that counts the bytes through it.
+struct Counted<S> {
+    inner: S,
+    traffic: Arc<Traffic>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let r = Pin::new(&mut self.inner).poll_read(cx, buf);
+        self.traffic.add_received(buf.filled().len() - before);
+        r
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let r = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = r {
+            self.traffic.add_sent(n);
+        }
+        r
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Connects to `addr`, counting what goes through the connection.
+async fn connect_counted(
+    addr: SocketAddr,
+    timeout: Duration,
+    traffic: &Arc<Traffic>,
+) -> Result<Counted<TokioTcpStream>, ()> {
+    let inner = tokio::time::timeout(timeout, TokioTcpStream::connect(addr))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    Ok(Counted {
+        inner,
+        traffic: traffic.clone(),
+    })
+}
+
+/// One probe of `ip`: (outcome, dup_detected), its bytes added to `traffic`.
 async fn probe_once(
     shared: ProbeShared,
     ip: std::net::IpAddr,
     current_seq: usize,
     probe_timeout: Duration,
-) -> (Result<f64, ()>, bool, u64, u64) {
+    traffic: &Arc<Traffic>,
+) -> (Result<f64, ()>, bool) {
     let ProbeShared {
         task_id,
         mode_tag,
         port,
         bind_ip,
-        icmp4: icmp4_c,
-        icmp6: icmp6_c,
-        hostname: hostname_c,
-        dns_query: dns_query_c,
-        tls_config: tls_config_c,
-        http_path: http_path_c,
-        exec_cmd: exec_cmd_c,
-        dup_tracker: dup_tracker_c,
+        icmp4,
+        icmp6,
+        hostname,
+        dns_query,
+        tls_config,
+        http_path,
+        exec_cmd,
+        dup_tracker,
     } = shared;
-    match mode_tag {
+    let addr = SocketAddr::new(ip, port);
+    let t = probe_timeout;
+    let outcome = match mode_tag {
         0 => {
-            icmp_once(
-                ip,
-                current_seq,
-                task_id,
-                &icmp4_c,
-                &icmp6_c,
-                probe_timeout,
-                dup_tracker_c,
-            )
-            .await
+            // The sequence and identifier are cut to 16 bits.
+            let seq16 = (current_seq & 0xFFFF) as u16;
+            let ident16 = task_id as u16;
+            let tracker = dup_tracker.as_deref();
+            return match icmp_probe(ip, seq16, ident16, &icmp4, &icmp6, t, tracker, traffic).await {
+                Ok((rtt, dup)) => (Ok(rtt), dup),
+                Err(()) => (Err(()), false),
+            };
         }
-        1 => udp_once(SocketAddr::new(ip, port), probe_timeout, bind_ip).await,
-        2 => tcp_once(SocketAddr::new(ip, port), probe_timeout, bind_ip).await,
-        3 => {
-            let addr = SocketAddr::new(ip, port);
-            match http_probe(addr, hostname_c, http_path_c, probe_timeout).await {
-                Ok((rtt, tx, rx)) => (Ok(rtt), false, tx, rx),
-                Err(()) => (Err(()), false, 0u64, 0u64),
-            }
-        }
-        4 => {
-            let addr = SocketAddr::new(ip, port);
-            match https_probe(addr, hostname_c, tls_config_c, http_path_c, probe_timeout).await {
-                Ok((rtt, tx, rx)) => (Ok(rtt), false, tx, rx),
-                Err(()) => (Err(()), false, 0u64, 0u64),
-            }
-        }
-        5 => {
-            let addr = SocketAddr::new(ip, port);
-            match dns_probe(addr, dns_query_c, probe_timeout).await {
-                Ok((rtt, tx, rx)) => (Ok(rtt), false, tx, rx),
-                Err(()) => (Err(()), false, 0u64, 0u64),
-            }
-        }
-        6 => {
-            let addr = SocketAddr::new(ip, port);
-            let r = tls_probe(addr, hostname_c, tls_config_c, probe_timeout).await;
-            (r, false, 0u64, 0u64)
-        }
-        7 => {
-            let addr = SocketAddr::new(ip, port);
-            match ntp_probe(addr, probe_timeout).await {
-                Ok(rtt) => (Ok(rtt), false, 48u64, 48u64),
-                Err(()) => (Err(()), false, 0u64, 0u64),
-            }
-        }
-        8 => {
-            let addr = SocketAddr::new(ip, port);
-            match ssh_probe(addr, probe_timeout).await {
-                Ok((rtt, bytes_rx)) => (Ok(rtt), false, 0u64, bytes_rx),
-                Err(()) => (Err(()), false, 0u64, 0u64),
-            }
-        }
-        9 => {
-            let addr = SocketAddr::new(ip, port);
-            match smtp_probe(addr, probe_timeout).await {
-                Ok((rtt, bytes_rx)) => (Ok(rtt), false, 0u64, bytes_rx),
-                Err(()) => (Err(()), false, 0u64, 0u64),
-            }
-        }
-        10 => {
-            let addr = SocketAddr::new(ip, port);
-            match smtps_probe(addr, hostname_c, tls_config_c, probe_timeout).await {
-                Ok((rtt, bytes_rx)) => (Ok(rtt), false, 0u64, bytes_rx),
-                Err(()) => (Err(()), false, 0u64, 0u64),
-            }
-        }
-        12 => {
-            let addr = SocketAddr::new(ip, port);
-            let r = quic_probe(addr, hostname_c, probe_timeout).await;
-            (r, false, 0u64, 0u64)
-        }
-        _ => {
-            let r = exec_probe(exec_cmd_c, ip, hostname_c, port, probe_timeout).await;
-            (r, false, 0u64, 0u64)
-        }
-    }
-}
-
-/// One ICMP echo, its sequence and identifier cut to 16 bits.
-async fn icmp_once(
-    ip: std::net::IpAddr,
-    current_seq: usize,
-    task_id: usize,
-    icmp4_c: &Option<Arc<Client>>,
-    icmp6_c: &Option<Arc<Client>>,
-    probe_timeout: Duration,
-    dup_tracker_c: Option<Arc<IcmpDupTracker>>,
-) -> (Result<f64, ()>, bool, u64, u64) {
-    let seq16 = (current_seq & 0xFFFF) as u16;
-    let ident16 = task_id as u16;
-    let tracker = dup_tracker_c.as_deref();
-    match icmp_probe(ip, seq16, ident16, icmp4_c, icmp6_c, probe_timeout, tracker).await {
-        Ok((rtt, dup)) => (Ok(rtt), dup, 0u64, 0u64),
-        Err(()) => (Err(()), false, 0u64, 0u64),
-    }
+        1 => udp_once(addr, t, bind_ip, traffic.clone()).await,
+        2 => tcp_once(addr, t, bind_ip).await,
+        3 => http_probe(addr, hostname, http_path, t, traffic).await,
+        4 => https_probe(addr, hostname, tls_config, http_path, t, traffic).await,
+        5 => dns_probe(addr, dns_query, t, traffic).await,
+        6 => tls_probe(addr, hostname, tls_config, t, traffic).await,
+        7 => ntp_probe(addr, t, traffic).await,
+        8 => ssh_probe(addr, t, traffic).await,
+        9 => smtp_probe(addr, t, traffic).await,
+        10 => smtps_probe(addr, hostname, tls_config, t, traffic).await,
+        12 => quic_probe(addr, hostname, t, traffic).await,
+        _ => exec_probe(exec_cmd, ip, hostname, port, t).await,
+    };
+    (outcome, false)
 }
 
 /// One TCP connect, run on a blocking thread.
@@ -564,13 +585,10 @@ async fn tcp_once(
     addr: SocketAddr,
     probe_timeout: Duration,
     bind_ip: Option<std::net::IpAddr>,
-) -> (Result<f64, ()>, bool, u64, u64) {
-    let r = tokio::task::spawn_blocking(move || tcp_probe(addr, probe_timeout, bind_ip))
+) -> Result<f64, ()> {
+    tokio::task::spawn_blocking(move || tcp_probe(addr, probe_timeout, bind_ip))
         .await
-        .ok()
-        .and_then(|r| r.ok())
-        .ok_or(());
-    (r, false, 0u64, 0u64)
+        .map_err(|_| ())?
 }
 
 /// One UDP probe, run on a blocking thread.
@@ -578,15 +596,11 @@ async fn udp_once(
     addr: SocketAddr,
     probe_timeout: Duration,
     bind_ip: Option<std::net::IpAddr>,
-) -> (Result<f64, ()>, bool, u64, u64) {
-    let r = tokio::task::spawn_blocking(move || udp_probe(addr, probe_timeout, bind_ip))
+    traffic: Arc<Traffic>,
+) -> Result<f64, ()> {
+    tokio::task::spawn_blocking(move || udp_probe(addr, probe_timeout, bind_ip, &traffic))
         .await
-        .ok()
-        .and_then(|r| r.ok());
-    match r {
-        Some((rtt, bytes_rx)) => (Ok(rtt), false, 4u64, bytes_rx),
-        None => (Err(()), false, 0u64, 0u64),
-    }
+        .map_err(|_| ())?
 }
 
 /// Everything needed to run one synthetic target's probe loop.
@@ -676,6 +690,7 @@ pub fn spawn_demo_task(task: DemoTask) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn icmp_probe(
     ip: std::net::IpAddr,
     seq: u16,
@@ -684,6 +699,7 @@ pub async fn icmp_probe(
     v6: &Option<std::sync::Arc<Client>>,
     timeout: Duration,
     dup_tracker: Option<&IcmpDupTracker>,
+    traffic: &Traffic,
 ) -> Result<(f64, bool), ()> {
     let client = if ip.is_ipv6() {
         v6.as_ref()
@@ -693,8 +709,14 @@ pub async fn icmp_probe(
     .ok_or(())?;
     let mut pinger = client.pinger(ip, PingIdentifier(ident)).await;
     pinger.timeout(timeout);
-    match pinger.ping(PingSequence(seq), &[]).await {
+    let result = pinger.ping(PingSequence(seq), &[]).await;
+    // With any other error it never went out.
+    if matches!(result, Ok(_) | Err(SurgeError::Timeout { .. })) {
+        traffic.add_sent(ICMP_ECHO_BYTES);
+    }
+    match result {
         Ok((_, dur)) => {
+            traffic.add_received(ICMP_ECHO_BYTES);
             let rtt = dur.as_secs_f64() * 1000.0;
             let dup = if let Some(tracker) = dup_tracker {
                 time::sleep(Duration::from_millis(20)).await;
@@ -702,6 +724,9 @@ pub async fn icmp_probe(
             } else {
                 false
             };
+            if dup {
+                traffic.add_received(ICMP_ECHO_BYTES);
+            }
             crate::logfile::write(&format!(
                 "icmp: → {} seq={} ident={} → rtt={:.2}ms{}",
                 ip,
@@ -726,7 +751,8 @@ pub fn udp_probe(
     addr: SocketAddr,
     timeout: Duration,
     bind: Option<std::net::IpAddr>,
-) -> Result<(f64, u64), ()> {
+    traffic: &Traffic,
+) -> Result<f64, ()> {
     let bind_addr: SocketAddr = match bind {
         Some(ip) => SocketAddr::new(ip, 0),
         None => {
@@ -741,16 +767,17 @@ pub fn udp_probe(
     sock.set_read_timeout(Some(timeout)).map_err(|_| ())?;
     sock.connect(addr).map_err(|_| ())?;
     let t0 = Instant::now();
-    sock.send(b"vlat").map_err(|_| ())?;
+    traffic.add_sent(sock.send(b"vlat").map_err(|_| ())?);
     let mut buf = [0u8; 64];
     match sock.recv(&mut buf) {
         Ok(n) => {
+            traffic.add_received(n);
             let rtt = t0.elapsed().as_secs_f64() * 1000.0;
             crate::logfile::write(&format!(
                 "udp: → {} sent=\"vlat\" (4 bytes) → received={} bytes rtt={:.2}ms",
                 addr, n, rtt
             ));
-            Ok((rtt, n as u64))
+            Ok(rtt)
         }
         Err(ref e) if is_port_unreach(e) => {
             let rtt = t0.elapsed().as_secs_f64() * 1000.0;
@@ -758,7 +785,7 @@ pub fn udp_probe(
                 "udp: → {} sent=\"vlat\" (4 bytes) → ICMP-port-unreachable rtt={:.2}ms",
                 addr, rtt
             ));
-            Ok((rtt, 0))
+            Ok(rtt)
         }
         _ => Err(()),
     }
@@ -970,17 +997,13 @@ pub async fn http_probe(
     hostname: Option<Arc<String>>,
     path: Arc<String>,
     timeout: Duration,
-) -> Result<(f64, u64, u64), ()> {
+    traffic: &Arc<Traffic>,
+) -> Result<f64, ()> {
     let t0 = tokio::time::Instant::now();
-    let connect_fut = TokioTcpStream::connect(addr);
-    let mut stream = tokio::time::timeout(timeout, connect_fut)
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
+    let mut stream = connect_counted(addr, timeout, traffic).await?;
 
     let host = hostname.as_deref().map(|s| s.as_str()).unwrap_or("");
     let request = build_http_request(&path, host);
-    let bytes_tx = request.len() as u64;
     tokio::time::timeout(timeout, stream.write_all(request.as_bytes()))
         .await
         .map_err(|_| ())?
@@ -997,7 +1020,7 @@ pub async fn http_probe(
     if n < 5 || &buf[..5] != b"HTTP/" {
         return Err(());
     }
-    Ok((t0.elapsed().as_secs_f64() * 1000.0, bytes_tx, n as u64))
+    Ok(t0.elapsed().as_secs_f64() * 1000.0)
 }
 
 /// The *ring* rustls crypto provider used by every TLS/QUIC probe.
@@ -1078,16 +1101,14 @@ pub async fn https_probe(
     tls_config: Arc<TlsConfig>,
     path: Arc<String>,
     timeout: Duration,
-) -> Result<(f64, u64, u64), ()> {
+    traffic: &Arc<Traffic>,
+) -> Result<f64, ()> {
     let t0 = tokio::time::Instant::now();
 
     let connector = build_tls_connector(&tls_config)?;
     let sni = build_sni(&hostname, addr)?;
 
-    let tcp = tokio::time::timeout(timeout, TokioTcpStream::connect(addr))
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
+    let tcp = connect_counted(addr, timeout, traffic).await?;
     let mut stream = tokio::time::timeout(timeout, connector.connect(sni, tcp))
         .await
         .map_err(|_| ())?
@@ -1097,7 +1118,6 @@ pub async fn https_probe(
 
     let host = hostname.as_deref().map(|s| s.as_str()).unwrap_or("");
     let request = build_http_request(&path, host);
-    let bytes_tx = request.len() as u64;
     tokio::time::timeout(timeout, stream.write_all(request.as_bytes()))
         .await
         .map_err(|_| ())?
@@ -1115,7 +1135,7 @@ pub async fn https_probe(
     if n < 5 || &buf[..5] != b"HTTP/" {
         return Err(());
     }
-    Ok((t0.elapsed().as_secs_f64() * 1000.0, bytes_tx, n as u64))
+    Ok(t0.elapsed().as_secs_f64() * 1000.0)
 }
 
 /// A rustls ServerCertVerifier that accepts any certificate without validation.
@@ -1175,7 +1195,8 @@ pub async fn dns_probe(
     addr: std::net::SocketAddr,
     query: Arc<String>,
     timeout: Duration,
-) -> Result<(f64, u64, u64), ()> {
+    traffic: &Arc<Traffic>,
+) -> Result<f64, ()> {
     use tokio::net::UdpSocket;
 
     let bind: std::net::SocketAddr = if addr.is_ipv6() {
@@ -1188,7 +1209,6 @@ pub async fn dns_probe(
 
     let txid: u16 = rand::random();
     let pkt = build_dns_query(&query, txid);
-    let bytes_tx = pkt.len() as u64;
     crate::logfile::write(&format!(
         "dns: query name={} type=A txid={:#06x} {} bytes",
         query,
@@ -1196,16 +1216,18 @@ pub async fn dns_probe(
         pkt.len()
     ));
     let t0 = tokio::time::Instant::now();
-    tokio::time::timeout(timeout, sock.send(&pkt))
+    let sent = tokio::time::timeout(timeout, sock.send(&pkt))
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;
+    traffic.add_sent(sent);
 
     let mut buf = [0u8; 512];
     let n = tokio::time::timeout(timeout, sock.recv(&mut buf))
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;
+    traffic.add_received(n);
 
     let (rcode, ancount, ips) = parse_dns_response(&buf[..n]);
     let ip_list = if ips.is_empty() {
@@ -1230,7 +1252,7 @@ pub async fn dns_probe(
     if n < 4 || buf[0] != pkt[0] || buf[1] != pkt[1] || (buf[2] & 0x80) == 0 {
         return Err(());
     }
-    Ok((t0.elapsed().as_secs_f64() * 1000.0, bytes_tx, n as u64))
+    Ok(t0.elapsed().as_secs_f64() * 1000.0)
 }
 
 /// TLS probe: TCP connect + TLS handshake only. RTT = time to established secure channel.
@@ -1240,15 +1262,13 @@ pub async fn tls_probe(
     hostname: Option<Arc<String>>,
     config: Arc<TlsConfig>,
     timeout: Duration,
+    traffic: &Arc<Traffic>,
 ) -> Result<f64, ()> {
     let t0 = tokio::time::Instant::now();
     let connector = build_tls_connector(&config)?;
     let sni = build_sni(&hostname, addr)?;
 
-    let tcp = tokio::time::timeout(timeout, TokioTcpStream::connect(addr))
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
+    let tcp = connect_counted(addr, timeout, traffic).await?;
     let stream = tokio::time::timeout(timeout, connector.connect(sni, tcp))
         .await
         .map_err(|_| ())?
@@ -1267,7 +1287,11 @@ pub async fn tls_probe(
 /// NTP probe over UDP (port 123).
 /// Sends a minimal NTPv4 client request and validates the server response.
 /// RTT is measured from sending the request to receiving the first response byte.
-pub async fn ntp_probe(addr: SocketAddr, timeout: Duration) -> Result<f64, ()> {
+pub async fn ntp_probe(
+    addr: SocketAddr,
+    timeout: Duration,
+    traffic: &Arc<Traffic>,
+) -> Result<f64, ()> {
     use tokio::net::UdpSocket;
 
     let bind: SocketAddr = if addr.is_ipv6() {
@@ -1287,16 +1311,18 @@ pub async fn ntp_probe(addr: SocketAddr, timeout: Duration) -> Result<f64, ()> {
     ));
 
     let t0 = tokio::time::Instant::now();
-    tokio::time::timeout(timeout, sock.send(&pkt))
+    let sent = tokio::time::timeout(timeout, sock.send(&pkt))
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;
+    traffic.add_sent(sent);
 
     let mut buf = [0u8; 48];
     let n = tokio::time::timeout(timeout, sock.recv(&mut buf))
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;
+    traffic.add_received(n);
 
     // Validate: response must be ≥48 bytes, version 1–4, mode 4 (server reply).
     if n < 48 {
@@ -1348,12 +1374,10 @@ pub async fn tcp_banner_probe(
     timeout: Duration,
     prefix: &[u8],
     label: &str,
-) -> Result<(f64, u64), ()> {
+    traffic: &Arc<Traffic>,
+) -> Result<f64, ()> {
     let t0 = tokio::time::Instant::now();
-    let mut stream = tokio::time::timeout(timeout, TokioTcpStream::connect(addr))
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
+    let mut stream = connect_counted(addr, timeout, traffic).await?;
 
     let mut buf = [0u8; 256];
     let n = tokio::time::timeout(timeout, stream.read(&mut buf))
@@ -1373,7 +1397,7 @@ pub async fn tcp_banner_probe(
     if n < prefix.len() || &buf[..prefix.len()] != prefix {
         return Err(());
     }
-    Ok((t0.elapsed().as_secs_f64() * 1000.0, n as u64))
+    Ok(t0.elapsed().as_secs_f64() * 1000.0)
 }
 
 /// Generic TLS banner probe: performs TLS handshake and validates the initial response prefix.
@@ -1384,15 +1408,13 @@ pub async fn tls_banner_probe(
     timeout: Duration,
     prefix: &[u8],
     label: &str,
-) -> Result<(f64, u64), ()> {
+    traffic: &Arc<Traffic>,
+) -> Result<f64, ()> {
     let t0 = tokio::time::Instant::now();
     let connector = build_tls_connector(&tls_config)?;
     let sni = build_sni(&hostname, addr)?;
 
-    let tcp = tokio::time::timeout(timeout, TokioTcpStream::connect(addr))
-        .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
+    let tcp = connect_counted(addr, timeout, traffic).await?;
     let mut stream = tokio::time::timeout(timeout, connector.connect(sni, tcp))
         .await
         .map_err(|_| ())?
@@ -1423,15 +1445,23 @@ pub async fn tls_banner_probe(
     if n < prefix.len() || &buf[..prefix.len()] != prefix {
         return Err(());
     }
-    Ok((t0.elapsed().as_secs_f64() * 1000.0, n as u64))
+    Ok(t0.elapsed().as_secs_f64() * 1000.0)
 }
 
-pub async fn ssh_probe(addr: SocketAddr, timeout: Duration) -> Result<(f64, u64), ()> {
-    tcp_banner_probe(addr, timeout, b"SSH-", "ssh").await
+pub async fn ssh_probe(
+    addr: SocketAddr,
+    timeout: Duration,
+    traffic: &Arc<Traffic>,
+) -> Result<f64, ()> {
+    tcp_banner_probe(addr, timeout, b"SSH-", "ssh", traffic).await
 }
 
-pub async fn smtp_probe(addr: SocketAddr, timeout: Duration) -> Result<(f64, u64), ()> {
-    tcp_banner_probe(addr, timeout, b"220", "smtp").await
+pub async fn smtp_probe(
+    addr: SocketAddr,
+    timeout: Duration,
+    traffic: &Arc<Traffic>,
+) -> Result<f64, ()> {
+    tcp_banner_probe(addr, timeout, b"220", "smtp", traffic).await
 }
 
 pub async fn smtps_probe(
@@ -1439,8 +1469,12 @@ pub async fn smtps_probe(
     hostname: Option<Arc<String>>,
     tls_config: Arc<TlsConfig>,
     timeout: Duration,
-) -> Result<(f64, u64), ()> {
-    tls_banner_probe(addr, hostname, tls_config, timeout, b"220", "smtps").await
+    traffic: &Arc<Traffic>,
+) -> Result<f64, ()> {
+    tls_banner_probe(
+        addr, hostname, tls_config, timeout, b"220", "smtps", traffic,
+    )
+    .await
 }
 
 /// Exec probe: run a shell command and measure its wall-clock duration.
@@ -1549,6 +1583,7 @@ pub async fn quic_probe(
     addr: SocketAddr,
     hostname: Option<Arc<String>>,
     timeout: Duration,
+    traffic: &Arc<Traffic>,
 ) -> Result<f64, ()> {
     let mut tls_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -1589,6 +1624,9 @@ pub async fn quic_probe(
         .map_err(|_| ())?;
 
     let rtt = t0.elapsed().as_secs_f64() * 1000.0;
+    let stats = connection.stats();
+    traffic.add_sent(stats.udp_tx.bytes as usize);
+    traffic.add_received(stats.udp_rx.bytes as usize);
     crate::logfile::write(&format!(
         "quic: handshake complete addr={} server_name={} rtt={:.2}ms",
         connection.remote_address(),
@@ -1612,5 +1650,62 @@ fn is_port_unreach(e: &io::Error) -> bool {
     #[cfg(not(windows))]
     {
         e.kind() == io::ErrorKind::ConnectionRefused
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    const T: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn http_bytes_are_the_request_and_response() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        // The second reply isn't HTTP: the probe fails, but the bytes count.
+        for (reply, ok) in [("HTTP/1.0 200 OK\r\n\r\n", true), ("nonsense", false)] {
+            let traffic = Arc::new(Traffic::default());
+            let serve = async {
+                let (mut c, _) = server.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let n = c.read(&mut buf).await.unwrap();
+                c.write_all(reply.as_bytes()).await.unwrap();
+                n as u64
+            };
+            let probe = http_probe(addr, None, Arc::new("/".to_string()), T, &traffic);
+            let (got, r) = tokio::join!(serve, probe);
+            assert_eq!(r.is_ok(), ok);
+            assert_eq!(traffic.totals(), (got, reply.len() as u64));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_udp_probe_still_sent_its_bytes() {
+        let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let traffic = Arc::new(Traffic::default());
+        let addr = silent.local_addr().unwrap();
+        let r = udp_once(addr, Duration::from_millis(20), None, traffic.clone()).await;
+        assert_eq!((r, traffic.totals()), (Err(()), (4, 0)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_tls_handshake_counts_its_hello() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let traffic = Arc::new(Traffic::default());
+        let config = Arc::new(TlsConfig {
+            verify: TlsVerify::Skip,
+            version: TlsVersion::Any,
+        });
+        let serve = async {
+            let (mut c, _) = server.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf).await;
+        };
+        let (_, r) = tokio::join!(serve, tls_probe(addr, None, config, T, &traffic));
+        assert!(r.is_err());
+        assert!(traffic.totals().0 > 100, "{:?}", traffic.totals());
     }
 }

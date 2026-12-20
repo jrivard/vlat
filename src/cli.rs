@@ -113,8 +113,9 @@ SAVED RUNS:
   Run vlat with no targets for a menu of your targets. Enter opens one: there,
   start a new run with the latest settings (Enter again), name or delete the
   targets, or pick an earlier run to see how it went, start one with its
-  settings, print its summary, copy its command or delete it. It also has
-  presets of well-known hosts to try: public DNS, web sites, a city on each
+  settings, print its summary (also as JSON) or full stats, copy its command
+  or delete it.
+  It also has presets of well-known hosts to try: public DNS, web sites, a city on each
   of six continents (ICMP), the same sites over IPv4 and IPv6 (ICMP), and a
   mix of DNS, web, mail and time servers. They start in the ekg view, and
   aren't added to the menu unless named with --name. Or restart by name:
@@ -126,6 +127,9 @@ SAVED RUNS:
     vlat --no-save example.net                 # don't save this run
     vlat --summary                             # the last run's summary
     vlat --summary home                        # summary of its latest run
+    vlat --full-stats home                     # everything recorded about it
+    vlat --summary-json                        # the last run's summary, as JSON
+    vlat --summary home --summary-json         # its latest run's, as JSON
 
   Restarting uses the run's saved settings and targets; probe stats start
   fresh (history is not carried over). CLI flags override the saved
@@ -1004,13 +1008,17 @@ pub struct Args {
     #[arg(long, value_name = "PATH")]
     pub debug_log: Option<String>,
 
-    /// Write a live summary-stats snapshot (one target per entry) to this JSON file,
+    /// Write a live snapshot of the run (everything --full-stats has) to this JSON file,
     /// overwritten regularly for the whole run - handy for dashboards/monitoring
-    /// that just want "current state" rather than a per-probe event log
-    #[arg(long, value_name = "PATH")]
+    /// that just want "current state" rather than a per-probe event log.
+    /// Without PATH (or with -), print it to stdout once, at exit, instead of the
+    /// exit summary; if stdout isn't a terminal, nothing else is shown.
+    /// With no targets, that's the last run's (or, with --summary NAME, that one's). Put targets
+    /// before a bare --summary-json, or the next one is taken as PATH
+    #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "-")]
     pub summary_json: Option<String>,
 
-    /// How often to rewrite --summary-json, in seconds (default 5; requires --summary-json)
+    /// How often to rewrite --summary-json, in seconds (default 5; requires --summary-json PATH)
     #[arg(long, value_name = "SECS")]
     pub summary_json_interval: Option<u64>,
 
@@ -1111,6 +1119,10 @@ pub struct Args {
     #[arg(long = "summary", value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
     pub summary: Option<String>,
 
+    /// Print everything recorded about a saved run and exit: the latest run of the targets called NAME, or of any when NAME is omitted
+    #[arg(long = "full-stats", value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
+    pub full_stats: Option<String>,
+
     // ── Meta ──────────────────────────────────────────────────────────────────
     /// Print a shell completion script to stdout and exit (bash, fish, zsh, elvish, powershell)
     #[cfg(feature = "native")]
@@ -1119,6 +1131,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// Whether --summary-json prints to stdout, rather than writing a file.
+    pub fn summary_json_to_stdout(&self) -> bool {
+        self.summary_json.as_deref() == Some("-")
+    }
+
     /// No color in what's printed: --no-color, or the nocolor theme.
     pub fn colorless(&self) -> bool {
         self.no_color || self.theme.plain
@@ -1197,7 +1214,7 @@ impl Args {
             format!("config: output={} output-format={} summary-json={} summary-json-interval={}s alert={} warn-rtt={} allow-elevated-exec={}",
                 self.output.as_deref().unwrap_or("-"),
                 self.output_format.as_ref().map(|f| format!("{:?}", f).to_lowercase()).unwrap_or_else(|| "auto".to_string()),
-                self.summary_json.as_deref().unwrap_or("-"),
+                self.summary_json.as_deref().map_or("-", |p| if p == "-" { "stdout" } else { p }),
                 self.summary_json_interval.unwrap_or(crate::constants::SUMMARY_JSON_DEFAULT_SECS),
                 self.alert,
                 self.warn_rtt.map(|r| format!("{:.0}ms", r)).unwrap_or_else(|| "-".to_string()),
@@ -1637,6 +1654,23 @@ fn parse_tls_version(s: &str) -> Result<TlsVersionArg, String> {
 #[cfg(test)]
 mod tests {
     use super::{parse_duration_limit, parse_interval};
+
+    #[test]
+    fn summary_json_without_a_path_is_stdout() {
+        let parse = |argv: &[&str]| {
+            let argv = ["vlat"].iter().chain(argv);
+            let a = <super::Args as clap::Parser>::parse_from(argv);
+            (a.summary_json_to_stdout(), a.summary_json, a.targets.len())
+        };
+        let stdout = (true, Some("-".to_string()), 1);
+        assert_eq!(parse(&["h", "--summary-json"]), stdout);
+        assert_eq!(parse(&["--summary-json", "--count=1", "h"]), stdout);
+        assert_eq!(parse(&["--summary-json", "-", "h"]), stdout);
+        assert_eq!(parse(&["--summary-json=-", "h"]), stdout);
+        let file = (false, Some("s.json".to_string()), 1);
+        assert_eq!(parse(&["--summary-json", "s.json", "h"]), file);
+        assert_eq!(parse(&["h"]), (false, None, 1));
+    }
 
     #[test]
     fn default_window_matches_its_constant() {

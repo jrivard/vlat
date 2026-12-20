@@ -976,9 +976,7 @@ fn explain_exit_summary(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
     lines.push(Line::from(
         "    dup and address changes appear only when non-zero",
     ));
-    lines.push(Line::from(
-        "  Several targets (or any deleted during the run): a table, columns:",
-    ));
+    lines.push(Line::from("  Several targets: a table, columns:"));
     for (name, desc) in [
         ("avg     ", "average RTT"),
         ("range   ", "best-worst RTT"),
@@ -1014,6 +1012,7 @@ fn explain_exit_summary(lines: &mut Vec<Line<'static>>, st: ExplainStyles) {
     lines.push(Line::from(
         "  and how to see it: vlat --summary prints a saved run's summary with every column.",
     ));
+    lines.push(Line::from("  vlat --full-stats prints everything recorded about a saved run, whatever columns are on."));
 }
 
 /// Probe modes and ICMP permissions.

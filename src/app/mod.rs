@@ -15,14 +15,15 @@
 
 use std::{
     convert::Infallible,
-    io, process,
+    io::{self, IsTerminal},
+    process,
     time::{Duration, Instant},
 };
 
 use crate::{
     cli::{Args, PingMode, ViewMode},
     constants::WARNING_DISMISS_SECS,
-    output::{write_summary_json_snapshot, OutputFile},
+    output::OutputFile,
     session::{RuntimeSettings, SessionCtx},
     signals::Signal,
     state::TargetState,
@@ -33,6 +34,7 @@ mod defaults;
 mod error;
 mod events;
 mod exec_check;
+mod full_stats;
 mod input;
 mod probes;
 mod render;
@@ -42,6 +44,7 @@ mod shutdown;
 mod sorting;
 mod startup;
 mod summary;
+mod summary_json;
 mod targets;
 pub(crate) mod tui;
 mod updates;
@@ -49,7 +52,9 @@ mod views;
 
 pub use error::RunError;
 
+pub use full_stats::print_full_stats;
 pub use summary::{fmt_thousands, print_saved_summary, saved_target_state};
+pub use summary_json::print_saved_json;
 
 use events::{EventSources, Flow, Timers};
 use probes::{DnsRefresher, ProbeManager};
@@ -138,9 +143,6 @@ struct App {
     targets: Vec<TargetConfig>,
     mode_labels: Vec<String>,
     states: Vec<TargetState>,
-    /// Targets removed at runtime - kept for the end-of-session summary.
-    deleted_states: Vec<TargetState>,
-    deleted_mode_labels: Vec<String>,
     /// How many samples each target's graph history keeps: enough to back the
     /// full --span display.  --window governs rolling stats, --span the graph;
     /// memory is bounded by whichever is larger (--span is capped at 24h by
@@ -187,6 +189,10 @@ struct App {
     frozen: bool,
     states_snapshot: Vec<TargetState>,
     saver_snapshot: Option<Screensaver>,
+
+    /// Nothing is shown and no keys are read: stdout is only for the
+    /// --summary-json snapshot, and isn't a terminal.
+    headless: bool,
 
     // How the run ends.
     /// The --duration deadline has passed.
@@ -235,6 +241,12 @@ impl App {
         let first_probes = std::mem::take(&mut startup.first_probes);
         let states = &startup.slots.states;
         let target_count = startup.target_count;
+        if args.summary_json_to_stdout() && !io::stdout().is_terminal() {
+            let mut app = Self::new(args, session_ctx, startup, None, Tui::detached());
+            app.headless = true;
+            app.probes.start_first(first_probes, &app.targets);
+            return Ok(app);
+        }
         startup::check_terminal_size(&args, states, &startup.slots.mode_labels)?;
 
         let saver = Screensaver::view_from_args(&args)
@@ -312,8 +324,6 @@ impl App {
             target_count,
             targets,
             mode_labels,
-            deleted_states: Vec::new(),
-            deleted_mode_labels: Vec::new(),
             graph_max_entries: args.graph_history_cap(),
             probes,
             updates: UpdateQueue::new(Instant::now()),
@@ -347,6 +357,7 @@ impl App {
             frozen: false,
             states_snapshot: states.clone(),
             saver_snapshot: saver.clone(),
+            headless: false,
             deadline_passed: false,
             keep_display: false,
             exit_signal: None,
@@ -378,19 +389,30 @@ impl App {
         }
     }
 
+    /// The --summary-json snapshot of the run so far.
+    fn summary_json(&self, running: bool) -> io::Result<String> {
+        let run = self.session_ctx.snapshot(
+            &self.args,
+            &self.runtime_settings(),
+            &self.states,
+            &self.mode_labels,
+        );
+        let name = self.session_ctx.name.clone();
+        summary_json::to_json(&run, name.or_else(|| run.targets_name()), running)
+    }
+
     /// Write the --summary-json "current state" snapshot, if enabled,
     /// overwriting the last one.  Called at startup, on a timer, and at exit.
-    fn save_summary_json(&self) {
+    /// On stdout it's only printed at exit (see `print_summary_json`).
+    fn save_summary_json(&self, running: bool) {
         let Some(path) = &self.args.summary_json else {
             return;
         };
-        if let Err(e) = write_summary_json_snapshot(
-            path,
-            &self.states,
-            &self.mode_labels,
-            &self.deleted_states,
-            &self.deleted_mode_labels,
-        ) {
+        if self.args.summary_json_to_stdout() {
+            return;
+        }
+        let json = self.summary_json(running);
+        if let Err(e) = json.and_then(|json| summary_json::write_file(path, &json)) {
             crate::logfile::write(&format!("summary-json: write to {} failed: {}", path, e));
         }
     }
@@ -404,9 +426,9 @@ pub async fn run(mut args: Args, session_ctx: SessionCtx) -> Result<Infallible, 
     let mut app = App::start(args, session_ctx, startup)?;
 
     let timers = Timers::start(&app.args, resolve_check).await;
-    app.save_summary_json();
+    app.save_summary_json(true);
 
-    let mut events = EventSources::new(probe_events, timers, app.probes.stop_at());
+    let mut events = EventSources::new(probe_events, timers, app.probes.stop_at(), !app.headless);
     if let Err(e) = main_loop(&mut app, &mut events).await {
         app.on_terminal_error(e, &mut events.signals).await;
     }
@@ -428,7 +450,7 @@ async fn main_loop(app: &mut App, events: &mut EventSources) -> io::Result<()> {
                 app.on_deadline(&mut events.probes.started)
             }
 
-            event = events.keys.recv() => app.on_terminal_event(event)?,
+            event = events.keys.recv(), if !app.headless => app.on_terminal_event(event)?,
 
             started = events.probes.started.recv() => app.on_probe_started(started),
             result = events.probes.results.recv() => app.on_probe_result(result),
@@ -467,12 +489,13 @@ async fn main_loop(app: &mut App, events: &mut EventSources) -> io::Result<()> {
                 Flow::Idle
             }
             _ = events.timers.summary_json.tick(), if app.args.summary_json.is_some() => {
-                app.save_summary_json();
+                app.save_summary_json(true);
                 Flow::Idle
             }
         };
         match flow {
             Flow::Idle => {}
+            Flow::Redraw if app.headless => {}
             // Nothing is drawn while a resize is pending (see Tui::finish_resize).
             Flow::Redraw if app.tui.check_resize() => {}
             Flow::Redraw => {

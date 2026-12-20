@@ -544,7 +544,7 @@ fn explain_exit_summary(st: ExplainStyle) {
     println!("    line 2: the base stats not hidden with x, then the quality word (if lately or quality is on) and number columns that are on");
     println!("    quality: judged over the whole run (slow / jittery / spiky / lossy / struggling / good; never degraded, which needs a recent baseline)");
     println!("    dup and address changes appear only when non-zero");
-    println!("  Several targets (or any deleted during the run): a table, columns:");
+    println!("  Several targets: a table, columns:");
     for (name, desc) in [
         ("avg     ", "average RTT"),
         ("range   ", "best-worst RTT"),
@@ -573,6 +573,7 @@ fn explain_exit_summary(st: ExplainStyle) {
     println!("  right to left (extras, then dup / changes, received, sent, jitter, range; never avg or loss),");
     println!("  then names shorten, then the address goes; a note below the table lists what was left out");
     println!("  and how to see it: vlat --summary prints a saved run's summary with every column.");
+    println!("  vlat --full-stats prints everything recorded about a saved run, whatever columns are on.");
 }
 
 /// --explain: Probe modes and ICMP permissions.
@@ -902,6 +903,7 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     let mut summary_name = None;
     let mut summary_cmd = None;
     let mut summary_only = false;
+    let mut full_stats = false;
     let mut restart_choice = None;
     // Run as if these had been typed, ahead of the user's own arguments.
     let mut typed: Option<Vec<String>> = None;
@@ -915,6 +917,11 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
             restart_choice = Some((path, sess));
             summary_only = true;
             summary_cmd = cmd;
+        }
+        ControlFlow::Continue(RunChoice::FullStats(path, sess, name)) => {
+            summary_name = name;
+            restart_choice = Some((path, sess));
+            full_stats = true;
         }
         ControlFlow::Continue(RunChoice::Targets(targets)) => {
             // Targets on the command line replace these, as for a restart.
@@ -960,19 +967,23 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     let session_ctx = match restart_loaded {
         Some((_, sess)) => {
             session::apply_saved_columns(&mut args, &sess, user_set_columns);
-            if summary_only {
+            if summary_only || full_stats {
                 // Plain text when piped or redirected (or NO_COLOR is set), so
                 // `vlat --summary > file` doesn't fill the file with escapes.
                 use std::io::IsTerminal;
                 if !std::io::stdout().is_terminal() || no_color_env() {
                     args.no_color = true;
                 }
-                app::print_saved_summary(
-                    &sess,
-                    summary_name.as_deref(),
-                    summary_cmd.as_deref(),
-                    &args,
-                );
+                if full_stats {
+                    app::print_full_stats(&sess, summary_name.as_deref(), &args);
+                } else {
+                    app::print_saved_summary(
+                        &sess,
+                        summary_name.as_deref(),
+                        summary_cmd.as_deref(),
+                        &args,
+                    );
+                }
                 return Ok(ControlFlow::Break(ExitCode::SUCCESS));
             }
             session::SessionCtx::new(!args.no_save, name)
@@ -1058,6 +1069,9 @@ fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) -> anyho
         if args.summary.is_some() {
             bail!("--demo cannot be combined with --summary");
         }
+        if args.full_stats.is_some() {
+            bail!("--demo cannot be combined with --full-stats");
+        }
         if let Some(n) = args.demo_count {
             if n == 0 || n > constants::MAX_TARGETS {
                 bail!(
@@ -1081,6 +1095,9 @@ fn check_flag_combinations(args: &mut Args, matches: &clap::ArgMatches) -> anyho
     if args.summary_json_interval.is_some() && args.summary_json.is_none() {
         bail!("--summary-json-interval requires --summary-json");
     }
+    if args.summary_json_interval.is_some() && args.summary_json_to_stdout() {
+        bail!("--summary-json-interval needs a file: --summary-json PATH (stdout gets one snapshot, at exit)");
+    }
     Ok(())
 }
 
@@ -1098,62 +1115,68 @@ enum RunChoice {
         Option<String>,
         Option<String>,
     ),
+    /// Only print everything recorded about the run; with the name of its
+    /// targets, if any.
+    FullStats(std::path::PathBuf, session::SessionFile, Option<String>),
     /// The targets of a name that has no saved run.
     Targets(Vec<String>),
     Preset(&'static welcome::Preset),
 }
 
-/// What to run, from `--summary`, `--restart` or - with no targets at all -
+/// What to run, from `--summary`, `--full-stats`, `--restart` or - with no targets at all -
 /// the welcome dialog.  Stops when there's nothing to run.
 fn choose_run(args: &Args, matches: &clap::ArgMatches, color: bool) -> Step<RunChoice> {
     // --restart <name> loads the latest run of those targets.  --summary [name]
     // prints its exit summary (the latest run's of all without a name), the
-    // same as the welcome dialog's "summary".  No targets at all (CLI or
+    // same as the welcome dialog's "summary", and --full-stats [name] everything
+    // recorded about it.  No targets at all (CLI or
     // defaults file) opens the welcome dialog, or prints the "no targets" help
     // when there's no terminal to show it on.
     let choice = if args.demo {
         // Its own targets: nothing to restart or pick.
         RunChoice::AsGiven
     } else if let Some(ref name) = args.summary {
-        if args.restart.is_some() {
-            bail!("--summary cannot be combined with --restart");
+        if args.full_stats.is_some() {
+            bail!("--summary cannot be combined with --full-stats");
         }
-        if !args.targets.is_empty() {
-            bail!(
-                "--summary takes a name, not targets (got: {})",
-                args.targets.join(" ")
-            );
+        let (path, sess, list) = saved_run(args, "--summary", name)?;
+        if args.summary_json_to_stdout() {
+            return print_saved_json(&sess);
         }
-        if name.is_empty() {
-            let Some((path, sess)) = session::list_sessions().into_iter().next() else {
-                bail!("no saved runs yet - they're saved while vlat runs and at exit");
-            };
-            let key = sess.target_key();
-            let lists = session::load_target_lists(&session::sessions_dir()).unwrap_or_default();
-            let named = lists
-                .into_iter()
-                .find(|l| !sess.hidden && l.target_key() == key);
-            let cmd = "vlat --summary".to_string();
-            RunChoice::Summary(path, sess, named.map(|l| l.name), Some(cmd))
+        let cmd = if name.is_empty() {
+            "vlat --summary".to_string()
         } else {
-            match session::find_by_name(name)? {
-                Some((list, Some((path, sess)))) => {
-                    let cmd = format!("vlat --summary {}", session::shell_quote(&list.name));
-                    RunChoice::Summary(path, sess, Some(list.name), Some(cmd))
-                }
-                Some((list, None)) => bail!("no saved runs of '{}'", list.name),
-                None => return Err(unknown_name(name)),
-            }
-        }
+            let name = list.as_deref().unwrap_or(name);
+            format!("vlat --summary {}", session::shell_quote(name))
+        };
+        RunChoice::Summary(path, sess, list, Some(cmd))
+    } else if let Some(ref name) = args.full_stats {
+        let (path, sess, list) = saved_run(args, "--full-stats", name)?;
+        RunChoice::FullStats(path, sess, list)
     } else if let Some(ref name) = args.restart {
         match session::find_by_name(name)? {
             Some((_, Some((path, sess)))) => RunChoice::Restart(path, sess),
             Some((list, None)) => RunChoice::Targets(list.targets),
             None => return Err(unknown_name(name)),
         }
+    } else if args.summary_json_to_stdout()
+        && args.targets.is_empty()
+        && args.count.is_none()
+        && args.duration.is_none()
+    {
+        // Nothing to run, so it's the last run's.  Not with --count or
+        // --duration, though: there, the targets were forgotten.
+        let (_, sess, _) = saved_run(args, "--summary-json", "")?;
+        return print_saved_json(&sess);
     } else if args.targets.is_empty() {
         use std::io::IsTerminal;
         if !std::io::stdout().is_terminal() {
+            if let Some(path) = args.summary_json.as_deref().filter(|p| *p != "-") {
+                bail!(
+                    "no targets: '{path}' was taken as the file for --summary-json\n  \
+                     for stdout, put targets before it or use --summary-json=-"
+                );
+            }
             print_no_targets_help(color);
             return Ok(ControlFlow::Break(ExitCode::FAILURE));
         }
@@ -1176,6 +1199,12 @@ fn choose_run(args: &Args, matches: &clap::ArgMatches, color: bool) -> Step<RunC
             Some(welcome::WelcomeChoice::Summary(path, sess, name, cmd)) => {
                 RunChoice::Summary(path, sess, name, cmd)
             }
+            Some(welcome::WelcomeChoice::FullStats(path, sess, name)) => {
+                RunChoice::FullStats(path, sess, name)
+            }
+            Some(welcome::WelcomeChoice::SummaryJson(sess)) => {
+                return print_saved_json(&sess);
+            }
             Some(welcome::WelcomeChoice::Targets(targets)) => RunChoice::Targets(targets),
             Some(welcome::WelcomeChoice::Preset(preset)) => RunChoice::Preset(preset),
         }
@@ -1183,6 +1212,42 @@ fn choose_run(args: &Args, matches: &clap::ArgMatches, color: bool) -> Step<RunC
         RunChoice::AsGiven
     };
     Ok(ControlFlow::Continue(choice))
+}
+
+/// Prints a saved run's summary as JSON, and stops there.
+fn print_saved_json(sess: &session::SessionFile) -> Step<RunChoice> {
+    app::print_saved_json(sess)?;
+    Ok(ControlFlow::Break(ExitCode::SUCCESS))
+}
+
+/// The run `flag` is to print, with the name of its targets: the latest of
+/// `name`'s, or of all if that's empty.
+fn saved_run(
+    args: &Args,
+    flag: &str,
+    name: &str,
+) -> anyhow::Result<(std::path::PathBuf, session::SessionFile, Option<String>)> {
+    if args.restart.is_some() {
+        bail!("{flag} cannot be combined with --restart");
+    }
+    if !args.targets.is_empty() {
+        bail!(
+            "{flag} takes a name, not targets (got: {})",
+            args.targets.join(" ")
+        );
+    }
+    if name.is_empty() {
+        let Some((path, sess)) = session::list_sessions().into_iter().next() else {
+            bail!("no saved runs yet - they're saved while vlat runs and at exit");
+        };
+        let name = sess.targets_name();
+        return Ok((path, sess, name));
+    }
+    match session::find_by_name(name)? {
+        Some((list, Some((path, sess)))) => Ok((path, sess, Some(list.name))),
+        Some((list, None)) => bail!("no saved runs of '{}'", list.name),
+        None => Err(unknown_name(name)),
+    }
 }
 
 /// No targets are called `name`; the error lists the names there are.

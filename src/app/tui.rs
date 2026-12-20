@@ -153,6 +153,21 @@ impl Tui {
         Ok(tui)
     }
 
+    /// A `Tui` with no terminal, as if on the alternate screen, where dialogs
+    /// don't need room made for them.  Anything that does need one panics.
+    pub fn detached() -> Self {
+        Self {
+            terminal: None,
+            viewport_h: 0,
+            min_dialog_h: 0,
+            in_alt_screen: true,
+            size: term_size(),
+            resized_at: None,
+            erase_pending: false,
+            repaint_pending: false,
+        }
+    }
+
     pub fn in_alt_screen(&self) -> bool {
         self.in_alt_screen
     }
@@ -399,21 +414,6 @@ impl Drop for Tui {
 
 #[cfg(test)]
 impl Tui {
-    /// A `Tui` with no terminal, as if on the alternate screen, where dialogs
-    /// don't need room made for them.  Anything that does need one panics.
-    pub fn detached() -> Self {
-        Self {
-            terminal: None,
-            viewport_h: 0,
-            min_dialog_h: 0,
-            in_alt_screen: true,
-            size: term_size(),
-            resized_at: None,
-            erase_pending: false,
-            repaint_pending: false,
-        }
-    }
-
     /// Like `detached`, but as if showing an inline view.
     pub fn detached_inline(viewport_h: u16) -> Self {
         let mut tui = Self::detached();
