@@ -78,45 +78,87 @@ fn grid_geometry(area_w: u16, n_targets: u16) -> (u16, u16) {
     (n_cols, panel_w)
 }
 
-/// Number of stat *cells* a card will draw given the active column selection:
-/// visible base stats plus enabled numerical extras (recent/gauge/bar are their own rows).
-fn stat_cell_count(args: &Args) -> usize {
-    let base = [
-        BaseStat::Avg,
-        BaseStat::Range,
-        BaseStat::Jitter,
-        BaseStat::Drops,
-    ]
-    .iter()
-    .filter(|b| !args.hidden_base_stats.contains(b))
-    .count();
+/// Base stats in the order a card draws them, with their column dialog ids.
+const CARD_BASE_STATS: [(BaseStat, u32); 4] = [
+    (BaseStat::Avg, 5),
+    (BaseStat::Range, 6),
+    (BaseStat::Jitter, 7),
+    (BaseStat::Drops, 8),
+];
+
+/// Whether `stat` is drawn as a stat cell (recent/gauge/bar are their own rows).
+fn is_stat_cell(stat: &ExtraStat) -> bool {
+    matches!(
+        stat,
+        ExtraStat::Mtr
+            | ExtraStat::Std
+            | ExtraStat::P01
+            | ExtraStat::P10
+            | ExtraStat::P50
+            | ExtraStat::P95
+            | ExtraStat::P99
+            | ExtraStat::Cv
+            | ExtraStat::Srtt
+            | ExtraStat::Seen
+            | ExtraStat::Lost
+            | ExtraStat::Status
+            | ExtraStat::Lately
+            | ExtraStat::Quality
+            | ExtraStat::Jitpct
+            | ExtraStat::Loss
+            | ExtraStat::Events
+    )
+}
+
+/// Column dialog ids of the stat cells a card draws, in drawn order: visible
+/// base stats, then the enabled cell extras (mirrors `stat_cells`).
+fn stat_cell_ids(args: &Args) -> impl Iterator<Item = u32> + '_ {
+    let base = CARD_BASE_STATS
+        .iter()
+        .filter(|(b, _)| !args.hidden_base_stats.contains(b))
+        .map(|&(_, id)| id);
     let extras = args
         .extra_stats
         .iter()
-        .filter(|e| {
-            matches!(
-                e,
-                ExtraStat::Mtr
-                    | ExtraStat::Std
-                    | ExtraStat::P01
-                    | ExtraStat::P10
-                    | ExtraStat::P50
-                    | ExtraStat::P95
-                    | ExtraStat::P99
-                    | ExtraStat::Cv
-                    | ExtraStat::Srtt
-                    | ExtraStat::Seen
-                    | ExtraStat::Lost
-                    | ExtraStat::Status
-                    | ExtraStat::Lately
-                    | ExtraStat::Quality
-                    | ExtraStat::Jitpct
-                    | ExtraStat::Loss
-                    | ExtraStat::Events
-            )
-        })
-        .count();
-    base + extras
+        .filter(|e| is_stat_cell(e))
+        .filter_map(super::extra_stat_bit);
+    base.chain(extras)
+}
+
+/// Number of stat *cells* a card will draw given the active column selection:
+/// visible base stats plus enabled numerical extras (recent/gauge/bar are their own rows).
+fn stat_cell_count(args: &Args) -> usize {
+    stat_cell_ids(args).count()
+}
+
+/// Column dialog mask (bit = column id) of the enabled columns a `panel_w` x
+/// `panel_h` card has no room for: rows past the panel's height, and the range
+/// bar when the panel is too narrow for it. Mirrors `render_panel`'s layout.
+fn cards_space_hidden(args: &Args, panel_w: u16, panel_h: u16) -> u32 {
+    let inner_w = panel_w.saturating_sub(2) as usize;
+    let inner_h = panel_h.saturating_sub(2);
+    let mut mask = 0u32;
+    let mut row: u16 = 1; // current RTT
+    for (stat, id, wide_enough) in [
+        (ExtraStat::Recent, 20, true),
+        (ExtraStat::Gauge, 28, true),
+        (ExtraStat::Bar, 21, inner_w >= 4),
+    ] {
+        if !args.extra_stats.contains(&stat) {
+            continue;
+        }
+        if row < inner_h && wide_enough {
+            row += 1;
+        } else {
+            mask |= 1 << id;
+        }
+    }
+    let per_row = if inner_w >= 18 { 2 } else { 1 };
+    let fits = inner_h.saturating_sub(row) as usize * per_row;
+    for id in stat_cell_ids(args).skip(fits) {
+        mask |= 1 << id;
+    }
+    mask
 }
 
 /// Content-fit outer panel height for the given inner width and column selection:
@@ -563,6 +605,7 @@ pub fn draw_cards(
         return;
     }
 
+    let space_hidden = cards_space_hidden(args, panel_w, panel_h);
     let n_rows = ((area.height + VGAP) / (panel_h + VGAP)).max(1);
     let capacity = (n_cols * n_rows) as usize;
 
@@ -598,5 +641,53 @@ pub fn draw_cards(
         ctx.sort_indicator(),
         true,
     );
-    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Cards, 0);
+    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Cards, space_hidden);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn args(columns: &str) -> Args {
+        let mut a = Args::parse_from(["vlat", "h", "--columns", columns]);
+        a.settle_columns().unwrap();
+        a
+    }
+
+    #[test]
+    fn a_card_with_room_hides_nothing() {
+        let a = args("default");
+        let w = MAX_PANEL_W;
+        assert_eq!(cards_space_hidden(&a, w, panel_height(&a, w)), 0);
+    }
+
+    #[test]
+    fn cells_past_the_tallest_card_are_reported_as_space_hidden() {
+        let a = args("all");
+        let w = MAX_PANEL_W;
+        let h = panel_height(&a, w);
+        assert_eq!(
+            h, MAX_PANEL_H,
+            "'all' should need more than the tallest card"
+        );
+        let mask = cards_space_hidden(&a, w, h);
+        let ids: Vec<u32> = stat_cell_ids(&a).collect();
+        let fits = ids.iter().take_while(|&&id| mask & (1 << id) == 0).count();
+        assert!(fits > 0 && fits < ids.len(), "{fits} of {}", ids.len());
+        // Everything from the first dropped cell on is flagged, nothing before it.
+        assert!(ids[fits..].iter().all(|&id| mask & (1 << id) != 0));
+        // The dedicated rows come first, so they always fit.
+        assert_eq!(mask & (1 << 20 | 1 << 28 | 1 << 21), 0);
+    }
+
+    #[test]
+    fn a_card_too_narrow_for_the_bar_flags_it() {
+        let a = args("default,bar");
+        assert_ne!(cards_space_hidden(&a, 5, MAX_PANEL_H) & 1 << 21, 0);
+        assert_eq!(
+            cards_space_hidden(&a, MAX_PANEL_W, MAX_PANEL_H) & 1 << 21,
+            0
+        );
+    }
 }

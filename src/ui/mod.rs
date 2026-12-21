@@ -324,6 +324,10 @@ fn pick_gaps(total: usize, cw: &ColWidths, show_drp: bool, show_dup: bool) -> (u
 /// `chunks` is the full layout slice returned by `Layout::split`; header rows
 /// are always the first `n * rows_per_target` entries.  `one_row` controls
 /// whether each target gets one combined row or two separate rows.
+///
+/// Returns the column dialog's space-hidden mask (see `compute_space_hidden`):
+/// the enabled columns the header rows had no room for. 0 while the rows are
+/// hidden ('i'), since the dialog then says so for every column at once.
 pub fn render_screensaver_headers(
     frame: &mut Frame,
     states: &[TargetState],
@@ -331,7 +335,7 @@ pub fn render_screensaver_headers(
     chunks: &[Rect],
     one_row: bool,
     col_keys: Option<(Rect, Rect)>,
-) {
+) -> u32 {
     let &ViewCtx {
         args,
         mode_labels,
@@ -371,7 +375,7 @@ pub fn render_screensaver_headers(
             let line = truncate_line(line, chunks[0].width as usize);
             frame.render_widget(Paragraph::new(line), chunks[0]);
         }
-        return;
+        return if show_headers { fit.space_hidden } else { 0 };
     }
 
     let terminal_w = col_keys
@@ -379,8 +383,7 @@ pub fn render_screensaver_headers(
         .or_else(|| chunks.first().map(|c| c.width as usize))
         .unwrap_or(80);
     if !one_row {
-        render_two_row_headers(frame, states, ctx, chunks, terminal_w, col_keys);
-        return;
+        return render_two_row_headers(frame, states, ctx, chunks, terminal_w, col_keys);
     }
     let fit = layout::ListFit::new(
         states,
@@ -394,13 +397,16 @@ pub fn render_screensaver_headers(
     if let Some(areas) = col_keys {
         layout::render_list_keys(frame, areas, states, args, col_widths, &fit, shared_scale);
     }
-    if show_headers {
-        layout::render_multi_header_rows(frame, chunks, states, ctx, &fit);
+    if !show_headers {
+        return 0;
     }
+    layout::render_multi_header_rows(frame, chunks, states, ctx, &fit);
+    fit.space_hidden
 }
 
 /// Screensaver headers with two rows per target: the name/address line, then
-/// the status badge and stats under it, using the full width.
+/// the status badge and stats under it, using the full width. Returns the
+/// space-hidden mask, as `render_screensaver_headers` does.
 fn render_two_row_headers(
     frame: &mut Frame,
     states: &[TargetState],
@@ -408,20 +414,15 @@ fn render_two_row_headers(
     chunks: &[Rect],
     terminal_w: usize,
     col_keys: Option<(Rect, Rect)>,
-) {
+) -> u32 {
     let &ViewCtx {
         args,
-        mode_labels,
         col_widths,
         shared_scale,
-        log_fmt,
-        tick,
         sort_order,
         show_headers,
         ..
     } = ctx;
-    let show_badges = mode_badge_visible(&args.column_vis, mode_labels);
-    let badge_pad_w = mode_pad_w(mode_labels);
     let show_drp = true;
     let show_dup = show_dups_any(states, args);
     let shows = |stat| args.extra_stats.contains(&stat);
@@ -460,13 +461,11 @@ fn render_two_row_headers(
     }
 
     if !show_headers {
-        return;
+        return 0;
     }
 
     for (row, &slot) in sort_order.iter().enumerate() {
         let state = &states[slot];
-        let (cr, cg, cb) = args.theme.target_color(slot);
-        let color = Color::Rgb(cr, cg, cb);
         let post_badge = layout::row_post_badge(
             state,
             args,
@@ -476,26 +475,9 @@ fn render_two_row_headers(
             col_keys.is_some(),
         );
         // ── Header row ────────────────────────────────────────────────────────
-        let opts = widgets::HeaderLineOpts {
-            is_multi: true,
-            mode_label: &mode_labels[slot],
-            log_fmt: if row == 0 { log_fmt } else { "" },
-            tick_count: tick,
-            label_color: Some(color),
-            show_mode_badge: show_badges,
-            badge_pad_w,
-            max_width: chunks[row * 2].width,
-            show_trailing_trend: false,
-            show_ip_changes: args.column_vis.show_resolve(),
-        };
-        let header = widgets::build_header_line(state, args, &opts);
-        let header = Line::from(lead_row_spans(header.spans, slot, ctx, true));
-        let hdr_w = chunks[row * 2].width as usize;
+        let header = two_row_header_line(state, slot, row, chunks[row * 2].width, ctx);
         let row_style = target_row_style(slot, ctx);
-        frame.render_widget(
-            Paragraph::new(truncate_line(header, hdr_w)).style(row_style),
-            chunks[row * 2],
-        );
+        frame.render_widget(Paragraph::new(header).style(row_style), chunks[row * 2]);
 
         // ── Stats row ─────────────────────────────────────────────────────────
         let stats_line = two_row_stats_line(
@@ -515,6 +497,49 @@ fn render_two_row_headers(
             chunks[row * 2 + 1],
         );
     }
+    compute_space_hidden(
+        &effective_cw,
+        shows(ExtraStat::Recent),
+        circles_w,
+        stats_avail,
+        gap,
+        show_drp,
+        show_dup,
+    )
+}
+
+/// The first row of a two-row screensaver header, for the target in `slot`
+/// drawn at display row `row`: mode badge, name and address, `w` wide.
+fn two_row_header_line(
+    state: &TargetState,
+    slot: usize,
+    row: usize,
+    w: u16,
+    ctx: &ViewCtx,
+) -> Line<'static> {
+    let &ViewCtx {
+        args,
+        mode_labels,
+        log_fmt,
+        tick,
+        ..
+    } = ctx;
+    let (cr, cg, cb) = args.theme.target_color(slot);
+    let opts = widgets::HeaderLineOpts {
+        is_multi: true,
+        mode_label: &mode_labels[slot],
+        log_fmt: if row == 0 { log_fmt } else { "" },
+        tick_count: tick,
+        label_color: Some(Color::Rgb(cr, cg, cb)),
+        show_mode_badge: mode_badge_visible(&args.column_vis, mode_labels),
+        badge_pad_w: mode_pad_w(mode_labels),
+        max_width: w,
+        show_trailing_trend: false,
+        show_ip_changes: args.column_vis.show_resolve(),
+    };
+    let header = widgets::build_header_line(state, args, &opts);
+    let header = Line::from(lead_row_spans(header.spans, slot, ctx, true));
+    truncate_line(header, w as usize)
 }
 
 /// The second row of a two-row screensaver header: status badge, then
@@ -1230,7 +1255,7 @@ pub fn compute_space_hidden(
 }
 
 /// Dialog row bit for an extra stat column (see `compute_space_hidden`).
-fn extra_stat_bit(stat: &ExtraStat) -> Option<u32> {
+pub(crate) fn extra_stat_bit(stat: &ExtraStat) -> Option<u32> {
     Some(match stat {
         ExtraStat::Mtr => 9,
         ExtraStat::Std => 10,

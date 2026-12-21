@@ -537,7 +537,7 @@ pub fn draw_bars(frame: &mut Frame, states: &[TargetState], bars: &mut BarsState
     } else {
         None
     };
-    super::render_screensaver_headers(
+    let space_hidden = super::render_screensaver_headers(
         frame,
         states,
         ctx,
@@ -577,7 +577,7 @@ pub fn draw_bars(frame: &mut Frame, states: &[TargetState], bars: &mut BarsState
         ctx.sort_indicator(),
         !super::dialogs::columns_hidden_by_headers(ViewMode::Bars, show_headers),
     );
-    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Bars, 0);
+    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Bars, space_hidden);
 }
 
 /// Under each bar: the target's name, then its current RTT and average.

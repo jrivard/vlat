@@ -357,7 +357,7 @@ pub fn draw_scatter(frame: &mut Frame, states: &[TargetState], ss: &ScatterState
         ..
     } = ctx;
     let area = frame.area();
-    let Some(plot_area) = scatter_frame(frame, states, ctx) else {
+    let Some((plot_area, space_hidden)) = scatter_frame(frame, states, ctx) else {
         return;
     };
     let Some(mut plot) = ScatterPlot::new(plot_area) else {
@@ -446,7 +446,7 @@ pub fn draw_scatter(frame: &mut Frame, states: &[TargetState], ss: &ScatterState
         };
         draw_axis_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, *field, axes);
     } else {
-        super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Scatter, 0);
+        super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Scatter, space_hidden);
     }
 
     if frozen {
@@ -455,13 +455,14 @@ pub fn draw_scatter(frame: &mut Frame, states: &[TargetState], ss: &ScatterState
 }
 
 /// Draws everything around the plot - the too-small notice, background,
-/// per-target header rows and window label - and returns the plot's area, or
-/// None when the terminal is too small to draw anything else.
+/// per-target header rows and window label - and returns the plot's area and
+/// the columns the header rows had no room for, or None when the terminal is
+/// too small to draw anything else.
 fn scatter_frame(
     frame: &mut Frame,
     states: &[TargetState],
     ctx: &ViewCtx,
-) -> Option<ratatui::layout::Rect> {
+) -> Option<(ratatui::layout::Rect, u32)> {
     let &ViewCtx {
         args,
         mode_labels,
@@ -523,7 +524,7 @@ fn scatter_frame(
     } else {
         None
     };
-    super::render_screensaver_headers(
+    let space_hidden = super::render_screensaver_headers(
         frame,
         states,
         ctx,
@@ -541,7 +542,7 @@ fn scatter_frame(
         ctx.sort_indicator(),
         !super::dialogs::columns_hidden_by_headers(ViewMode::Scatter, show_headers),
     );
-    Some(chunks[plot_idx])
+    Some((chunks[plot_idx], space_hidden))
 }
 
 /// The scatter plot's geometry and axis scales.

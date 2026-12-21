@@ -89,8 +89,9 @@ const TARGETS: [(&str, &str, &[Option<f64>]); 3] = [
     ),
 ];
 
-fn args(view: &str) -> Args {
-    let mut args = Args::parse_from(["vlat", "-v", view, "10.0.0.1", "10.0.0.2", "10.0.0.3"]);
+fn args(view: &str, extra: &[&str]) -> Args {
+    let base = ["vlat", "-v", view, "10.0.0.1", "10.0.0.2", "10.0.0.3"];
+    let mut args = Args::parse_from(base.iter().chain(extra));
     args.theme = args.theme_name.to_theme();
     let (stats, vis) = crate::cli::resolve_columns(&args.extra_stats).unwrap();
     args.extra_stats = stats;
@@ -119,10 +120,22 @@ fn states(n: usize) -> Vec<TargetState> {
 fn render(
     view: &str,
     states: &[TargetState],
+    size: (u16, u16),
+    draw: impl FnOnce(&mut Frame, &ViewCtx),
+) -> Buffer {
+    render_with(view, &[], DialogMode::None, states, size, draw)
+}
+
+/// `render`, with `extra` command-line arguments and `dialog` open.
+fn render_with(
+    view: &str,
+    extra: &[&str],
+    dialog: DialogMode,
+    states: &[TargetState],
     (w, h): (u16, u16),
     draw: impl FnOnce(&mut Frame, &ViewCtx),
 ) -> Buffer {
-    let args = args(view);
+    let args = args(view, extra);
     let mode_labels: Vec<String> = TARGETS[..states.len()]
         .iter()
         .map(|(_, m, _)| m.to_string())
@@ -138,7 +151,6 @@ fn render(
     );
     let sort_order: Vec<usize> = (0..states.len()).collect();
     let sort_arrows: Vec<Option<crate::ui::SortArrow>> = vec![None; states.len()];
-    let dialog = DialogMode::None;
     let ctx = ViewCtx {
         args: &args,
         mode_labels: &mode_labels,
@@ -335,5 +347,74 @@ fn bubble_view_renders_every_target() {
             draw_bubble(f, &st, &bb, ctx);
         });
         assert_shows_targets("bubble", &buf, 3);
+    }
+}
+
+// ── column dialog ───────────────────────────────────────────────────────────
+
+/// Every view marks, in the column dialog, the columns it had no room for.
+#[test]
+fn every_view_flags_columns_it_has_no_room_for() {
+    type Draw = fn(&mut Frame, &[TargetState], &ViewCtx);
+    let views: [(&str, Draw); 10] = [
+        ("list", |f, st, ctx| draw_list_ui(f, st, ctx)),
+        ("graph", |f, st, ctx| {
+            draw_fullscreen_multi_ui(f, st, ctx, None)
+        }),
+        ("radar", |f, st, ctx| {
+            draw_radar(
+                f,
+                st,
+                &RadarState::with_metric(st.len(), AxisMetric::ALL[0]),
+                ctx,
+            )
+        }),
+        ("ekg", |f, st, ctx| {
+            draw_ekg(f, st, &mut EkgState::new(st.len()), ctx)
+        }),
+        ("bars", |f, st, ctx| {
+            draw_bars(f, st, &mut BarsState::new(st.len()), ctx)
+        }),
+        ("cards", |f, st, ctx| {
+            draw_cards(f, st, &mut CardsState::new(st.len()), ctx)
+        }),
+        ("pong", |f, st, ctx| {
+            draw_pong(
+                f,
+                st,
+                &mut PongState::new(st.len(), 80, pong_left_margin(st)),
+                ctx,
+            )
+        }),
+        ("scatter", |f, st, ctx| {
+            let sc = ScatterState::with_axes(AxisMetric::ALL[0], AxisMetric::ALL[1]);
+            draw_scatter(f, st, &sc, ctx)
+        }),
+        ("worm", |f, st, ctx| {
+            draw_worm(f, st, &WormState::new(st.len(), 80, 30), ctx)
+        }),
+        ("bubble", |f, st, ctx| {
+            draw_bubble(f, st, &BubbleState::new(st.len(), 80, 30), ctx)
+        }),
+    ];
+    for (view, draw) in views {
+        let st = states(3);
+        let dialog = DialogMode::StatColumnToggle {
+            cursor: 0,
+            identity: [true; 5],
+        };
+        let buf = render_with(
+            view,
+            &["--columns", "all"],
+            dialog,
+            &st,
+            (80, 60),
+            |f, ctx| draw(f, &st, ctx),
+        );
+        let screen = text(&buf);
+        assert!(
+            screen.contains("terminal too narrow"),
+            "{view}: no narrow-column legend\n{screen}"
+        );
     }
 }

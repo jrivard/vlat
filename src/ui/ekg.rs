@@ -355,7 +355,7 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
     } else {
         None
     };
-    super::render_screensaver_headers(
+    let space_hidden = super::render_screensaver_headers(
         frame,
         states,
         ctx,
@@ -398,7 +398,7 @@ pub fn draw_ekg(frame: &mut Frame, states: &[TargetState], ekg: &mut EkgState, c
     );
 
     // ── frozen / dialog overlay ───────────────────────────────────────────────
-    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Ekg, 0);
+    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Ekg, space_hidden);
 }
 
 /// The scale to draw at this frame, easing from the old scale to

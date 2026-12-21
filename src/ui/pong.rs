@@ -391,7 +391,7 @@ pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState
     } else {
         None
     };
-    super::render_screensaver_headers(
+    let space_hidden = super::render_screensaver_headers(
         frame,
         states,
         ctx,
@@ -439,7 +439,7 @@ pub fn draw_pong(frame: &mut Frame, states: &[TargetState], pong: &mut PongState
         draw_ball_brick(buf, pong_area, left_margin, ball, color, args, shared_scale);
     }
 
-    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Pong, 0);
+    super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Pong, space_hidden);
 }
 
 /// A ball's target name at the left edge, on the ball's current row.

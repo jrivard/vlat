@@ -824,7 +824,7 @@ pub fn draw_bubble(frame: &mut Frame, states: &[TargetState], bs: &BubbleState, 
         ..
     } = ctx;
     let area = frame.area();
-    let Some(bubble_area) = bubble_frame(frame, states, ctx) else {
+    let Some((bubble_area, space_hidden)) = bubble_frame(frame, states, ctx) else {
         return;
     };
 
@@ -847,7 +847,6 @@ pub fn draw_bubble(frame: &mut Frame, states: &[TargetState], bs: &BubbleState, 
     );
 
     // ── dialog overlay ────────────────────────────────────────────────────────
-    let space_hidden = 0u32;
     super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Bubble, space_hidden);
 
     if frozen {
@@ -856,8 +855,9 @@ pub fn draw_bubble(frame: &mut Frame, states: &[TargetState], bs: &BubbleState, 
 }
 
 /// Draws the too-small notice, or else the background, per-target header rows,
-/// window label and no-data strip; returns the bubbles' area.
-fn bubble_frame(frame: &mut Frame, states: &[TargetState], ctx: &ViewCtx) -> Option<Rect> {
+/// window label and no-data strip; returns the bubbles' area and the columns
+/// the header rows had no room for (see `render_screensaver_headers`).
+fn bubble_frame(frame: &mut Frame, states: &[TargetState], ctx: &ViewCtx) -> Option<(Rect, u32)> {
     let &ViewCtx {
         args,
         mode_labels,
@@ -931,7 +931,7 @@ fn bubble_frame(frame: &mut Frame, states: &[TargetState], ctx: &ViewCtx) -> Opt
     } else {
         None
     };
-    super::render_screensaver_headers(
+    let space_hidden = super::render_screensaver_headers(
         frame,
         states,
         ctx,
@@ -964,7 +964,7 @@ fn bubble_frame(frame: &mut Frame, states: &[TargetState], ctx: &ViewCtx) -> Opt
             Some(avoid),
         );
     }
-    Some(chunks[bubble_chunk_idx])
+    Some((chunks[bubble_chunk_idx], space_hidden))
 }
 
 /// Every live target's oval, sized by its share of the largest metric;

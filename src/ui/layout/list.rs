@@ -183,7 +183,7 @@ pub(in crate::ui) struct ListFit {
     pub(super) cw: crate::ui::ColWidths,
     addr_gap: usize,
     pub(super) gap: usize,
-    pub(super) space_hidden: u32,
+    pub(in crate::ui) space_hidden: u32,
     /// Whether the range bar's scale is labelled in a key header above.
     range_keys: bool,
 }

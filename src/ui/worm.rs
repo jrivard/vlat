@@ -316,7 +316,7 @@ pub fn draw_worm(frame: &mut Frame, states: &[TargetState], nw: &WormState, ctx:
         ..
     } = ctx;
     let area = frame.area();
-    let Some((worm_area, no_data_area)) = worm_frame(frame, states, ctx) else {
+    let Some((worm_area, no_data_area, space_hidden)) = worm_frame(frame, states, ctx) else {
         return;
     };
     let buf = frame.buffer_mut();
@@ -367,7 +367,7 @@ pub fn draw_worm(frame: &mut Frame, states: &[TargetState], nw: &WormState, ctx:
         DialogMode::SpanPicker(_) => {}
         DialogMode::AxisNotice { .. } => {}
         _ => {
-            super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Worm, 0);
+            super::layout::render_view_dialogs(frame, states, ctx, ViewMode::Worm, space_hidden);
             return;
         }
     }
@@ -378,13 +378,13 @@ pub fn draw_worm(frame: &mut Frame, states: &[TargetState], nw: &WormState, ctx:
 }
 
 /// Draws the too-small notice, or else the background, per-target header rows
-/// and window label; returns the worm area and the no-data strip's area, if
-/// it has one.
+/// and window label; returns the worm area, the no-data strip's area if it
+/// has one, and the columns the header rows had no room for.
 fn worm_frame(
     frame: &mut Frame,
     states: &[TargetState],
     ctx: &ViewCtx,
-) -> Option<(Rect, Option<Rect>)> {
+) -> Option<(Rect, Option<Rect>, u32)> {
     let &ViewCtx {
         args,
         mode_labels,
@@ -456,7 +456,7 @@ fn worm_frame(
     } else {
         None
     };
-    super::render_screensaver_headers(
+    let space_hidden = super::render_screensaver_headers(
         frame,
         states,
         ctx,
@@ -477,7 +477,7 @@ fn worm_frame(
     );
 
     let no_data_area = no_data_row.then(|| chunks[worm_chunk_idx + 1]);
-    Some((chunks[worm_chunk_idx], no_data_area))
+    Some((chunks[worm_chunk_idx], no_data_area, space_hidden))
 }
 
 /// Every worm's body, tail-first so the head renders on top when worms

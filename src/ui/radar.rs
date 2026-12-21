@@ -382,7 +382,7 @@ pub fn draw_radar(frame: &mut Frame, states: &[TargetState], radar: &RadarState,
     } else {
         None
     };
-    super::render_screensaver_headers(
+    let space_hidden = super::render_screensaver_headers(
         frame,
         states,
         ctx,
@@ -432,7 +432,7 @@ pub fn draw_radar(frame: &mut Frame, states: &[TargetState], radar: &RadarState,
     if let DialogMode::MetricPicker { cursor } = dialog {
         draw_metric_picker_dialog(frame, area, args.ascii, &args.theme, *cursor, view);
     } else {
-        super::layout::render_view_dialogs(frame, states, ctx, view, 0);
+        super::layout::render_view_dialogs(frame, states, ctx, view, space_hidden);
     }
 
     if frozen {
