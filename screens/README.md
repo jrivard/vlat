@@ -5,8 +5,13 @@ press `v` while running to switch views with the view picker.
 
 - [Compact views](#compact-views): [single target](#single-target), [multiple targets](#multiple-targets)
 - [Timeline views](#timeline-views): [graph](#graph), [graph with multiple targets](#graph-with-multiple-targets), [EKG](#ekg)
-- [Ambient views](#ambient-views): [radar](#radar), [worm](#worm), [bubble](#bubble), [cards](#cards)
-- [Interactive dialogs](#interactive-dialogs)
+- [Snapshot views](#snapshot-views): [bars](#bars), [cards](#cards), [scatter](#scatter)
+- [Ambient views](#ambient-views): [radar](#radar), [worm](#worm), [bubble](#bubble)
+- [Menus and dialogs](#menus-and-dialogs): [start menu](#start-menu), [interactive dialogs](#interactive-dialogs), [explain](#explain)
+- [More](#more): [light terminals](#light-terminals), [full stats report](#full-stats-report)
+
+All of these use simulated targets. Run `vlat --demo` to see the same thing in
+your own terminal.
 
 ## Compact views
 
@@ -15,8 +20,8 @@ on screen.
 
 ### Single target
 
-A live status line for one target: up/down state, current status, and rolling
-avg, range, jitter, loss, quality and p95, with a recent-history strip below.
+A live status line for one target: up/down state, a plain-word verdict, and
+rolling avg, range, jitter and loss, with a recent-history strip below.
 
 ![single target view animated demo](vlat-screen-single.gif)
 
@@ -52,10 +57,34 @@ its own band. Dropped probes show as red `×` marks.
 
 ![EKG view animated demo](vlat-screen-ekg.gif)
 
+## Snapshot views
+
+Fullscreen views for comparing targets at a glance.
+
+### Bars
+
+`-v bars`: a vertical bar per target showing its current latency, with lines
+marking avg and p95.
+
+![bars view animated demo](vlat-screen-bars.gif)
+
+### Cards
+
+`-v cards`: a grid of panels, one per target. Each card shows the
+current RTT, a recent-history strip, a range bar and key stats.
+
+![cards view animated demo](vlat-screen-cards.gif)
+
+### Scatter
+
+`-v scatter`: average latency against packet loss, so troubled targets drift
+away from the bottom left corner. Press `a` to pick different metrics.
+
+![scatter view animated demo](vlat-screen-scatter.gif)
+
 ## Ambient views
 
-Fullscreen views for keeping an eye on things, comparing targets, or impressing
-your friends.
+Fullscreen views for keeping an eye on things, or impressing your friends.
 
 ### Radar
 
@@ -78,16 +107,37 @@ target's average latency.
 
 ![bubble view animated demo](vlat-screen-bubble.gif)
 
-### Cards
+## Menus and dialogs
 
-`-v cards`: a grid of panels, one per target. Each card shows the
-current RTT, a recent-history strip, a range bar and key stats.
+### Start menu
 
-![cards view animated demo](vlat-screen-cards.gif)
+Run `vlat` with no targets to restart a previous run or try a preset.
 
-## Interactive dialogs
+![start menu animated demo](vlat-screen-welcome.gif)
+
+### Interactive dialogs
 
 The view picker (`v`), theme picker (`t`) and column toggles (`c`). The view
 and theme pickers preview your choice live as you move the cursor.
 
 ![interactive dialogs animated demo](vlat-screen-dialogs.gif)
+
+### Explain
+
+Press `e` for a legend of every symbol and column.
+
+![explain dialog](vlat-screen-explain.png)
+
+## More
+
+### Light terminals
+
+Colors adapt to light and dark terminal backgrounds.
+
+![graph view on a light terminal](vlat-screen-light.png)
+
+### Full stats report
+
+`--full-stats <name>` prints everything recorded about a saved run.
+
+![full stats report](vlat-screen-stats.png)
