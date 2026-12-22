@@ -17,11 +17,13 @@
 //! runs to restart, and presets of well-known hosts to try.
 //!
 //! It's a menu like the main one ('h').  On a wide terminal a preview of the
-//! selected row sits beside it.  Enter opens the row's dialog.
+//! selected row sits beside it.  Enter opens the row's dialog, but starts a
+//! preset that has no saved runs, as its dialog would have nothing else.
 //!
 //! A row of "Named targets" or "Recent" is a list of targets with every saved run
 //! of them, under its name if it has one.  Its dialog starts a new run, with the
-//! latest one's settings, or lists them all to pick from.
+//! latest one's settings, or lists them all to pick from.  A preset is such a row
+//! too, under "Try one of these", but can't be given a name there.
 //!
 //! Every color here comes from the theme: the dialogs' own through `MenuStyles`
 //! and the dialog helpers, and the stats' as the live views have them.
@@ -180,8 +182,18 @@ impl Preset {
         argv
     }
 
-    fn command(&self) -> String {
-        session::command_line(&self.settings(), &self.target_specs())
+    fn target_key(&self) -> Vec<String> {
+        session::target_key(&self.target_specs())
+    }
+
+    /// The preset with these targets, if any: index into `PRESETS`.
+    fn find(key: &[String]) -> Option<usize> {
+        PRESETS.iter().position(|p| p.target_key() == key)
+    }
+
+    /// Whether these are a preset's targets.
+    pub fn has_key(key: &[String]) -> bool {
+        Self::find(key).is_some()
     }
 }
 
@@ -200,6 +212,7 @@ pub enum WelcomeChoice {
     SummaryJson(SessionFile),
     /// Run the targets of a name that has no saved runs.
     Targets(Vec<String>),
+    /// Run a preset that has no saved runs.
     Preset(&'static Preset),
 }
 
@@ -208,8 +221,6 @@ pub enum WelcomeChoice {
 enum Item {
     /// A list of targets and its runs: index into `WelcomeState::groups`.
     List(usize),
-    /// Index into `PRESETS`.
-    Preset(usize),
     /// Delete the unnamed sessions (asks first).
     ClearHistory,
     Quit,
@@ -226,7 +237,7 @@ enum Row {
 /// Something to do with the selected row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
-    /// With the latest run's settings, or the preset's.
+    /// With the latest run's settings, else the preset's or the defaults.
     Start,
     /// With this run's, where they aren't the latest's.
     StartLikeThis,
@@ -250,8 +261,6 @@ impl Act {
         Act::Delete,
         Act::Back,
     ];
-    /// The menu in a preset's dialog.
-    const PRESET: &'static [Act] = &[Act::Start, Act::Copy, Act::Back];
 
     /// Its label (with whether it opens a dialog) and key.
     fn label(self) -> (&'static str, bool, &'static str) {
@@ -285,7 +294,7 @@ enum Popup {
 enum Ask {
     /// Index into `WelcomeState::sessions`.
     DeleteRun(usize),
-    /// The selected row: its name, and its runs.
+    /// The selected row: its name, and its runs.  A preset itself stays.
     DeleteList,
     ClearHistory,
 }
@@ -302,10 +311,6 @@ struct Flash {
     is_error: bool,
     shown_at: Instant,
 }
-
-/// The first run's place in a list's dialog, after Start, naming it and
-/// deleting it.
-const FIRST_RUN: usize = 3;
 
 /// What to tell about the selected row.
 #[derive(Clone, Copy)]
@@ -332,6 +337,8 @@ enum Outcome {
 struct Group {
     /// None for targets that haven't been given one.
     name: Option<String>,
+    /// The preset these are the targets of, named or not: index into `PRESETS`.
+    preset: Option<usize>,
     /// In the latest run's order.
     targets: Vec<String>,
     key: Vec<String>,
@@ -339,8 +346,40 @@ struct Group {
     runs: Vec<usize>,
 }
 
+impl Group {
+    fn preset(&self) -> Option<&'static Preset> {
+        self.preset.map(|i| &PRESETS[i])
+    }
+
+    /// The preset it's listed as: one that wasn't given a name.
+    fn unnamed_preset(&self) -> Option<&'static Preset> {
+        self.preset().filter(|_| self.name.is_none())
+    }
+
+    /// What its dialog has above the runs.  A preset has its own name, and only
+    /// its runs can be deleted.
+    fn heads(&self) -> &'static [Act] {
+        match (self.unnamed_preset(), self.runs.is_empty()) {
+            (Some(_), true) => &[Act::Start],
+            (Some(_), false) => &[Act::Start, Act::Delete],
+            (None, _) => &[Act::Start, Act::Rename, Act::Delete],
+        }
+    }
+
+    /// The first run's place in its dialog.
+    fn first_run(&self) -> usize {
+        self.heads().len()
+    }
+
+    /// Its name, or the preset's.
+    fn label(&self) -> Option<&str> {
+        let preset = || self.preset().map(|p| p.name);
+        self.name.as_deref().or_else(preset)
+    }
+}
+
 /// The menu rows: the named target lists and then the rest, each with the most
-/// recently run first.
+/// recently run first; and last the presets that have no name, in their order.
 fn group(sessions: &[(PathBuf, SessionFile)], lists: &[TargetList]) -> Vec<Group> {
     let mut by_key: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
     for (i, (_, s)) in sessions.iter().enumerate() {
@@ -354,21 +393,46 @@ fn group(sessions: &[(PathBuf, SessionFile)], lists: &[TargetList]) -> Vec<Group
             let latest = runs.first().map(|&i| &sessions[i].1.targets);
             Group {
                 name: Some(l.name.clone()),
+                preset: Preset::find(&key),
                 targets: latest.unwrap_or(&l.targets).clone(),
                 key,
                 runs,
             }
         })
         .collect();
+    for (i, p) in PRESETS.iter().enumerate() {
+        let key = p.target_key();
+        if groups.iter().any(|g| g.key == key) {
+            continue;
+        }
+        let runs = by_key.remove(&key).unwrap_or_default();
+        let latest = runs.first().map(|&i| sessions[i].1.targets.clone());
+        groups.push(Group {
+            name: None,
+            preset: Some(i),
+            targets: latest.unwrap_or_else(|| p.target_specs()),
+            key,
+            runs,
+        });
+    }
     groups.extend(by_key.into_iter().map(|(key, runs)| Group {
         name: None,
+        preset: None,
         targets: sessions[runs[0]].1.targets.clone(),
         key,
         runs,
     }));
-    let latest = |g: &Group| g.runs.first().copied().unwrap_or(usize::MAX);
-    groups.sort_by_key(|g| (g.name.is_none(), latest(g)));
+    groups.sort_by_key(|g| match (&g.name, g.preset) {
+        (Some(_), _) => (0, latest_run(g)),
+        (None, None) => (1, latest_run(g)),
+        (None, Some(i)) => (2, i),
+    });
     groups
+}
+
+/// Its latest run, for sorting: after all others if it has none.
+fn latest_run(g: &Group) -> usize {
+    g.runs.first().copied().unwrap_or(usize::MAX)
 }
 
 struct WelcomeState {
@@ -381,7 +445,7 @@ struct WelcomeState {
     demo_start: Instant,
     /// Where the sessions and names are.
     dir: PathBuf,
-    /// Every listed run, newest first.
+    /// Every run, newest first.
     sessions: Vec<(PathBuf, SessionFile)>,
     /// How each of a run's targets did, by the run's file.
     quality: HashMap<PathBuf, Vec<QualityCell>>,
@@ -390,14 +454,11 @@ struct WelcomeState {
     groups: Vec<Group>,
     /// The file `vlat --summary` goes by.
     latest: Option<PathBuf>,
-    /// Files of sessions that aren't listed; cleared along with the history.
-    hidden: Vec<PathBuf>,
     cursor: Item,
-    /// The cursor in a list's dialog, while it's open: on Start (0), on naming
-    /// it (1), on deleting it (2), or on one of its runs (from `FIRST_RUN`).
+    /// The cursor in a list's dialog, while it's open: on one of
+    /// `Group::heads`, or after those on one of its runs.
     list_pos: Option<usize>,
-    /// The cursor in the actions, while they're showing: in a dialog of their
-    /// own for a run, in the details dialog for a preset.
+    /// The cursor in the dialog of what to do with a run, while it's open.
     details: Option<usize>,
     popup: Option<Popup>,
     flash: Option<Flash>,
@@ -412,24 +473,22 @@ impl WelcomeState {
         theme_name: ThemeName,
         ascii: bool,
         dir: PathBuf,
-        mut sessions: Vec<(PathBuf, SessionFile)>,
+        sessions: Vec<(PathBuf, SessionFile)>,
         lists: Vec<TargetList>,
     ) -> Self {
         let latest = sessions.first().map(|(path, _)| path.clone());
-        let hidden = sessions
-            .extract_if(.., |(_, s)| s.hidden)
-            .map(|(path, _)| path)
-            .collect();
         let quality = sessions
             .iter()
             .map(|(path, s)| (path.clone(), run_quality(s)));
         let quality = quality.collect();
         let groups = group(&sessions, &lists);
-        // The most recent named list, else the most recent, else a preset.
-        let cursor = match groups.is_empty() {
-            true => Item::Preset(0),
-            false => Item::List(0),
+        // The most recent named list, else the most recent, else the preset
+        // that is, or the first.
+        let cursor = match groups[0].unnamed_preset() {
+            Some(_) => (0..groups.len()).min_by_key(|&g| latest_run(&groups[g])),
+            None => None,
         };
+        let cursor = Item::List(cursor.unwrap_or(0));
         Self {
             theme: theme_name.to_theme(),
             theme_name,
@@ -442,7 +501,6 @@ impl WelcomeState {
             lists,
             groups,
             latest,
-            hidden,
             cursor,
             list_pos: None,
             details: None,
@@ -453,7 +511,7 @@ impl WelcomeState {
         }
     }
 
-    /// How many sessions clearing the history deletes, of those listed.
+    /// How many sessions clearing the history deletes.
     fn unnamed_count(&self) -> usize {
         let unnamed = self.groups.iter().filter(|g| g.name.is_none());
         unnamed.map(|g| g.runs.len()).sum()
@@ -469,22 +527,28 @@ impl WelcomeState {
 
     /// The run the cursor is on, or that Start is for.
     fn run(&self) -> Option<usize> {
-        let at = self.list_pos.map_or(0, |pos| pos.saturating_sub(FIRST_RUN));
-        self.group()?.runs.get(at).copied()
+        let g = self.group()?;
+        let at = self.list_pos.unwrap_or(0).saturating_sub(g.first_run());
+        g.runs.get(at).copied()
     }
 
     /// The run the cursor is on.
     fn picked_run(&self) -> Option<usize> {
-        self.run().filter(|_| self.list_pos >= Some(FIRST_RUN))
+        let first = self.group()?.first_run();
+        self.run().filter(|_| self.list_pos >= Some(first))
     }
 
-    /// What can be done with the selected preset, or the picked run.
+    /// What the cursor in a list's dialog is on, unless that's a run.
+    fn head(&self) -> Option<Act> {
+        self.group()?.heads().get(self.list_pos?).copied()
+    }
+
+    /// What can be done with the picked run.
     fn acts(&self) -> &'static [Act] {
         match self.cursor {
             // Start new run already does the first.
             Item::List(_) if self.is_like_latest() => &Act::RUN[1..],
             Item::List(_) => Act::RUN,
-            Item::Preset(_) => Act::PRESET,
             Item::ClearHistory | Item::Quit => &[],
         }
     }
@@ -500,10 +564,12 @@ impl WelcomeState {
     }
 
     /// The menu: sessions, then presets (which go first when there are no
-    /// sessions yet), then clear and quit.
+    /// others yet), then clear and quit.
     fn rows(&self) -> Vec<Row> {
+        let (presets, others): (Vec<usize>, Vec<usize>) =
+            (0..self.groups.len()).partition(|&g| self.groups[g].unnamed_preset().is_some());
         let (named, unnamed): (Vec<usize>, Vec<usize>) =
-            (0..self.groups.len()).partition(|&g| self.groups[g].name.is_some());
+            others.iter().partition(|&&g| self.groups[g].name.is_some());
         let session_row = |g| Row::Item(Item::List(g));
         let section = |heading, items: Vec<Row>| {
             let mut rows = vec![Row::Blank, Row::Heading(heading)];
@@ -512,15 +578,20 @@ impl WelcomeState {
         };
 
         let mut rows = Vec::new();
-        let presets = (0..PRESETS.len()).map(|i| Row::Item(Item::Preset(i)));
-        let presets = section("Try one of these", presets.collect());
+        let presets = match presets.is_empty() {
+            true => Vec::new(),
+            false => section(
+                "Try one of these",
+                presets.into_iter().map(session_row).collect(),
+            ),
+        };
         let recent = if unnamed.is_empty() {
-            vec![Row::Text("Nothing yet. Your runs will show up here.")]
+            vec![Row::Text("Nothing yet. Your targets will show up here.")]
         } else {
-            unnamed.iter().copied().map(session_row).collect()
+            unnamed.into_iter().map(session_row).collect()
         };
         let recent = section("Recent", recent);
-        if self.groups.is_empty() {
+        if others.is_empty() {
             rows.extend(presets);
             rows.extend(recent);
         } else {
@@ -532,7 +603,7 @@ impl WelcomeState {
             rows.extend(presets);
         }
         rows.push(Row::Blank);
-        if !unnamed.is_empty() {
+        if self.unnamed_count() > 0 {
             rows.push(Row::Item(Item::ClearHistory));
         }
         rows.push(Row::Item(Item::Quit));
@@ -550,25 +621,14 @@ impl WelcomeState {
             .collect()
     }
 
-    /// The command a row would run; for a target list, with `run`'s settings.
-    fn command(&self, item: Item, run: Option<usize>) -> Option<String> {
-        match (item, run) {
-            (Item::List(_), Some(i)) => Some(session::restart_command(&self.sessions[i].1)),
-            (Item::List(g), None) => Some(session::command_line(&[], &self.groups[g].targets)),
-            (Item::Preset(i), _) => Some(PRESETS[i].command()),
-            (Item::ClearHistory | Item::Quit, _) => None,
-        }
-    }
-
     /// What to call the selected row in a dialog title.
     fn title(&self) -> String {
         match self.cursor {
             Item::List(g) => {
                 let g = &self.groups[g];
                 let targets = || target_names(&g.targets).join(", ");
-                g.name.clone().unwrap_or_else(targets)
+                g.label().map_or_else(targets, String::from)
             }
-            Item::Preset(i) => PRESETS[i].name.to_string(),
             Item::ClearHistory => "clear history".to_string(),
             Item::Quit => "quit".to_string(),
         }
@@ -653,8 +713,10 @@ impl WelcomeState {
             KeyCode::Home => self.cursor = items[0],
             KeyCode::End => self.cursor = items[items.len() - 1],
             KeyCode::Enter | KeyCode::Char(' ') => match self.cursor {
+                Item::List(_) if self.group().is_some_and(|g| g.heads() == [Act::Start]) => {
+                    return self.act(Act::Start)
+                }
                 Item::List(_) => self.list_pos = Some(0),
-                Item::Preset(_) => self.details = Some(0),
                 Item::ClearHistory => self.popup = Some(Popup::confirm(Ask::ClearHistory)),
                 Item::Quit => return Outcome::Exit(None),
             },
@@ -668,16 +730,16 @@ impl WelcomeState {
     }
 
     fn list_key(&mut self, pos: usize, code: KeyCode) -> Outcome {
-        let last = self.group().map_or(0, |g| g.runs.len() + FIRST_RUN - 1);
+        let last = self.group().map_or(0, |g| g.first_run() + g.runs.len() - 1);
         let pos = match code {
             KeyCode::Up | KeyCode::Char('k') => pos.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => (pos + 1).min(last),
             KeyCode::Home => 0,
             KeyCode::End => last,
-            KeyCode::Enter | KeyCode::Char(' ') if pos == 0 => return self.act(Act::Start),
-            KeyCode::Enter | KeyCode::Char(' ') if pos == 1 => return self.act(Act::Rename),
-            KeyCode::Enter | KeyCode::Char(' ') if pos < FIRST_RUN => return self.act(Act::Delete),
             KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(act) = self.head() {
+                    return self.act(act);
+                }
                 self.details = Some(0);
                 pos
             }
@@ -711,15 +773,15 @@ impl WelcomeState {
         let session = run.map(|i| self.sessions[i].clone());
         let name = self.group().and_then(|g| g.name.clone());
         match (act, self.cursor, session) {
-            (Act::Start | Act::StartLikeThis, Item::Preset(i), _) => {
-                return exit(WelcomeChoice::Preset(&PRESETS[i]))
-            }
             (Act::Start | Act::StartLikeThis, _, Some((path, s))) => {
                 return exit(WelcomeChoice::Restart(path, s))
             }
             (Act::Start | Act::StartLikeThis, Item::List(g), None) => {
-                let targets = self.groups[g].targets.clone();
-                return exit(WelcomeChoice::Targets(targets));
+                let g = &self.groups[g];
+                return exit(match g.preset() {
+                    Some(p) => WelcomeChoice::Preset(p),
+                    None => WelcomeChoice::Targets(g.targets.clone()),
+                });
             }
             (Act::Summary, Item::List(_), Some((path, s))) => {
                 let cmd = self.summary_command(run);
@@ -739,21 +801,16 @@ impl WelcomeState {
                 let ask = self.picked_run().map_or(Ask::DeleteList, Ask::DeleteRun);
                 self.popup = Some(Popup::confirm(ask));
             }
-            // Not offered for these.
-            (_, Item::ClearHistory | Item::Quit, _)
-            | (Act::Summary | Act::FullStats | Act::SummaryJson | Act::Rename | Act::Delete, ..) => {
-            }
-            (Act::Copy, ..) => {
-                let copied = self
-                    .command(self.cursor, run)
-                    .is_some_and(|c| copy_to_clipboard(&c).is_ok());
-                if copied {
+            (Act::Copy, Item::List(_), Some((_, s))) => {
+                if copy_to_clipboard(&session::restart_command(&s)).is_ok() {
                     self.flash("command copied to clipboard (OSC 52)", false);
                 } else {
                     self.flash("clipboard copy failed", true);
                 }
             }
             (Act::Back, ..) => self.details = None,
+            // Not offered for these.
+            _ => {}
         }
         Outcome::Stay
     }
@@ -838,16 +895,20 @@ impl WelcomeState {
     /// if that's gone it stays at the same place in the menu.
     fn regroup(&mut self, key: &[String]) {
         let at = self.items().iter().position(|&it| it == self.cursor);
+        let old_first = self.group().map_or(0, Group::first_run);
         self.groups = group(&self.sessions, &self.lists);
         let mut groups = self.groups.iter();
         let same = groups.position(|g| g.key == key);
         if let Some(g) = same {
             self.cursor = Item::List(g);
-            let runs = self.groups[g].runs.len();
+            let g = &self.groups[g];
+            let (first, runs) = (g.first_run(), g.runs.len());
             self.list_pos = self.list_pos.map(|pos| match runs {
-                // Back to Start, once the last run is gone.
-                0 if pos >= FIRST_RUN => 0,
-                _ => pos.min(runs + FIRST_RUN - 1),
+                // Back to Start, once the last run is gone, or if what's above
+                // the runs isn't the same.
+                0 if pos >= old_first => 0,
+                _ if first != old_first => 0,
+                _ => pos.min(first + runs - 1),
             });
         } else {
             let items = self.items();
@@ -889,7 +950,8 @@ impl WelcomeState {
         }
     }
 
-    /// Deletes the selected row: its runs, and then its name.
+    /// Deletes the selected row: its runs, and then its name.  A preset is still
+    /// listed after that.
     fn delete_list(&mut self) {
         let Some(g) = self.group() else { return };
         let (name, key, runs) = (g.name.clone(), g.key.clone(), g.runs.clone());
@@ -907,19 +969,12 @@ impl WelcomeState {
         }
     }
 
-    /// Deletes every unnamed session, listed or not.  Any that can't be
-    /// deleted stay listed.
+    /// Deletes every unnamed session, presets' too.  Any that can't be deleted
+    /// stay listed.
     fn clear_history(&mut self) {
         let unnamed = self.groups.iter().filter(|g| g.name.is_none());
         let runs: Vec<usize> = unnamed.flat_map(|g| g.runs.clone()).collect();
-        let mut result = self.delete_runs(&runs);
-        self.hidden.retain(|path| match remove_session_file(path) {
-            Ok(()) => false,
-            Err(e) => {
-                result = Err(e);
-                true
-            }
-        });
+        let result = self.delete_runs(&runs);
         self.groups = group(&self.sessions, &self.lists);
         self.cursor = self.items()[0];
         match result {
@@ -1106,7 +1161,7 @@ impl WelcomeState {
             logo_h,
             demo_h,
         };
-        if self.details.is_some() || self.list_pos.is_some() {
+        if self.list_pos.is_some() {
             self.draw_details(f, area, header);
         } else {
             self.draw_header(f, area, header);
@@ -1226,13 +1281,8 @@ impl WelcomeState {
 
     /// Width of the name column, shared by named sessions and presets.
     fn name_w(&self) -> usize {
-        let names = self.groups.iter().filter_map(|g| g.name.as_deref());
-        names
-            .chain(PRESETS.iter().map(|p| p.name))
-            .map(|n| n.chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(20)
+        let names = self.groups.iter().filter_map(Group::label);
+        names.map(|n| n.chars().count()).max().unwrap_or(0).min(20)
     }
 
     fn item_line(
@@ -1248,9 +1298,8 @@ impl WelcomeState {
             Item::List(g) => {
                 let g = &self.groups[g];
                 let age = g.runs.first().map(|&i| self.age(i)).unwrap_or_default();
-                (g.name.clone(), age)
+                (g.label().map(String::from), age)
             }
-            Item::Preset(i) => (Some(PRESETS[i].name.to_string()), String::new()),
             Item::ClearHistory => (None, "x".to_string()),
             Item::Quit => (None, "q".to_string()),
         };
@@ -1263,8 +1312,10 @@ impl WelcomeState {
         let gap = if right_w > 0 { 2 } else { 0 };
         let room = inner_w.saturating_sub(6 + name.chars().count() + right_w + gap);
         let text = match item {
-            Item::List(g) => fit_targets(&self.groups[g].targets, room, dots),
-            Item::Preset(i) => trunc(PRESETS[i].summary, room, dots),
+            Item::List(g) => match self.groups[g].unnamed_preset() {
+                Some(p) => trunc(p.summary, room, dots),
+                None => fit_targets(&self.groups[g].targets, room, dots),
+            },
             Item::ClearHistory => trunc(&format!("Clear history{dots}"), room, dots),
             Item::Quit => trunc("Quit", room, dots),
         };
@@ -1328,12 +1379,14 @@ impl WelcomeState {
             lines.collect::<Vec<_>>()
         };
         let latest = self.group().and_then(|g| g.runs.first());
+        let preset = self.group().and_then(Group::preset);
         let mut body = match (self.cursor, info) {
             (_, Info::Run(i)) => self.run_lines("", i, st),
             (_, Info::Last(i)) => self.run_lines("Last run ", i, st),
-            (Item::List(_), Info::New) => text(match latest {
-                Some(_) => "A new run, with the latest settings.",
-                None => "No saved runs yet. A new run, with the default settings.",
+            (Item::List(_), Info::New) => text(match (latest, preset) {
+                (Some(_), _) => "A new run, with the latest settings.",
+                (None, Some(p)) => p.about,
+                (None, None) => "No saved runs yet. A new run, with the default settings.",
             }),
             (Item::List(g), Info::Delete) => {
                 let g = &self.groups[g];
@@ -1347,7 +1400,6 @@ impl WelcomeState {
                 text(&format!("Deletes {runs}. Asks first."))
             }
             (Item::List(_), Info::Name) => text("A name for these targets and all their runs."),
-            (Item::Preset(i), _) => text(PRESETS[i].about),
             (Item::ClearHistory, _) => return text(&self.clear_text().join(" ")),
             (Item::Quit, _) => return text("See you next time."),
         };
@@ -1359,17 +1411,11 @@ impl WelcomeState {
                 body.extend(self.stat_table(&s.target_data, quality, w, max_targets, st));
                 (s.target_data.len(), s.settings())
             }
-            (Item::Preset(i), _) => {
-                let p = &PRESETS[i];
-                body.extend(self.spec_table(p.targets.iter().copied(), w, max_targets, st));
-                (p.targets.len(), session::setting_pairs(&p.settings()))
-            }
             _ => {
                 let targets = self.group().map_or(&[][..], |g| &g.targets);
                 let specs = targets.iter().map(String::as_str);
                 body.extend(self.spec_table(specs, w, max_targets, st));
-                let settings = latest.map(|&i| self.sessions[i].1.settings());
-                (targets.len(), settings.unwrap_or_default())
+                (targets.len(), self.start_settings())
             }
         };
         if total > max_targets {
@@ -1415,6 +1461,19 @@ impl WelcomeState {
     fn run_time(&self, i: usize) -> String {
         let s = &self.sessions[i].1;
         format_elapsed(s.saved_at_ms().saturating_sub(s.started_at_ms()) as f64 / 1000.0)
+    }
+
+    /// The settings a new run of the selected targets starts with, other than
+    /// the defaults: the latest run's, or the preset's.
+    fn start_settings(&self) -> Vec<(String, String)> {
+        let Some(g) = self.group() else {
+            return Vec::new();
+        };
+        match (g.runs.first(), g.preset()) {
+            (Some(&i), _) => self.sessions[i].1.settings(),
+            (None, Some(p)) => session::setting_pairs(&p.settings()),
+            (None, None) => Vec::new(),
+        }
     }
 
     /// A run's settings in a few words.
@@ -1584,7 +1643,7 @@ impl WelcomeState {
                 let style = if fl.is_error { error } else { st.on };
                 Line::styled(trunc(&fl.message, room, self.ellipsis()), style)
             }
-            None if self.details.is_some() || self.list_pos.is_some() => return,
+            None if self.list_pos.is_some() => return,
             // Half a command is no help.
             None if TIP.0.len() + TIP.1.len() > room => return,
             None => Line::from(vec![
@@ -1597,33 +1656,38 @@ impl WelcomeState {
     }
 
     /// The left pane of a row's dialog, `w` wide: Start and the target list's
-    /// runs, or what to do with a preset.  And which line the cursor is on.
+    /// runs.  And which line the cursor is on.
     fn details_menu(&self, w: usize, st: &MenuStyles) -> (Vec<Line<'static>>, usize) {
-        let Some(Group { name, runs, .. }) = self.group() else {
-            return (self.action_lines(w, st), self.details.unwrap_or(0));
+        let Some(g) = self.group() else {
+            return (Vec::new(), 0);
         };
+        let runs = &g.runs;
         let pos = self.list_pos.unwrap_or(0);
         let (start, ..) = Act::Start.label();
-        let latest = runs.first().map(|&i| self.run_words(i)).unwrap_or_default();
+        let latest = match (runs.first(), g.preset()) {
+            (None, None) => String::new(),
+            _ => setting_words(&self.start_settings()),
+        };
         let room = w.saturating_sub(start.len() + 4);
         let latest = trunc(&latest, room, self.ellipsis());
-        let name = match name {
-            Some(_) => Act::Rename.label().0,
-            None => "Name targets",
-        };
-        let name = format!("{name}{}", st.ellipsis);
-        let delete = format!("Delete targets{}", st.ellipsis);
         let heading = match runs.len() {
             0 | 1 => "Runs".to_string(),
             n => format!("Runs ({n})"),
         };
-        let mut body = vec![
-            action_line((start, st.on), &latest, pos == 0, w, st),
-            action_line((&name, st.label), "", pos == 1, w, st),
-            action_line((&delete, st.label), "", pos == 2, w, st),
-            Line::raw(""),
-            dialog_section_rule(&heading, w, self.ascii, &self.theme),
-        ];
+        let head = |(at, act): (usize, &Act)| {
+            let label = match act {
+                Act::Start => return action_line((start, st.on), &latest, pos == at, w, st),
+                Act::Rename if g.name.is_none() => "Name targets",
+                Act::Delete if g.unnamed_preset().is_some() => "Delete runs",
+                Act::Delete => "Delete targets",
+                _ => act.label().0,
+            };
+            let label = format!("{label}{}", st.ellipsis);
+            action_line((&label, st.label), "", pos == at, w, st)
+        };
+        let mut body: Vec<_> = g.heads().iter().enumerate().map(head).collect();
+        body.push(Line::raw(""));
+        body.push(dialog_section_rule(&heading, w, self.ascii, &self.theme));
         // When and how long in columns, the settings in what's left.
         let cols: Vec<_> = runs
             .iter()
@@ -1633,7 +1697,7 @@ impl WelcomeState {
             cols.iter().map(|c| text(c).len()).max().unwrap_or(0)
         };
         let (age_w, time_w) = (widest(|c| &c.0), widest(|c| &c.1));
-        let mut sel_line = pos.min(FIRST_RUN - 1);
+        let mut sel_line = pos.min(g.first_run() - 1);
         for (at, (&i, (age, time))) in runs.iter().zip(&cols).enumerate() {
             let (dot, dot_sty) = self.run_dot(i, st);
             let when = format!(" {age:<age_w$}  {time:>time_w$}  ");
@@ -1645,7 +1709,7 @@ impl WelcomeState {
                 Span::styled(when, st.dim),
                 Span::styled(words + &pad, st.value),
             ]);
-            if pos == at + FIRST_RUN {
+            if pos == at + g.first_run() {
                 sel_line = body.len();
                 let spans = line.spans.into_iter();
                 line = Line::from(spans.map(|s| s.style(st.sel)).collect::<Vec<_>>());
@@ -1659,7 +1723,7 @@ impl WelcomeState {
         (body, sel_line)
     }
 
-    /// What can be done with the selected run or preset, `w` wide.
+    /// What can be done with the picked run, `w` wide.
     fn action_lines(&self, w: usize, st: &MenuStyles) -> Vec<Line<'static>> {
         let acts = self.acts().iter().enumerate();
         acts.map(|(i, act)| {
@@ -1706,10 +1770,10 @@ impl WelcomeState {
             body.truncate(room);
             body
         };
-        let info = match (self.picked_run(), self.list_pos) {
+        let info = match (self.picked_run(), self.head()) {
             (Some(i), _) => Info::Run(i),
-            (None, Some(1)) => Info::Name,
-            (None, Some(2)) => Info::Delete,
+            (None, Some(Act::Rename)) => Info::Name,
+            (None, Some(Act::Delete)) => Info::Delete,
             _ => Info::New,
         };
         let mut body = fit(info);
@@ -1722,7 +1786,7 @@ impl WelcomeState {
         body
     }
 
-    /// A row's dialog: its runs (or a preset's actions) on the left, the picked
+    /// A row's dialog: its runs on the left, the picked
     /// one's details on the right; or above them, when it's too narrow.
     /// It's where the menu was, if that leaves room for all of it; else it has
     /// the screen to itself, but for the status line.
@@ -1783,14 +1847,8 @@ impl WelcomeState {
             }
         };
 
-        let (first, last) = if let Some(pos) = self.list_pos {
-            (pos == 0, false)
-        } else {
-            let last = self.acts().len().checked_sub(1);
-            (self.details == Some(0), self.details == last)
-        };
-        let first = first && (side_by_side || area.height > 12);
-        let focus = Focus::cursor(sel_line, sel_line > 0, first, last);
+        let first = self.list_pos == Some(0) && (side_by_side || area.height > 12);
+        let focus = Focus::cursor(sel_line, sel_line > 0, first, false);
         let title = trunc(
             &self.title(),
             (width as usize).saturating_sub(4),
@@ -1836,6 +1894,17 @@ impl WelcomeState {
             Ask::DeleteList => {
                 let what = trunc(&self.title(), POPUP_W as usize - 14, self.ellipsis());
                 let n = self.group().map_or(0, |g| g.runs.len());
+                if self.group().and_then(Group::unnamed_preset).is_some() {
+                    let runs = match n {
+                        1 => "the saved run".to_string(),
+                        n => format!("all {n} saved runs"),
+                    };
+                    let body = vec![
+                        Line::styled(format!(" Delete {runs}?"), warn),
+                        Line::styled(format!(" '{what}' stays in the menu."), st.label),
+                    ];
+                    return (" delete runs ", body);
+                }
                 let runs = match n {
                     0 => "It has no saved runs.".to_string(),
                     1 => "Its saved run goes too.".to_string(),
@@ -2069,7 +2138,6 @@ mod tests {
     fn sess(targets: &[&str]) -> (PathBuf, SessionFile) {
         let file = SessionFile {
             version: session::SESSION_VERSION,
-            hidden: false,
             started_at: crate::output::epoch_ms_to_iso(epoch_ms() - 8_140_500),
             saved_at: crate::output::epoch_ms_to_iso(epoch_ms() - 7_300_000),
             targets: targets.iter().map(|t| t.to_string()).collect(),
@@ -2158,9 +2226,11 @@ mod tests {
 
     /// From the menu, to the question whether to delete the whole list.
     fn ask_delete_list(st: &mut WelcomeState) {
-        for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
-            press(st, key);
+        press(st, KeyCode::Enter);
+        while st.head() != Some(Act::Delete) {
+            press(st, KeyCode::Down);
         }
+        press(st, KeyCode::Enter);
         assert!(matches!(
             st.popup,
             Some(Popup::Confirm {
@@ -2232,7 +2302,7 @@ mod tests {
         let mut st = state(some_sessions());
         press(&mut st, KeyCode::Up);
         assert_eq!(st.cursor, Item::List(0));
-        for want in [Item::List(1), Item::Preset(0), Item::Preset(1)] {
+        for want in [Item::List(1), Item::List(2), Item::List(3)] {
             press(&mut st, KeyCode::Down);
             assert_eq!(st.cursor, want);
         }
@@ -2248,7 +2318,7 @@ mod tests {
     #[test]
     fn first_run_offers_only_presets() {
         let mut st = state(vec![]);
-        assert_eq!(st.cursor, Item::Preset(0));
+        assert_eq!((st.cursor, st.groups[0].preset), (Item::List(0), Some(0)));
         let s = screen(&st, 80, 24);
         assert!(s.contains(TIP.1), "{s}");
         let at = |text: &str| s.find(text).unwrap_or_else(|| panic!("no {text}: {s}"));
@@ -2257,22 +2327,96 @@ mod tests {
         for p in PRESETS {
             assert!(s.contains(p.name), "{s}");
         }
-        // Its dialog first, like any other row's.
-        assert!(matches!(press(&mut st, KeyCode::Enter), Outcome::Stay));
-        let s = screen(&st, 80, 24);
-        for text in ["Start new run", "Settings", "view ekg   sort avg"] {
-            assert!(s.contains(text), "no {text}: {s}");
+        // With no runs to pick from, Enter starts it.
+        assert!(matches!(press(&mut st, KeyCode::Enter),
+            Outcome::Exit(Some(c)) if matches!(*c, WelcomeChoice::Preset(p) if p == &PRESETS[0])));
+        assert_eq!(st.list_pos, None);
+    }
+
+    /// Runs of a preset, and of other targets, newest first.
+    fn preset_runs(dir: &Path) -> Vec<(PathBuf, SessionFile)> {
+        let mut sessions = vec![
+            sess(PRESETS[1].targets),
+            sess(&["9.9.9.9"]),
+            sess(PRESETS[1].targets),
+        ];
+        sessions[2].1.targets.reverse();
+        for (i, s) in sessions.iter_mut().enumerate() {
+            s.0 = dir.join(format!("{i}.json"));
+            std::fs::write(&s.0, "{}").unwrap();
         }
-        assert!(matches!(enter(&mut st), Some(WelcomeChoice::Preset(p)) if p == &PRESETS[0]));
+        sessions
     }
 
     #[test]
-    fn hidden_sessions_are_not_listed() {
-        let mut sessions = some_sessions();
-        sessions[0].1.hidden = true;
-        let st = state(sessions);
-        assert_eq!(st.sessions.len(), 1);
-        assert_eq!(st.groups[0].name.as_deref(), Some("home"));
+    fn a_preset_keeps_its_runs_in_its_own_row() {
+        let dir = temp_dir("preset-runs");
+        let mut st = state_in(&dir, preset_runs(&dir));
+        assert_eq!(st.title(), "9.9.9.9");
+        assert_eq!(st.groups.len(), 1 + PRESETS.len());
+        st.cursor = Item::List(2);
+        assert_eq!(st.title(), PRESETS[1].name);
+        let s = screen(&st, 80, 30);
+        let row = s.lines().find(|l| l.contains(PRESETS[1].name)).unwrap();
+        assert!(row.contains("2h ago"), "{s}");
+        press(&mut st, KeyCode::Enter);
+        let s = screen(&st, 80, 30);
+        for text in ["Delete runs", "Runs (2)", "view graph"] {
+            assert!(s.contains(text), "no {text}: {s}");
+        }
+        assert!(!s.contains("Name targets"), "{s}");
+        // As it was last run, and not as the preset has it.
+        assert!(starts(&mut st, "0.json"));
+
+        // Its runs can be deleted, but not the preset.
+        st.list_pos = None;
+        ask_delete_list(&mut st);
+        let s = screen(&st, 80, 30);
+        assert!(s.contains("Delete all 2 saved runs?"), "{s}");
+        press(&mut st, KeyCode::Up);
+        press(&mut st, KeyCode::Enter);
+        assert_eq!(left(&dir), [false, true, false, false]);
+        assert_eq!(st.title(), PRESETS[1].name);
+        assert_eq!(st.list_pos, Some(0));
+        assert!(!screen(&st, 80, 30).contains("Delete runs"));
+        // Back in the menu, Enter starts it now.
+        press(&mut st, KeyCode::Esc);
+        assert!(matches!(press(&mut st, KeyCode::Enter),
+            Outcome::Exit(Some(c)) if matches!(*c, WelcomeChoice::Preset(p) if p == &PRESETS[1])));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_preset_named_on_the_command_line_is_a_named_list() {
+        let dir = temp_dir("preset-name");
+        let specs = PRESETS[1].target_specs();
+        let lists = session::rename_list(&dir, "is it me", &specs).unwrap();
+        let sessions = preset_runs(&dir);
+        let mut st = WelcomeState::new(ThemeName::Default, false, dir.clone(), sessions, lists);
+        assert_eq!(
+            (st.cursor, st.title().as_str()),
+            (Item::List(0), "is it me")
+        );
+        assert_eq!(st.groups.len(), 1 + PRESETS.len());
+        // Its runs aren't part of the history.
+        st.clear_history();
+        assert_eq!(left(&dir), [true, false, true, false]);
+        // Without its name it's back among the presets, with its runs.
+        type_name(&mut st, "");
+        assert_eq!(st.title(), PRESETS[1].name);
+        assert_eq!(st.group().unwrap().runs.len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn with_only_presets_run_it_starts_on_the_latest() {
+        let st = state(vec![sess(PRESETS[3].targets), sess(PRESETS[1].targets)]);
+        assert_eq!(st.title(), PRESETS[3].name);
+        let s = screen(&st, 80, 30);
+        assert!(
+            s.contains("Nothing yet.") && s.contains("Clear history"),
+            "{s}"
+        );
     }
 
     #[test]
@@ -2280,8 +2424,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vlat-test-clear-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut sessions = some_sessions();
-        sessions.push(sess(&["9.9.9.9"]));
-        sessions[2].1.hidden = true;
+        sessions.push(sess(PRESETS[0].targets));
         let files: Vec<PathBuf> = (0..3).map(|i| dir.join(format!("{i}.json"))).collect();
         for (s, file) in sessions.iter_mut().zip(&files) {
             std::fs::write(file, "{}").unwrap();
@@ -2292,7 +2435,7 @@ mod tests {
         let mut st = state(sessions);
         st.cursor = Item::ClearHistory;
         press(&mut st, KeyCode::Enter);
-        assert!(screen(&st, 80, 24).contains("Deletes the unnamed run."));
+        assert!(screen(&st, 80, 24).contains("Deletes all 2 unnamed runs."));
         // It starts on Cancel, and letters don't answer it.
         press(&mut st, KeyCode::Char('y'));
         assert!(st.popup.is_some());
@@ -2372,10 +2515,10 @@ mod tests {
     #[test]
     fn a_row_has_its_dialog_in_place_of_the_menu() {
         let mut st = state(graded_runs());
-        for item in [Item::List(0), Item::Preset(0)] {
+        for item in [Item::List(0), Item::List(1)] {
             for (w, h) in [(120, 40), (80, 24), (50, 24), (80, 12)] {
                 (st.cursor, st.list_pos, st.details) = (item, None, None);
-                press(&mut st, KeyCode::Enter);
+                st.list_pos = Some(0);
                 let s = screen(&st, w, h);
                 assert!(
                     s.contains("Start new run") && !s.contains('\u{23ce}'),
@@ -2478,9 +2621,9 @@ mod tests {
         let dir = temp_dir("delete-place");
         let mut st = state_in(&dir, some_sessions());
         confirm_delete(&mut st);
-        assert_eq!((st.cursor, st.groups.len()), (Item::List(0), 1));
+        assert_eq!(st.title(), "8.8.8.8, 1.1.1.1");
         confirm_delete(&mut st);
-        assert_eq!(st.cursor, Item::Preset(0));
+        assert_eq!((st.cursor, st.groups[0].preset), (Item::List(0), Some(0)));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2534,12 +2677,7 @@ mod tests {
             (100, 12),
             (200, 60),
         ] {
-            for item in [
-                Item::List(0),
-                Item::Preset(0),
-                Item::ClearHistory,
-                Item::Quit,
-            ] {
+            for item in [Item::List(0), Item::List(2), Item::ClearHistory, Item::Quit] {
                 let mut st = state(some_sessions());
                 st.cursor = item;
                 screen(&st, w, h);
@@ -2593,7 +2731,7 @@ mod tests {
     fn sessions_with_the_same_targets_share_a_row() {
         let dir = temp_dir("runs");
         let mut st = state_in(&dir, repeated_runs(&dir));
-        assert_eq!(st.groups.len(), 2);
+        assert_eq!(st.groups.len(), 2 + PRESETS.len());
         let s = screen(&st, 80, 30);
         assert!(s.contains("  2h ago") && !s.contains("(3)"), "{s}");
 
@@ -2670,7 +2808,7 @@ mod tests {
 
         // Without its runs the name stays, and can still be started.
         for _ in 0..3 {
-            st.list_pos = Some(FIRST_RUN);
+            st.list_pos = Some(st.group().unwrap().first_run());
             confirm_delete(&mut st);
         }
         assert_eq!(left(&dir), [false; 4]);
@@ -2686,7 +2824,7 @@ mod tests {
         type_name(&mut st, "work");
         assert_eq!(on_disk(&dir), ["work"]);
         type_name(&mut st, "");
-        assert!(on_disk(&dir).is_empty() && st.groups.is_empty());
+        assert!(on_disk(&dir).is_empty() && st.groups.len() == PRESETS.len());
         std::fs::remove_dir_all(&dir).ok();
     }
 

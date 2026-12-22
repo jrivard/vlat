@@ -925,7 +925,6 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
     };
     check_flag_combinations(&mut args, &matches)?;
     set_background(&args);
-    let mut is_preset = false;
     let mut summary_name = None;
     let mut summary_cmd = None;
     let mut summary_only = false;
@@ -955,7 +954,6 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
         }
         ControlFlow::Continue(RunChoice::Preset(preset)) => {
             typed = Some(preset.argv());
-            is_preset = true;
         }
         ControlFlow::Break(code) => return Ok(ControlFlow::Break(code)),
     }
@@ -1015,7 +1013,6 @@ fn prepare_run() -> Step<(Args, session::SessionCtx)> {
             }
             session::SessionCtx::new(!args.no_save, name)
         }
-        None if is_preset => session::SessionCtx::preset(!args.no_save, name),
         None => session::SessionCtx::new(!args.no_save, name),
     };
     if let Some(ref path) = args.debug_log {
@@ -1148,6 +1145,7 @@ enum RunChoice {
     FullStats(std::path::PathBuf, session::SessionFile, Option<String>),
     /// The targets of a name that has no saved run.
     Targets(Vec<String>),
+    /// A preset that has no saved run.
     Preset(&'static welcome::Preset),
 }
 

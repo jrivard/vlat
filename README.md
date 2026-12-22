@@ -293,7 +293,7 @@ saved by an older version). `ended_at` is null in a file while the run is going;
 vlat saves each run (settings + summary stats) to a file of its own in
 `$XDG_STATE_HOME/vlat/sessions` (usually `~/.local/state/vlat/sessions`), every 60 seconds
 and at exit. The last 20 runs of the same targets are kept, for the 20 most recent lists of
-targets and all that have a name.
+targets, the presets and all that have a name.
 
 A name is for a list of targets, in any order, and so for every run of them. Give it with
 `--name` or in the menu; later runs of the same targets belong to it without typing it. A
@@ -301,19 +301,19 @@ list has one name: giving it another renames it. Using a name for other targets 
 those. Names are kept in `targets.json`, next to the runs.
 
 Run `vlat` with no targets for a menu of your targets. Enter opens one: press it again to
-start a new run with the latest settings, or pick an earlier run to see how it went, start
-one with its settings, print its summary (also as JSON) or full stats, copy its command or delete it. **Name targets**
-(or **Rename targets**) and **Delete targets** are for the targets and all their runs. The
-dot beside a run is for its worst target: green for good, yellow for trouble, red for heavy
-loss or no replies, gray for too little data. Esc goes back. Other keys are shown beside the
-rows that have one: **Clear history** (`x`), for example, deletes the runs of all unnamed
-targets, after asking.
+start a new run with the latest settings, or pick an earlier run to see how it went, start one with its settings, print its summary (also as JSON)
+or full stats, copy its command or delete it. **Name targets** (or **Rename targets**) and
+**Delete targets** are for the targets and all their runs. The dot beside a run is for its
+worst target: green for good, yellow for trouble, red for heavy loss or no replies, gray for
+too little data. Esc goes back. Other keys are shown beside the rows that have one: **Clear
+history** (`x`), for example, deletes the runs of all unnamed targets, after asking.
 
 It also has presets to try, which start in the ekg view: public DNS (IPv4, IPv6
 and DNS over TLS), web sites, a city on each of six continents, the same sites over IPv4
 and IPv6, and a mix of DNS, web, mail and time servers. The continents and IPv4/IPv6
-ones use ICMP, which needs root or `cap_net_raw`. A preset you run isn't added to the
-menu unless you name it with `--name`. You can also restart by name, or print a run's
+ones use ICMP, which needs root or `cap_net_raw`. Enter starts a preset you haven't run yet;
+once it has runs, it opens them, like any other row. A preset can't be renamed in the menu, and **Delete runs** or **Clear history**
+deletes its runs, not the preset. You can also restart by name, or print a run's
 [exit summary](#exit-summary) without running anything:
 
 ```sh

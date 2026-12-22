@@ -102,7 +102,8 @@ SAVED RUNS:
   vlat saves each run (settings + summary stats) to a file of its own in
   $XDG_STATE_HOME/vlat/sessions (usually ~/.local/state/vlat/sessions),
   every 60 seconds and at exit. The last 20 runs of the same targets are
-  kept, for the 20 most recent lists of targets and all that have a name.
+  kept, for the 20 most recent lists of targets, the presets and all that
+  have a name.
 
   A name is for a list of targets, in any order, and so for every run of
   them. Give it with --name or in the menu; later runs of the same targets
@@ -111,14 +112,14 @@ SAVED RUNS:
   kept in targets.json, next to the runs.
 
   Run vlat with no targets for a menu of your targets. Enter opens one: there,
-  start a new run with the latest settings (Enter again), name or delete the
-  targets, or pick an earlier run to see how it went, start one with its
-  settings, print its summary (also as JSON) or full stats, copy its command
-  or delete it.
+  start a new run with the latest settings (Enter again), name or delete the targets, or pick an
+  earlier run to see how it went, start one with its settings, print its
+  summary (also as JSON) or full stats, copy its command or delete it.
   It also has presets of well-known hosts to try: public DNS, web sites, a city on each
   of six continents (ICMP), the same sites over IPv4 and IPv6 (ICMP), and a
-  mix of DNS, web, mail and time servers. They start in the ekg view, and
-  aren't added to the menu unless named with --name. Or restart by name:
+  mix of DNS, web, mail and time servers. They start in the ekg view.
+  Enter starts one you haven't run yet; once it has runs, it opens them like
+  any other row. They can't be renamed or deleted in the menu. Or restart by name:
 
     vlat --name home 192.168.1.1 example.net   # run + name the targets
     vlat --restart home                        # restart the latest run

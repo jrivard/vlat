@@ -541,7 +541,6 @@ pub(super) mod tests {
     pub fn run(data: Vec<TargetData>) -> SessionFile {
         SessionFile {
             version: crate::session::SESSION_VERSION,
-            hidden: false,
             started_at: "2026-12-20T14:02:11.000Z".into(),
             saved_at: "2026-12-20T16:16:11.000Z".into(),
             targets: vec![],

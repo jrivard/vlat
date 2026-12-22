@@ -20,8 +20,8 @@
 //! apart from the runs: one file, `targets.json`, has every named target list,
 //! and a run belongs to the name whose targets are its own.  So naming,
 //! renaming or pointing a name elsewhere never touches a run.  Runs rotate: the
-//! last few of each target list are kept, for every named list and the most
-//! recent unnamed ones.
+//! last few of each target list are kept, for every named list and preset and
+//! the most recent others.
 //!
 //! Settings are stored as CLI token groups (e.g. `["--interval","1000ms"]`) so
 //! restart can splice them into argv ahead of the user's own arguments and
@@ -47,6 +47,7 @@ use crate::cli::{Args, BaseStat, ColumnVis, ExtraStat, SortMode, TlsVersionArg, 
 use crate::constants::{SESSION_MAX_PER_TARGET_LIST, SESSION_MAX_TARGET_LISTS};
 use crate::output::{epoch_ms_to_iso, iso_timestamp, iso_to_epoch_ms};
 use crate::state::TargetState;
+use crate::welcome::Preset;
 
 pub const SESSION_VERSION: u32 = 2;
 
@@ -55,10 +56,6 @@ pub const SESSION_VERSION: u32 = 2;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SessionFile {
     pub version: u32,
-    /// Not listed in the welcome dialog: an unnamed run of a preset, which the
-    /// dialog offers anyway.  Saved for `vlat --summary`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub hidden: bool,
     /// ISO 8601 UTC, e.g. "2026-07-03T18:12:54.123Z".
     pub started_at: String,
     /// ISO 8601 UTC, e.g. "2026-07-03T18:12:54.123Z".
@@ -147,9 +144,6 @@ impl SessionFile {
 
     /// The name its targets have, if any.
     pub fn targets_name(&self) -> Option<String> {
-        if self.hidden {
-            return None;
-        }
         let key = self.target_key();
         let lists = load_target_lists(&sessions_dir()).unwrap_or_default();
         let list = lists.into_iter().find(|l| l.target_key() == key)?;
@@ -314,8 +308,6 @@ pub struct ByteData {
 pub struct SessionCtx {
     pub enabled: bool,
     pub name: Option<String>,
-    /// See `SessionFile::hidden`.
-    pub hidden: bool,
     pub path: PathBuf,
     pub started_at_ms: u64,
     /// What became of the name, if the user should know: shown at exit.
@@ -337,22 +329,10 @@ impl SessionCtx {
         SessionCtx {
             enabled,
             name,
-            hidden: false,
             path: run_path(&sessions_dir(), started_at_ms),
             started_at_ms,
             notice: RefCell::new(None),
         }
-    }
-
-    /// Context for running a preset.  Unless it's named, it's hidden, and kept
-    /// in one file of its own, so it takes no slot in the rotation.
-    pub fn preset(enabled: bool, name: Option<String>) -> Self {
-        let mut ctx = Self::new(enabled, name);
-        if ctx.name.is_none() {
-            ctx.hidden = true;
-            ctx.path = sessions_dir().join("preset.json");
-        }
-        ctx
     }
 
     /// The command that prints this run's summary from its saved session -
@@ -407,7 +387,6 @@ impl SessionCtx {
     ) -> SessionFile {
         SessionFile {
             version: SESSION_VERSION,
-            hidden: self.hidden,
             started_at: epoch_ms_to_iso(self.started_at_ms),
             saved_at: iso_timestamp(),
             targets: args.targets.clone(),
@@ -596,7 +575,7 @@ fn rotate(dir: &Path) {
 }
 
 /// Which of these (mtime, target key, path) sessions to drop: all but the
-/// newest few for each `named` target list and the most recent others.
+/// newest few for each `named` target list or preset and the most recent others.
 fn surplus(
     mut sessions: Vec<(u64, Vec<String>, PathBuf)>,
     named: &HashSet<Vec<String>>,
@@ -606,7 +585,8 @@ fn surplus(
     let mut unnamed_lists = 0;
     let mut drop = Vec::new();
     for (_, key, path) in sessions {
-        let is_named = named.contains(&key);
+        // The menu always lists the presets, so they take no other list's place.
+        let is_named = named.contains(&key) || Preset::has_key(&key);
         match kept.get_mut(&key) {
             Some(n) if *n < SESSION_MAX_PER_TARGET_LIST => *n += 1,
             None if is_named || unnamed_lists < SESSION_MAX_TARGET_LISTS => {
@@ -860,9 +840,7 @@ pub fn find_by_name(
     };
     let list = lists.swap_remove(i);
     let key = list.target_key();
-    let latest = runs
-        .into_iter()
-        .find(|(_, s)| !s.hidden && s.target_key() == key);
+    let latest = runs.into_iter().find(|(_, s)| s.target_key() == key);
     Ok(Some((list, latest)))
 }
 
@@ -1199,7 +1177,6 @@ mod tests {
         SessionCtx {
             enabled: true,
             name: name.map(String::from),
-            hidden: false,
             path: run_path(dir, at),
             started_at_ms: at,
             notice: RefCell::new(None),
@@ -1345,7 +1322,18 @@ mod tests {
         let first = entry(1, "list1");
         assert!(surplus(sessions.clone(), &none).contains(&first.2));
         let named = HashSet::from([first.1]);
-        let mut dropped = surplus(sessions, &named);
+        let mut dropped = surplus(sessions.clone(), &named);
+        dropped.sort();
+        assert_eq!(dropped, oldest);
+        // A preset's runs neither go nor push others out, however old or new.
+        sessions.pop();
+        for (at, preset) in [(0, 0), (3000, 1)] {
+            let targets = crate::welcome::PRESETS[preset].targets;
+            let targets: Vec<String> = targets.iter().map(|t| t.to_string()).collect();
+            let path = PathBuf::from(format!("preset{preset}"));
+            sessions.push((at, target_key(&targets), path));
+        }
+        let mut dropped = surplus(sessions, &none);
         dropped.sort();
         assert_eq!(dropped, oldest);
     }
@@ -1358,7 +1346,6 @@ mod tests {
         use clap::CommandFactory;
         let sess = SessionFile {
             version: SESSION_VERSION,
-            hidden: false,
             started_at: epoch_ms_to_iso(1_000),
             saved_at: epoch_ms_to_iso(2_000),
             targets: vec!["old-host.example".to_string()],
@@ -1430,7 +1417,6 @@ mod tests {
         (src.bytes_sent, src.bytes_received) = (48, 40);
         let file = SessionFile {
             version: SESSION_VERSION,
-            hidden: false,
             started_at: epoch_ms_to_iso(1_000),
             saved_at: epoch_ms_to_iso(2_000),
             targets: vec!["example.net:tcp:443".to_string()],
@@ -1496,7 +1482,6 @@ mod tests {
     fn restart_command_quotes_and_joins() {
         let file = SessionFile {
             version: SESSION_VERSION,
-            hidden: false,
             started_at: epoch_ms_to_iso(0),
             saved_at: epoch_ms_to_iso(0),
             targets: vec![
@@ -1525,7 +1510,6 @@ mod tests {
         let ctx = |enabled: bool, name: Option<&str>| SessionCtx {
             enabled,
             name: name.map(String::from),
-            hidden: false,
             path: path(),
             started_at_ms: 0,
             notice: RefCell::new(None),
